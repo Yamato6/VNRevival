@@ -121,20 +121,23 @@ machine: variables, expressions, calls into the shared functions of
 `pmail.obj`, branches and script changes all work (an automated walk
 covers the whole game without a machine error).
 
-Implemented on the engine side: the title menu, messages with speaker
-colours and voices, choices, backgrounds, character sprites (placed
-left, centre or right, tinted for the time of day, moving their mouth
-while they speak), colour
-fills, transitions with the original timings (cross-fade, the
+Implemented on the engine side: messages with speaker colours and
+voices, choices, backgrounds, character sprites (placed left, centre or
+right, tinted for the time of day, moving their mouth while they speak),
+colour fills, transitions with the original timings (cross-fade, the
 patterned rule wipes most scene changes use, the logo's light-ray wipe
-and the "morning light" wipe), waits, music, sound effects and voices, and the
-in-game PC: the chat client, the mailer, letters, text labels, the
-taskbar clock, pop-up animations, the opening movie (Indeo 5, decoded by
-VNTools-rs), music and sound fade-outs, the calendar's voices, and each
-ending's staff roll with the heroine's memories. "New game" in
-VNRevival's menu runs the game's start-up unseen and answers its title;
-with the original title screen, its load button opens VNRevival's load
-screen.
+and the "morning light" wipe), waits, music, sound effects and voices
+with their fade-outs, the calendar's voices, the in-game PC (the chat
+client, the mailer, letters, text labels, the taskbar clock, pop-up
+animations), the opening movie (Indeo 5, decoded by VNTools-rs) and
+each ending's staff roll with the heroine's memories.
+
+"New game" in VNRevival's menu runs the game's start-up unseen and
+answers its title. The original title screen is laid out as in the
+original: its variant, its hover pictures, "Load" only with a save and
+"Extra" once unlocked. Its load button opens VNRevival's load screen and
+its extras open VNRevival's, which replace the original's extras menu
+(`sys d0`–`d2` and `d4`, the only engine functions not implemented).
 
 The extras use the same records as the original (`system.sav`, imported
 from the original's `SAVE/SAVEFL99.SAV` the first time), so progress

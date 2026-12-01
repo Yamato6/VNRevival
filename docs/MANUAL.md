@@ -76,8 +76,10 @@ Every game opens on VNRevival's main menu:
 * **Quit**.
 
 If you prefer the game's own title screen, set *System → At start* to
-the game's title. Its buttons then work as in the original: its load
-button opens VNRevival's load screen, and its extras open VNRevival's.
+the game's title. Its buttons then work as in the original: "Load"
+appears once there is a save and opens VNRevival's load screen, and
+"Extra" appears once the original would show it and opens VNRevival's
+extras.
 
 ## Playing
 

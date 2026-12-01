@@ -53,7 +53,7 @@ Downloads, the user manual and the developer notes are also on the
 
 | Engine | Games | Status |
 |---|---|---|
-| OverflowADV2 | Pure Mail (Overflow, 2001), DVD edition | Playable on its original scripts; some effects and engine functions are still missing |
+| OverflowADV2 | Pure Mail (Overflow, 2001), DVD edition | Playable from start to finish on its original scripts; fonts and colours inside the in-game PC are approximations |
 
 More engines are planned. If you would like a game supported, open a
 [game request](https://github.com/Yamato6/VNRevival/issues/new/choose).
