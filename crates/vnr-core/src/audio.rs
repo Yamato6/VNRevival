@@ -164,6 +164,22 @@ impl Mixer {
             .and_then(|slot| slot.as_ref().map(|voice| voice.frame))
     }
 
+    /// Loudest sample, as a magnitude, in the next `frames` stereo frames
+    /// a channel will play (before its volume), while it plays.
+    pub fn peak(&self, channel: usize, frames: usize) -> Option<u16> {
+        let state = self.lock();
+        let voice = state.channels.get(channel)?.as_ref()?;
+        let start = (voice.frame * 2).min(voice.clip.samples.len());
+        let end = (start + frames * 2).min(voice.clip.samples.len());
+        Some(
+            voice.clip.samples[start..end]
+                .iter()
+                .map(|s| s.unsigned_abs())
+                .max()
+                .unwrap_or(0),
+        )
+    }
+
     /// Volume applied to everything (0..=[`FULL_VOLUME`]).
     pub fn set_master_volume(&self, volume: u16) {
         self.lock().master = volume;
@@ -246,6 +262,17 @@ mod tests {
         assert!(mixer.is_playing(0));
         mixer.stop(0);
         assert!(!mixer.is_playing(0));
+    }
+
+    #[test]
+    fn peak_looks_ahead_of_the_position() {
+        let mixer = Mixer::new(2);
+        assert_eq!(mixer.peak(0, 4), None);
+        mixer.play(0, Arc::new(Clip::mono(&[9000, -300, 20, -7000])), 10);
+        let mut out = [0i16; 2];
+        mixer.mix(&mut out);
+        assert_eq!(mixer.peak(0, 2), Some(300));
+        assert_eq!(mixer.peak(0, 10), Some(7000));
     }
 
     #[test]

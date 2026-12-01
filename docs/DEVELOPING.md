@@ -122,9 +122,12 @@ machine: variables, expressions, calls into the shared functions of
 covers the whole game without a machine error).
 
 Implemented on the engine side: the title menu, messages with speaker
-colours and voices, choices, backgrounds, character sprites, colour
-fills, transitions with the original timings (cross-fade and the
-"morning light" wipe), waits, music, sound effects and voices, and the
+colours and voices, choices, backgrounds, character sprites (placed
+left, centre or right, tinted for the time of day, moving their mouth
+while they speak), colour
+fills, transitions with the original timings (cross-fade, the
+patterned rule wipes most scene changes use, the logo's light-ray wipe
+and the "morning light" wipe), waits, music, sound effects and voices, and the
 in-game PC: the chat client, the mailer, letters, text labels, the
 taskbar clock, pop-up animations, the opening movie (Indeo 5, decoded by
 VNTools-rs), music and sound fade-outs, the calendar's voices, and each

@@ -8,6 +8,7 @@
 
 pub mod assets;
 pub mod backlog;
+pub mod character;
 pub mod game;
 pub mod ini;
 pub mod movie;

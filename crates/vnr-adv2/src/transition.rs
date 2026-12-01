@@ -24,11 +24,23 @@
 //! * **4**: rule wipe with `OVERFLOW.ALPM`, a full-size rule of light rays
 //!   (`0x40ef60`, the DLL's `AlpBlend`; same flags, range and formula).
 //!   The publisher logo at start-up uses it.
+//! * **2**: patterned rule wipe (`0x40e6a0`), the scene change most
+//!   scripts use (through `pmail.obj`'s functions `usr 2`–`6`). The low
+//!   byte of the mode picks one of 50 rules ([`PATTERNS`], 200 × 150 like
+//!   the morning rule; a missing one, like `AP00200`, is all zeros), the high byte one
+//!   option, compared for equality: `0x100` and `0x200` blend with the
+//!   DLL's `AlpBlend4S` and `AlpBlend4SS` instead of `AlpBlend4`, `0x400`
+//!   mirrors the rule, `0x800` inverts it. The three blends share one
+//!   weight table and differ in softness *d* (128, 64, 32): a pixel shows
+//!   `clamp(progress + rule, 0, d) / d` of the new picture while progress
+//!   runs from −256 to *d*.
+//! * **7**: pans down a tall picture, `EVetc01a.IMG` (`0x410840`). The DVD
+//!   does not ship it, and the engine then returns without drawing, so
+//!   the game handles type 7 as doing nothing.
 //! * **9**: shown as the cross-fade; the original's start-up notices
 //!   (the only place it is used) look and time like one.
 //!
-//! Types 2 and 7 (six calls) fall back to the cross-fade for now; 5, 6
-//! and 8 are never used.
+//! Types 5, 6 and 8 are never used.
 
 use std::sync::Arc;
 
@@ -58,6 +70,66 @@ pub fn step(speed: i32) -> u32 {
         .unwrap_or(STEPS[0])
 }
 
+/// Rules of the patterned wipe (type 2), by the low byte of its mode
+/// (`0x40e6a0`'s table); later values have none.
+pub const PATTERNS: [&str; 50] = [
+    "HART200.ALPF",
+    "MARU200.ALPF",
+    "SIMA200.ALPF",
+    "STAR200.ALPF",
+    "SURI200.ALPF",
+    "SURI200R.ALPF",
+    "TAKO200.ALPF",
+    "PM00200.ALPF",
+    "PM01200.ALPF",
+    "PM02200.ALPF",
+    "PM03200.ALPF",
+    "PM04200.ALPF",
+    "PM05200.ALPF",
+    "PM06200.ALPF",
+    "PM07200.ALPF",
+    "PM08200.ALPF",
+    "PM09200.ALPF",
+    "PM10200.ALPF",
+    "PM11200.ALPF",
+    "PM12200.ALPF",
+    "PM13200.ALPF",
+    "PM14200.ALPF",
+    "PM15200.ALPF",
+    "PM16200.ALPF",
+    "PM17200.ALPF",
+    "PM18200.ALPF",
+    "PM19200.ALPF",
+    "PM20200.ALPF",
+    "PM21200.ALPF",
+    "PM22200.ALPF",
+    "PM23200.ALPF",
+    "PM24200.ALPF",
+    "PM25200.ALPF",
+    "PM26200.ALPF",
+    "PM27200.ALPF",
+    "PM28200.ALPF",
+    "PM29200.ALPF",
+    "PM30200.ALPF",
+    "PM31200.ALPF",
+    "PM32200.ALPF",
+    "PM33200.ALPF",
+    "PM34200.ALPF",
+    "PM35200.ALPF",
+    "PM36200.ALPF",
+    "PM37200.ALPF",
+    "PM38200.ALPF",
+    "PM39200.ALPF",
+    "PM40200.ALPF",
+    "PM41200.ALPF",
+    "AP00200.ALPF",
+];
+
+/// The rule file of a patterned wipe with this mode, if it names one.
+pub fn pattern_file(mode: i32) -> Option<&'static str> {
+    PATTERNS.get((mode & 0xff) as usize).copied()
+}
+
 /// Grey pictures the morning wipe is built from.
 #[derive(Debug, Clone)]
 pub struct MorningPictures {
@@ -79,6 +151,12 @@ pub enum Effect {
     },
     /// A full-size rule (800 × 600), mirrored/inverted as asked.
     Rule(Vec<u8>),
+    /// The patterned wipe: a 200 × 150 rule and its softness (the
+    /// progress range over which one pixel changes: 128, 64 or 32).
+    Pattern {
+        rule: Vec<u8>,
+        soft: i32,
+    },
 }
 
 /// Applies the `sys 40` mode flags to a rule `width` values wide:
@@ -103,7 +181,34 @@ impl Effect {
             Effect::Cut => (0, 0),
             Effect::Fade => (0, 256),
             Effect::Morning { .. } | Effect::Rule(_) => (-256, 128),
+            Effect::Pattern { soft, .. } => (-256, *soft),
         }
+    }
+
+    /// The patterned wipe for a `sys 40` mode, with the rule it names
+    /// (`None`, or not 200 × 150: a blank rule, as the engine uses when
+    /// it cannot load one).
+    pub fn pattern(mode: i32, rule: Option<(u32, u32, Vec<u8>)>) -> Self {
+        let mut rule = match rule {
+            Some((w, h, rule))
+                if (w as usize, h as usize) == (RULE_W, RULE_H)
+                    && rule.len() == RULE_W * RULE_H =>
+            {
+                rule
+            }
+            _ => vec![0; RULE_W * RULE_H],
+        };
+        // One option at a time: the engine compares the whole high byte.
+        let option = mode & 0xff00;
+        let soft = match option {
+            0x100 => 64,
+            0x200 => 32,
+            _ => 128,
+        };
+        if option == 0x400 || option == 0x800 {
+            apply_flags(&mut rule, RULE_W, option);
+        }
+        Effect::Pattern { rule, soft }
     }
 
     /// A full-size rule wipe with the mode flags of `sys 40`; `None`
@@ -188,11 +293,15 @@ impl Transition {
             Effect::Morning { rule, pictures } => {
                 let map = morning_map(rule, &pictures.flash, p);
                 out.mix(&self.old, new, |x, y| {
-                    let m = i32::from(
-                        map[(y as usize / 4).min(RULE_H - 1) * RULE_W
-                            + (x as usize / 4).min(RULE_W - 1)],
-                    );
+                    let m = i32::from(small_rule_at(&map, x, y));
                     ((p + m).clamp(0, 128) * 2) as u16
+                });
+            }
+            Effect::Pattern { rule, soft } => {
+                let soft = (*soft).max(1);
+                out.mix(&self.old, new, |x, y| {
+                    let m = i32::from(small_rule_at(rule, x, y));
+                    ((p + m).clamp(0, soft) * 256 / soft) as u16
                 });
             }
             Effect::Rule(rule) => {
@@ -203,6 +312,12 @@ impl Transition {
             }
         }
     }
+}
+
+/// The value of a 200 × 150 rule for screen pixel `(x, y)` (one value
+/// per 4 × 4 pixels).
+fn small_rule_at(rule: &[u8], x: u32, y: u32) -> u8 {
+    rule[(y as usize / 4).min(RULE_H - 1) * RULE_W + (x as usize / 4).min(RULE_W - 1)]
 }
 
 /// The rule for progress `p`: `rule` plus the part of the flash picture
@@ -305,6 +420,62 @@ mod tests {
         t.draw(&canvas(Color::WHITE), &mut out, t.length() / 2);
         // Bright rule values (left, after mirroring) change first.
         assert!(out.pixel(0, 0).r > out.pixel(799, 0).r);
+    }
+
+    #[test]
+    fn patterns_follow_the_engine_table() {
+        assert_eq!(pattern_file(0), Some("HART200.ALPF"));
+        assert_eq!(pattern_file(0x200 | 21), Some("PM14200.ALPF"));
+        assert_eq!(pattern_file(49), Some("AP00200.ALPF"));
+        assert_eq!(pattern_file(50), None);
+    }
+
+    #[test]
+    fn pattern_options_set_softness_and_flags() {
+        let mut base = vec![0; RULE_W * RULE_H];
+        base[0] = 100;
+        let pattern = |mode| match Effect::pattern(mode, Some((200, 150, base.clone()))) {
+            Effect::Pattern { rule, soft } => (rule, soft),
+            _ => unreachable!(),
+        };
+        assert_eq!(pattern(0x200 | 5).1, 32);
+        assert_eq!(pattern(0x100).1, 64);
+        let (rule, soft) = pattern(0x400);
+        assert_eq!((soft, rule[RULE_W - 1], rule[0]), (128, 100, 0));
+        assert_eq!(pattern(0x800).0[1], 128);
+        // Options are not combined: 0x500 is none of them.
+        let (rule, soft) = pattern(0x500);
+        assert_eq!((soft, rule[0]), (128, 100));
+        let Effect::Pattern { rule, .. } = Effect::pattern(0, Some((5, 5, vec![1; 25]))) else {
+            unreachable!()
+        };
+        assert!(rule.iter().all(|&v| v == 0));
+    }
+
+    #[test]
+    fn pattern_wipe_changes_bright_values_first() {
+        let rule: Vec<u8> = (0..RULE_W * RULE_H)
+            .map(|i| if i % RULE_W < 100 { 128 } else { 0 })
+            .collect();
+        for mode in [0, 0x100, 0x200] {
+            let effect = Effect::pattern(mode, Some((200, 150, rule.clone())));
+            let t = Transition::new(effect, canvas(Color::BLACK), 0, step(0), 15);
+            let new = canvas(Color::WHITE);
+            let mut out = canvas(Color::BLACK);
+            t.draw(&new, &mut out, 0);
+            assert_eq!(out.pixel(0, 0).r, 0);
+            t.draw(&new, &mut out, t.length() / 2);
+            assert!(out.pixel(0, 0).r > out.pixel(799, 0).r);
+            t.draw(&new, &mut out, t.length());
+            assert_eq!((out.pixel(0, 0).r, out.pixel(799, 599).r), (255, 255));
+            assert!(t.done(t.length()));
+        }
+        // Softer blends end sooner.
+        let length = |mode| {
+            let effect = Effect::pattern(mode, None);
+            Transition::new(effect, canvas(Color::BLACK), 0, step(0), 15).length()
+        };
+        assert!(length(0) > length(0x100) && length(0x100) > length(0x200));
     }
 
     #[test]

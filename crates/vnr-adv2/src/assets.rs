@@ -11,6 +11,8 @@ use overflow_adv2::script::Script;
 use overflow_adv2::{Anim, Image, Pack, PixelFormat, audio, graphic, image};
 use vnr_core::{BackendError, Clip, Color, Sprite};
 
+use crate::character::{MOUTH_FRAMES, Mouth};
+
 type PackFile = Pack<BufReader<File>>;
 
 fn open_pack(root: &Path, name: &str) -> Result<Option<PackFile>, BackendError> {
@@ -30,6 +32,7 @@ pub struct Assets {
     voice: Option<PackFile>,
     pictures: HashMap<String, Option<Arc<Sprite>>>,
     animations: HashMap<String, Option<Arc<Vec<Sprite>>>>,
+    mouths: HashMap<String, Option<Arc<Mouth>>>,
 }
 
 impl Assets {
@@ -44,6 +47,7 @@ impl Assets {
             voice: open_pack(root, "VOICE.DAT")?,
             pictures: HashMap::new(),
             animations: HashMap::new(),
+            mouths: HashMap::new(),
         })
     }
 
@@ -124,6 +128,41 @@ impl Assets {
         })();
         self.animations.insert(key, frames.clone());
         frames
+    }
+
+    /// The mouth of character sprite `stem` (`stem.anim`), if it has one.
+    /// The engine takes the first three frames of the first track, each
+    /// a full-screen `.char`, whatever their size suggests.
+    pub fn mouth(&mut self, stem: &str) -> Option<Arc<Mouth>> {
+        let key = stem.to_ascii_lowercase();
+        if let Some(cached) = self.mouths.get(&key) {
+            return cached.clone();
+        }
+        let mouth = (|| {
+            let entry = self.graphic.find(&format!("{stem}.anim"))?.clone();
+            let data = self.graphic.read(&entry).ok()?;
+            let anim = Anim::parse(&data).ok()?;
+            let track = anim.tracks.first()?;
+            let mut frames = Vec::new();
+            for slot in 1..=MOUTH_FRAMES {
+                let Some(frame) = anim.frames.iter().find(|f| f.track == 0 && f.slot == slot)
+                else {
+                    break;
+                };
+                let bytes = data.get(frame.offset..frame.offset + frame.size)?;
+                let image =
+                    image::decode_char(bytes, image::SCREEN_WIDTH, image::SCREEN_HEIGHT).ok()?;
+                frames.push(to_sprite(image));
+            }
+            (!frames.is_empty()).then(|| {
+                Arc::new(Mouth {
+                    speaker: track.unknown as usize,
+                    frames,
+                })
+            })
+        })();
+        self.mouths.insert(key, mouth.clone());
+        mouth
     }
 
     /// A sound effect or music track from `SOUND.DAT`.

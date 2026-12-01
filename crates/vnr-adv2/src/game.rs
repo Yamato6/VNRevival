@@ -18,7 +18,7 @@
 //! | `12` | chapter title | data |
 //! | `21`, `22` | wait (milliseconds) | data |
 //! | `30` | background, clears characters | handler `0x4247b0` |
-//! | `31` | character in a slot | data |
+//! | `31` | character sprite: position, id, tint, mouth | handler `0x423740`; see [`crate::character`] |
 //! | `40` | show the staged scene through a transition and wait for it | handler `0x423d40`; see [`crate::transition`] |
 //! | `45` | fill the scene with a colour | data, provisional |
 //! | `60` | sound effect | data |
@@ -42,6 +42,7 @@
 //! | `d3` | the ending's staff roll (heroine, music track) | `0x422090`, `0x411260`; see [`crate::roll`] |
 //! | `89` | the calendar's voice: a heroine says the date | `0x424190`; see [`calendar_voice`] |
 //! | `15` | developer warning: printed on stderr | `0x422d40` |
+//! | `41` | show the staged scene at once, without a transition | `0x423d20` |
 //! | `19` | branch label, shown by the original in its window title (`%s - [%s][%s]`); nothing to do | `0x422530` |
 //!
 //! `d0`–`d2` and `d4` belong to the original's extras menu
@@ -52,6 +53,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use vnr_core::saves::Slots;
 use vnr_core::settings::StartScreen;
 use vnr_core::{
     BackendError, Canvas, Clip, Color, Font, FontChoice, FontFamily, Frame, GalleryEntry,
@@ -61,6 +63,9 @@ use vnr_core::{
 
 use crate::assets::Assets;
 use crate::backlog::{Entry, History};
+use crate::character::{
+    self, Cast, Character, CharacterState, MOUTH_PERIOD, MOUTH_WINDOW, Mouth, NO_TINT,
+};
 use crate::ini::Settings;
 use crate::movie::Movie;
 use crate::names::Names;
@@ -160,6 +165,7 @@ enum Mode {
     /// The title menu.
     Title {
         variable: Option<u16>,
+        menu: TitleMenu,
         hover: Option<usize>,
     },
     /// Waiting until a frame number.
@@ -185,14 +191,13 @@ enum Mode {
 struct Scene {
     fill: Option<Color>,
     background: Option<Arc<Sprite>>,
-    characters: BTreeMap<i32, Arc<Sprite>>,
+    characters: Cast,
     /// The PC screen drawn over the background.
     pc: PcView,
     /// Bumped on every change to `pc`, to notice them cheaply.
     pc_revision: u64,
-    /// Names of the background and character pictures, for saves.
+    /// Name of the background picture, for saves.
     background_name: Option<String>,
-    character_names: BTreeMap<i32, String>,
 }
 
 impl Scene {
@@ -201,16 +206,13 @@ impl Scene {
         if let Some(bg) = &self.background {
             canvas.draw(bg, 0, 0, 255);
         }
-        for sprite in self.characters.values() {
-            canvas.draw(sprite, 0, 0, 255);
-        }
+        self.characters.draw(canvas);
         self.pc.draw(canvas, font);
     }
 
     /// Clears what a new background or fill replaces.
     fn clear_layers(&mut self) {
         self.characters.clear();
-        self.character_names.clear();
         self.pc.clear();
         self.pc_revision += 1;
     }
@@ -218,12 +220,7 @@ impl Scene {
     fn same_picture(&self, other: &Scene) -> bool {
         self.fill == other.fill
             && opt_ptr(&self.background) == opt_ptr(&other.background)
-            && self.characters.len() == other.characters.len()
-            && self
-                .characters
-                .iter()
-                .zip(&other.characters)
-                .all(|((a, x), (b, y))| a == b && Arc::ptr_eq(x, y))
+            && self.characters.same_picture(&other.characters)
     }
 }
 
@@ -245,6 +242,10 @@ pub struct Engine {
     transition: Option<Transition>,
     /// `GrpWipeWait` (ms per transition step).
     wipe_wait: u32,
+    /// Folder of the save slots, to know whether the title offers "Load".
+    saves_dir: Option<PathBuf>,
+    /// Position in the engine's mouth sequences.
+    mouth_step: usize,
     /// Pictures of the morning wipe, once loaded (`None` inside if
     /// missing).
     morning: Option<Option<Arc<MorningPictures>>>,
@@ -325,31 +326,40 @@ struct StaffRoll {
     can_skip: bool,
 }
 
-/// Mixer frames of a fade-out with time code `code` (`sys 74`, `64`).
+/// Mixer frames of a fade-out with time code `code` (`sys 74`, `64`) and
+/// base `base` (see [`fade_base`]).
 ///
 /// The engine lowers the volume in 256 steps of `period` samples, where
-/// `period` is a base scaled by the code: × 1, ½, 2, ¼, 4 for codes 0–4,
-/// and the code itself above that (`0x407290`). The base is 43 after the
-/// sound setup at `0x407600`; whether that runs in every configuration is
-/// not known, so the lengths (¼, ⅛, ½, 1/16 and 1 second) are provisional.
-pub fn fade_frames(code: i32) -> usize {
-    const BASE: i32 = 43;
+/// `period` is the base scaled by the code: × 1, ½, 2, ¼, 4 for codes
+/// 0–4, and the code itself above that (`0x407290`). With base 43 codes
+/// 0–4 last ¼, ⅛, ½, 1/16 and 1 second.
+pub fn fade_frames(code: i32, base: i32) -> usize {
     let period = match code {
-        0 => BASE,
-        1 => BASE / 2,
-        2 => BASE * 2,
-        3 => BASE / 4,
-        4 => BASE * 4,
+        0 => base,
+        1 => base / 2,
+        2 => base * 2,
+        3 => base / 4,
+        4 => base * 4,
         other => other.max(0),
     };
-    256 * period as usize
+    256 * period.max(0) as usize
+}
+
+/// The fade base for `GrpWipeWait` (`wipe_wait`): `0x407600` sets it to
+/// 43 only when that setting is 15 (its default); otherwise it keeps its
+/// initial 0 and fades with codes 0–4 stop the sound at once. The setting
+/// is field `0x374` of the settings at `0xf59de6`, read and written with
+/// the key names of `0x416830`.
+pub fn fade_base(wipe_wait: u32) -> i32 {
+    if wipe_wait == 15 { 43 } else { 0 }
 }
 
 /// The voice of the calendar (`sys 89`): character `who` saying date
 /// `day` (`MMDD`, from June 13 to July 22), as `V<c><kind><c>00<nn>`.
 /// Characters 3–9 speak for themselves with kind 51; 10 and 11 are
 /// character 3 with kinds 53 and 55, 12 is character 9 with kind 51
-/// (`0x424190`).
+/// (`0x424190`). The files are in `SOUND.DAT`, not with the other voices,
+/// and the engine plays them as a sound effect (`0x427080`).
 pub fn calendar_voice(who: i32, day: i32) -> Option<String> {
     let n = match day {
         613..=630 => day - 612,
@@ -555,10 +565,16 @@ impl Engine {
                 if let Some(picture) = picture
                     && let Some(sprite) = self.assets.picture(&picture, &["edg"])
                 {
-                    scene
-                        .characters
-                        .insert(0, Arc::new(roll::place(&sprite, (WIDTH, HEIGHT))));
-                    scene.character_names.insert(0, picture);
+                    scene.characters.show(Character {
+                        id: 0,
+                        name: picture,
+                        x: 0,
+                        y: 0,
+                        tint: NO_TINT,
+                        sprite: Arc::new(roll::place(&sprite, (WIDTH, HEIGHT))),
+                        mouth: None,
+                        mouth_frame: 0,
+                    });
                 }
                 self.staged = scene;
                 self.present(Effect::Fade, transition::step(0));
@@ -584,7 +600,7 @@ impl Engine {
             Cue::FadeMusic => {
                 self.music = None;
                 if let Some(mixer) = &self.mixer {
-                    mixer.fade_out(CHANNEL_MUSIC, fade_frames(4));
+                    mixer.fade_out(CHANNEL_MUSIC, fade_frames(4, fade_base(self.wipe_wait)));
                 }
             }
             Cue::End => {
@@ -607,7 +623,11 @@ impl Engine {
             self.music = None;
         }
         if let Some(mixer) = &self.mixer {
-            let frames = if self.skipping { 0 } else { fade_frames(code) };
+            let frames = if self.skipping {
+                0
+            } else {
+                fade_frames(code, fade_base(self.wipe_wait))
+            };
             mixer.fade_out(channel, frames);
         }
     }
@@ -660,6 +680,55 @@ impl Engine {
         self.staged.clear_layers();
         self.mail_lines.clear();
         self.popups.clear();
+    }
+
+    /// A character sprite (`sys 31`), tinted, with its mouth; `None` if
+    /// the picture is missing.
+    fn character(&mut self, state: CharacterState) -> Option<Character> {
+        let sprite = self.assets.picture(&state.name, &["char"])?;
+        let sprite = if state.tint == NO_TINT {
+            sprite
+        } else {
+            Arc::new(character::tinted(&sprite, state.tint))
+        };
+        let mouth = self.assets.mouth(&state.name).map(|mouth| {
+            if state.tint == NO_TINT {
+                mouth
+            } else {
+                Arc::new(Mouth {
+                    speaker: mouth.speaker,
+                    frames: (mouth.frames.iter())
+                        .map(|f| character::tinted(f, state.tint))
+                        .collect(),
+                })
+            }
+        });
+        Some(Character {
+            id: state.id,
+            name: state.name,
+            x: state.x,
+            y: state.y,
+            tint: state.tint,
+            sprite,
+            mouth,
+            mouth_frame: 0,
+        })
+    }
+
+    /// Every [`MOUTH_PERIOD`] frames, moves the mouth of the character
+    /// whose voice plays (`0x4093d0`).
+    fn move_mouths(&mut self) {
+        if self.frame % MOUTH_PERIOD != 0 || self.shown.characters.is_empty() {
+            return;
+        }
+        let peak = (self.mixer.as_ref())
+            .filter(|_| !self.skipping)
+            .and_then(|m| m.peak(CHANNEL_VOICE, MOUTH_WINDOW));
+        let frame = character::mouth_frame(peak, &mut self.mouth_step);
+        if self.shown.characters.set_mouths(self.speaker.0, frame) {
+            self.shown
+                .draw(&mut self.shown_canvas, self.fonts.get(FontFamily::Gothic));
+        }
     }
 
     /// Shows the staged scene through `effect` at progress step `step`.
@@ -900,16 +969,18 @@ impl Host for Engine {
                 self.clear_pc_layers();
             }
             0x31 => {
-                let slot = num(vm, self, 0);
                 let name = text(2);
-                match self.assets.picture(&name, &["char"]) {
-                    Some(sprite) => {
-                        self.staged.characters.insert(slot, sprite);
-                        self.staged.character_names.insert(slot, name);
-                    }
-                    None => {
-                        self.staged.characters.remove(&slot);
-                        self.staged.character_names.remove(&slot);
+                if !name.is_empty() {
+                    let state = CharacterState {
+                        id: num(vm, self, 3),
+                        name,
+                        x: num(vm, self, 0),
+                        y: num(vm, self, 1),
+                        tint: [4, 5, 6].map(|i| num(vm, self, i)),
+                    };
+                    match self.character(state.clone()) {
+                        Some(character) => self.staged.characters.show(character),
+                        None => self.staged.characters.remove(state.id),
                     }
                 }
             }
@@ -919,6 +990,13 @@ impl Host for Engine {
                 let step = transition::step(num(vm, self, 2));
                 let effect = match kind {
                     0 => Effect::Cut,
+                    2 => {
+                        let rule = transition::pattern_file(mode).and_then(|f| self.assets.gray(f));
+                        Effect::pattern(mode, rule)
+                    }
+                    // Its picture is not on the DVD; the engine returns
+                    // without showing anything.
+                    7 => return Control::Continue,
                     3 => match self.morning_pictures() {
                         Some(pictures) => Effect::morning(mode, pictures),
                         None => Effect::Fade,
@@ -965,9 +1043,13 @@ impl Host for Engine {
                     return self.wait_click(0);
                 }
             }
-            // Desktop shortcuts to other installed games; screen backup;
-            // a branch label for the window title.
-            0x32 | 0x41 | 0x19 => {}
+            // The composed scene becomes the screen at once (`0x423d20`
+            // copies the work buffer to the screen's): what the PC
+            // set-up drew appears without a transition.
+            0x41 => self.present(Effect::Cut, 1),
+            // Desktop shortcuts to other installed games; a branch label
+            // for the window title.
+            0x32 | 0x19 => {}
             0x15 => eprintln!("note from the script: {}", text(0)),
             0x74 => {
                 let code = num(vm, self, 0);
@@ -992,8 +1074,8 @@ impl Host for Engine {
                 let (who, day) = (num(vm, self, 0), num(vm, self, 1));
                 let speaks = calendar_voice(who, day).filter(|_| !self.skipping);
                 if let Some(voice) = speaks {
-                    let clip = self.assets.voice(&voice);
-                    self.play(CHANNEL_VOICE, clip);
+                    let clip = self.assets.sound(&voice);
+                    self.play(CHANNEL_SOUND, clip);
                 }
             }
             0x33 => {
@@ -1177,9 +1259,18 @@ impl Host for Engine {
                     self.mode = Mode::Paused;
                     return Control::Yield;
                 }
+                let saves = (self.saves_dir.as_ref()).is_some_and(|dir| {
+                    Slots::new(dir.clone())
+                        .summaries()
+                        .iter()
+                        .any(Option::is_some)
+                });
+                let menu =
+                    TitleMenu::new(self.system.flag(0x106), self.system.flag(0x100) != 0, saves);
+                let background = menu.background();
                 self.staged = Scene {
-                    background: self.assets.picture("TITL00a", &["crgb"]),
-                    background_name: Some("TITL00a".into()),
+                    background: self.assets.picture(&background, &["crgb"]),
+                    background_name: Some(background),
                     ..Scene::default()
                 };
                 self.present(Effect::Fade, IMPLICIT_FADE_STEP);
@@ -1187,6 +1278,7 @@ impl Host for Engine {
                 self.chapter.clear();
                 self.mode = Mode::Title {
                     variable,
+                    menu,
                     hover: None,
                 };
                 return Control::Yield;
@@ -1205,12 +1297,49 @@ impl Host for Engine {
     }
 }
 
-/// Title menu buttons (`TITL01`–`TITL03.IMG`, 423 × 55): new game, load,
-/// extras. Their real placement is not reverse-engineered yet.
-const TITLE_BUTTONS: [&str; 3] = ["TITL01", "TITL02", "TITL03"];
+/// The title menu (`0x42c890`). Its buttons are `TITL01`–`TITL03.IMG`
+/// (start, load, extras; 423 × 55 at x = 189); the one under the pointer
+/// shows `TITL0n<v>.IMG` instead, with stars and a line, over background
+/// `TITL00<v>.CRGB`, where the variant `v` (`a`–`g`) is system flag
+/// `0x106`. "Load" is there only with a save, "Extra" only once flag
+/// `0x100` is set; the buttons are spread by how many there are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TitleMenu {
+    variant: char,
+    /// `(button, top)`; the button (1–3) is also the answer of the menu.
+    buttons: Vec<(i32, i32)>,
+}
 
-fn title_button_rect(i: usize) -> (i32, i32, u32, u32) {
-    (188, 330 + i as i32 * 70, 423, 55)
+impl TitleMenu {
+    fn new(variant: i32, extras: bool, saves: bool) -> Self {
+        let variant = if (0..7).contains(&variant) {
+            variant
+        } else {
+            0
+        };
+        let buttons = match (extras, saves) {
+            (true, true) => vec![(1, 326), (2, 388), (3, 450)],
+            (true, false) => vec![(1, 357), (3, 419)],
+            (false, true) => vec![(1, 357), (2, 419)],
+            (false, false) => vec![(1, 388)],
+        };
+        Self {
+            variant: (b'a' + variant as u8) as char,
+            buttons,
+        }
+    }
+
+    fn background(&self) -> String {
+        format!("TITL00{}", self.variant)
+    }
+
+    fn rect(&self, i: usize) -> (i32, i32, u32, u32) {
+        (189, self.buttons[i].1, 423, 55)
+    }
+
+    fn at(&self, x: i32, y: i32) -> Option<usize> {
+        (0..self.buttons.len()).find(|&i| hit(self.rect(i), x, y))
+    }
 }
 
 /// The message box for content `height` pixels tall.
@@ -1280,6 +1409,8 @@ impl Game {
             shown_canvas: Canvas::new(WIDTH, HEIGHT),
             transition: None,
             wipe_wait,
+            mouth_step: 0,
+            saves_dir: None,
             morning: None,
             window_visible: false,
             speaker: (0, String::new()),
@@ -1329,6 +1460,7 @@ impl Game {
     /// and the flags kept across playthroughs (imported from the
     /// original's `SAVE/SAVEFL99.SAV` the first time).
     pub fn set_data_dir(&mut self, dir: Option<PathBuf>) {
+        self.engine.saves_dir.clone_from(&dir);
         self.data_dir = dir;
         let Some(dir) = &self.data_dir else {
             return;
@@ -1419,11 +1551,7 @@ impl Game {
                 scene: SceneState {
                     fill: scene.fill.map(|c| [c.r, c.g, c.b]),
                     background: scene.background_name.clone(),
-                    characters: scene
-                        .character_names
-                        .iter()
-                        .map(|(slot, name)| (*slot, name.clone()))
-                        .collect(),
+                    characters: scene.characters.0.iter().map(Character::state).collect(),
                     pc: scene.pc.clone(),
                 },
                 music: e.music,
@@ -1475,10 +1603,9 @@ impl Game {
             scene.background = e.assets.picture(&name, BACKGROUND);
             scene.background_name = Some(name);
         }
-        for (slot, name) in state.scene.characters {
-            if let Some(sprite) = e.assets.picture(&name, &["char"]) {
-                scene.characters.insert(slot, sprite);
-                scene.character_names.insert(slot, name);
+        for saved in state.scene.characters {
+            if let Some(character) = e.character(saved) {
+                scene.characters.show(character);
             }
         }
         scene.pc = state.scene.pc;
@@ -1610,19 +1737,23 @@ impl Game {
                     answer = Some((*variable, i as i32 + 1));
                 }
             }
-            Mode::Title { variable, hover } => {
+            Mode::Title {
+                variable,
+                menu,
+                hover,
+            } => {
                 if let Some((x, y)) = pointer {
-                    *hover = (0..3).find(|&i| hit(title_button_rect(i), x, y));
+                    *hover = menu.at(x, y);
                 }
                 let picked = match click {
-                    Some((x, y)) => (0..3).find(|&i| hit(title_button_rect(i), x, y)),
+                    Some((x, y)) => menu.at(x, y),
                     None if advance => *hover,
                     None => None,
                 };
-                match picked {
+                match picked.map(|i| menu.buttons[i].0) {
                     // The extras belong to the interface.
-                    Some(2) => e.event = Some(SessionEvent::OpenExtras),
-                    Some(i) => answer = Some((*variable, i as i32 + 1)),
+                    Some(3) => e.event = Some(SessionEvent::OpenExtras),
+                    Some(button) => answer = Some((*variable, button)),
                     None => {}
                 }
             }
@@ -1786,16 +1917,19 @@ impl Game {
     }
 
     fn draw_title(&mut self, canvas: &mut Canvas) {
-        let Mode::Title { hover, .. } = self.engine.mode else {
+        let Mode::Title { menu, hover, .. } = &self.engine.mode else {
             return;
         };
-        for (i, name) in TITLE_BUTTONS.iter().enumerate() {
-            let (x, y, w, h) = title_button_rect(i);
-            if let Some(button) = self.engine.assets.picture(name, &["img"]) {
-                canvas.draw(&button, x, y, 255);
-            }
-            if hover == Some(i) {
-                canvas.fill_rect(x, y, w, h, Color::rgba(255, 120, 160, 50));
+        let (menu, hover) = (menu.clone(), *hover);
+        for (i, &(button, _)) in menu.buttons.iter().enumerate() {
+            let (x, y, ..) = menu.rect(i);
+            let name = if hover == Some(i) {
+                format!("TITL{button:02}{}", menu.variant)
+            } else {
+                format!("TITL{button:02}")
+            };
+            if let Some(picture) = self.engine.assets.picture(&name, &["img"]) {
+                canvas.draw(&picture, x, y, 255);
             }
         }
     }
@@ -1824,7 +1958,7 @@ impl Game {
 fn move_hover(mode: &mut Mode, delta: i32) {
     let (hover, count) = match mode {
         Mode::Choice { hover, options, .. } => (hover, options.len()),
-        Mode::Title { hover, .. } => (hover, 3),
+        Mode::Title { hover, menu, .. } => (hover, menu.buttons.len()),
         _ => return,
     };
     if count == 0 {
@@ -1891,6 +2025,7 @@ impl Session for Game {
                 }
             }
         }
+        self.engine.move_mouths();
         let event = self.engine.event.take().unwrap_or(SessionEvent::Continue);
         if self.engine.fast_start {
             frame.canvas.clear(Color::BLACK);
@@ -2112,8 +2247,10 @@ mod tests {
 
     #[test]
     fn hover_wraps_around() {
+        let menu = TitleMenu::new(0, true, true);
         let mut mode = Mode::Title {
             variable: None,
+            menu: menu.clone(),
             hover: None,
         };
         move_hover(&mut mode, -1);
@@ -2122,9 +2259,23 @@ mod tests {
             mode,
             Mode::Title {
                 variable: None,
+                menu,
                 hover: Some(2)
             }
         );
+    }
+
+    #[test]
+    fn title_menu_follows_the_engine() {
+        let first = TitleMenu::new(0, false, false);
+        assert_eq!(first.buttons, [(1, 388)]);
+        assert_eq!(first.background(), "TITL00a");
+        let later = TitleMenu::new(3, true, false);
+        assert_eq!(later.buttons, [(1, 357), (3, 419)]);
+        assert_eq!(later.background(), "TITL00d");
+        assert_eq!(later.at(200, 420), Some(1));
+        assert_eq!(later.at(100, 420), None);
+        assert_eq!(TitleMenu::new(9, true, true).variant, 'a');
     }
 
     /// Opens the game in `ADV2_GAME_DIR`; `None` without it or without
@@ -2254,14 +2405,10 @@ mod tests {
             .count();
         assert!(dark > 200, "only {dark} dark pixels in the roll window");
         // The memory's picture is at the left, over the background.
-        assert_eq!(
-            game.engine
-                .shown
-                .character_names
-                .get(&0)
-                .map(String::as_str),
-            Some("hiro01")
-        );
+        let names: Vec<&str> = (game.engine.shown.characters.0.iter())
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(names, ["hiro01"]);
 
         // Not seen before: no skipping.
         number += 1;
@@ -2296,15 +2443,30 @@ mod tests {
 
     #[test]
     fn fades_and_calendar_voices() {
-        assert_eq!(fade_frames(0), 256 * 43);
-        assert_eq!(fade_frames(4), 256 * 172);
-        assert_eq!(fade_frames(3), 256 * 10);
-        assert_eq!(fade_frames(7), 256 * 7);
+        let base = fade_base(15);
+        assert_eq!(fade_frames(0, base), 256 * 43);
+        assert_eq!(fade_frames(4, base), 256 * 172);
+        assert_eq!(fade_frames(3, base), 256 * 10);
+        assert_eq!(fade_frames(7, base), 256 * 7);
+        // Any other GrpWipeWait leaves the base at 0: codes 0-4 cut.
+        assert_eq!(fade_frames(0, fade_base(20)), 0);
+        assert_eq!(fade_frames(7, fade_base(20)), 256 * 7);
         assert_eq!(calendar_voice(3, 613).as_deref(), Some("V35130001"));
         assert_eq!(calendar_voice(12, 722).as_deref(), Some("V95190040"));
         assert_eq!(calendar_voice(10, 701).as_deref(), Some("V35330019"));
         assert_eq!(calendar_voice(3, 631), None);
         assert_eq!(calendar_voice(13, 701), None);
+        // Every speaker has a file for every day, in SOUND.DAT.
+        if let Some(dir) = std::env::var_os("ADV2_GAME_DIR") {
+            let mut assets = Assets::open(Path::new(&dir)).unwrap();
+            let days = (613..=630).chain(701..=722);
+            for who in 3..=12 {
+                for day in days.clone() {
+                    let name = calendar_voice(who, day).unwrap();
+                    assert!(assets.sound(&name).is_some(), "{name}");
+                }
+            }
+        }
     }
 
     /// Larger text, an outline and high contrast: the box grows to fit
@@ -2521,19 +2683,31 @@ mod tests {
         assert_eq!(fresh.vm.snapshot(), game.vm.snapshot());
         assert!(fresh.engine.chat_log.len() > chat.len());
 
-        // From the original title: "Load" asks for the load screen.
+        // From the original title, which offers "Load" once there is a
+        // save: it asks for the load screen.
+        let dir = std::env::temp_dir().join(format!("vnr-adv2-load-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Slots::new(dir.clone()).write(0, &data).unwrap();
         let mut booted = open(None).unwrap();
+        booted.set_data_dir(Some(dir.clone()));
         booted.apply(&original_title());
         booted.start(Start::OriginalTitle).unwrap();
-        let (x, y, ..) = title_button_rect(1);
         let asked = (0..1500).any(|number| {
-            let input: &[InputEvent] = if number % 20 == 19 {
-                &[click_at(x + 5, y + 5)]
-            } else {
-                &[]
+            let load = match &booted.engine.mode {
+                Mode::Title { menu, .. } => menu.buttons.iter().position(|b| b.0 == 2),
+                _ => None,
             };
-            step(&mut booted, &mixer, &mut canvas, number, input) == SessionEvent::OpenLoad
+            let input: Vec<InputEvent> = match (load, &booted.engine.mode) {
+                (Some(i), Mode::Title { menu, .. }) if number % 20 == 19 => {
+                    let (x, y, ..) = menu.rect(i);
+                    vec![click_at(x + 5, y + 5)]
+                }
+                _ if number % 20 == 19 => vec![click_at(0, 0)],
+                _ => vec![],
+            };
+            step(&mut booted, &mixer, &mut canvas, number, &input) == SessionEvent::OpenLoad
         });
+        let _ = std::fs::remove_dir_all(&dir);
         assert!(asked, "the title never asked for the load screen");
         booted.load(&data).unwrap();
         assert_eq!(booted.vm.snapshot(), machine);
@@ -2599,7 +2773,48 @@ mod tests {
     /// its middle go to `$VNR_SHOT_DIR`).
     #[test]
     fn plays_a_morning_wipe() {
-        let Some(mut game) = open(Some("PM_DREAM")) else {
+        plays_a_wipe("PM_DREAM", "morning", |e| {
+            matches!(e, Effect::Morning { .. })
+        });
+    }
+
+    /// A scene reaches a patterned wipe, which blocks the script and
+    /// ends on the new picture (needs `ADV2_GAME_DIR`; screenshots of its
+    /// middle go to `$VNR_SHOT_DIR`).
+    #[test]
+    fn plays_a_pattern_wipe() {
+        plays_a_wipe("pm618k2", "pattern", |e| {
+            matches!(e, Effect::Pattern { .. })
+        });
+    }
+
+    /// Every patterned wipe rule on the DVD is 200 × 150 (needs
+    /// `ADV2_GAME_DIR`).
+    #[test]
+    fn pattern_rules_decode() {
+        let Some(dir) = std::env::var_os("ADV2_GAME_DIR") else {
+            eprintln!("ADV2_GAME_DIR not set, skipping");
+            return;
+        };
+        let mut assets = Assets::open(Path::new(&dir)).unwrap();
+        let mut missing = Vec::new();
+        for name in transition::PATTERNS {
+            match assets.gray(name) {
+                Some((w, h, rule)) => {
+                    assert_eq!((w, h, rule.len()), (200, 150, 30_000), "{name}");
+                }
+                None => missing.push(name),
+            }
+        }
+        // The engine knows one rule the DVD does not ship.
+        assert_eq!(missing, ["AP00200.ALPF"]);
+    }
+
+    /// Plays `script` clicking through until a transition that `wanted`
+    /// accepts runs, and checks that it blocks the script and ends on the
+    /// new picture.
+    fn plays_a_wipe(script: &str, name: &str, wanted: impl Fn(&Effect) -> bool) {
+        let Some(mut game) = open(Some(script)) else {
             eprintln!("ADV2_GAME_DIR not set or no font, skipping");
             return;
         };
@@ -2607,6 +2822,9 @@ mod tests {
         let mixer = Mixer::new(CHANNELS);
         let mut canvas = Canvas::new(WIDTH, HEIGHT);
         let click = [click_at(0, 0)];
+        // Sound plays, and the script waits for some to end (the
+        // calendar voice).
+        let mut audio = vec![0i16; 2 * 44_100 / vnr_core::FPS as usize];
         let mut seen = None;
         for number in 0..30_000 {
             let waiting = matches!(game.engine.mode, Mode::Message { .. } | Mode::Click);
@@ -2616,31 +2834,83 @@ mod tests {
                 &[]
             };
             step(&mut game, &mixer, &mut canvas, number, input);
-            let morning = game
+            mixer.mix(&mut audio);
+            let wipe = game
                 .engine
                 .transition
                 .as_ref()
-                .filter(|t| matches!(t.effect(), Effect::Morning { .. }));
-            if let Some(t) = morning {
+                .filter(|t| wanted(t.effect()));
+            if let Some(t) = wipe {
                 assert_eq!(game.engine.mode, Mode::Transition);
                 let start = t.start_frame();
                 let length = t.length();
-                seen = Some((start, length));
+                if seen.is_none() {
+                    seen = Some((start, length, game.engine.shown_canvas.clone()));
+                }
                 let at = number - start;
                 if [length / 4, length / 2, length * 3 / 4].contains(&at) {
-                    shoot(&canvas, &format!("morning-{at}"));
+                    shoot(&canvas, &format!("{name}-{at}"));
                 }
-            } else if let Some((start, length)) = seen {
+            } else if let Some((start, length, target)) = &seen {
                 assert!(number >= start + length, "ended early at {number}");
-                // The picture is the new scene (text may be drawn on top
-                // at the edges).
+                // The picture is the scene the wipe led to (text may be
+                // drawn on top at the edges; a transition the script starts
+                // right after shows it on its first frame).
                 for (x, y) in [(400, 150), (100, 300), (700, 350)] {
-                    assert_eq!(canvas.pixel(x, y), game.engine.shown_canvas.pixel(x, y));
+                    assert_eq!(canvas.pixel(x, y), target.pixel(x, y));
                 }
                 return;
             }
         }
-        panic!("no morning wipe reached");
+        panic!("no {name} wipe reached");
+    }
+
+    /// Characters stand at their side of the screen and move their mouth
+    /// while their voice plays (needs `ADV2_GAME_DIR`).
+    #[test]
+    fn characters_stand_and_speak() {
+        let Some(mut game) = open(Some("pm617k2")) else {
+            eprintln!("ADV2_GAME_DIR not set or no font, skipping");
+            return;
+        };
+        game.start(Start::NewGame).unwrap();
+        let mixer = Mixer::new(CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        let mut audio = vec![0i16; 2 * 44_100 / vnr_core::FPS as usize];
+        let click = [click_at(0, 0)];
+        let (mut side, mut spoke) = (false, false);
+        for number in 0..60_000 {
+            let waiting = matches!(game.engine.mode, Mode::Message { .. } | Mode::Click);
+            let voice = mixer.is_playing(CHANNEL_VOICE);
+            let input: &[InputEvent] = if waiting && !voice && number % 10 == 9 {
+                &click
+            } else {
+                &[]
+            };
+            step(&mut game, &mixer, &mut canvas, number, input);
+            mixer.mix(&mut audio);
+            let cast = &game.engine.shown.characters.0;
+            let still = game.engine.transition.is_none();
+            if !side
+                && still
+                && let Some(c) = cast.iter().find(|c| c.x != 0)
+            {
+                side = true;
+                assert!(c.x == 200 || c.x == -200, "{} at {}", c.name, c.x);
+                shoot(&canvas, "character-side");
+            }
+            if !spoke && let Some(c) = cast.iter().find(|c| c.mouth_frame > 0) {
+                spoke = true;
+                let mouth = c.mouth.as_ref().unwrap();
+                assert_eq!(mouth.speaker, game.engine.speaker.0, "{}", c.name);
+                assert!(voice);
+                shoot(&canvas, "character-mouth");
+            }
+            if side && spoke {
+                return;
+            }
+        }
+        panic!("side character: {side}, moving mouth: {spoke}");
     }
 
     /// Every `sys 33` pop-up decodes at its size (needs `ADV2_GAME_DIR`).
@@ -2699,8 +2969,9 @@ mod tests {
         let mut canvas = Canvas::new(WIDTH, HEIGHT);
         // Clicking on "Start" also skips the notices shown before the
         // title; afterwards, click elsewhere to read messages.
-        let (x, y, ..) = title_button_rect(0);
-        let start = [click_at(x + 5, y + 5)];
+        // Without saves "Start" covers y = 388..443 or, with "Extra",
+        // 357..412.
+        let start = [click_at(200, 400)];
         let click = [click_at(0, 0)];
         for number in 0..2600 {
             let input: &[InputEvent] = match number {

@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::backlog::History;
+use crate::character::CharacterState;
 use crate::names::Names;
 use crate::pc::{Line, PcView};
 use crate::roll::Memories;
@@ -62,7 +63,8 @@ pub struct SceneState {
     /// Colour fill as `[r, g, b]`.
     pub fill: Option<[u8; 3]>,
     pub background: Option<String>,
-    pub characters: Vec<(i32, String)>,
+    /// Characters, oldest first.
+    pub characters: Vec<CharacterState>,
     pub pc: PcView,
 }
 
