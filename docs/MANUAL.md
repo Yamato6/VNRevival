@@ -78,8 +78,12 @@ Every game opens on VNRevival's main menu:
 If you prefer the game's own title screen, set *System → At start* to
 the game's title. Its buttons then work as in the original: "Load"
 appears once there is a save and opens VNRevival's load screen, and
-"Extra" appears once the original would show it and opens VNRevival's
-extras.
+"Extra" appears once the original would show it (or with *Unlock all
+extras*) and opens VNRevival's extras. The title has several styles,
+one per heroine: the game shows the one of the last ending you saw, and
+the arrows in the bottom right corner (or Left and Right) change it.
+You can pick the first style, the game's own and those of the heroines
+whose ending you have seen, or all of them with *Unlock all extras*.
 
 ## Playing
 

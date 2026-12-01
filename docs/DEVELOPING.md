@@ -135,15 +135,17 @@ each ending's staff roll with the heroine's memories.
 "New game" in VNRevival's menu runs the game's start-up unseen and
 answers its title. The original title screen is laid out as in the
 original: its variant, its hover pictures, "Load" only with a save and
-"Extra" once unlocked. Its load button opens VNRevival's load screen and
+"Extra" once unlocked, appearing through the original's wipe and pause.
+VNRevival adds a way to change its style (the variant). Its load button opens VNRevival's load screen and
 its extras open VNRevival's, which replace the original's extras menu
 (`sys d0`–`d2` and `d4`, the only engine functions not implemented).
 
-The extras use the same records as the original (`system.sav`, imported
-from the original's `SAVE/SAVEFL99.SAV` the first time), so progress
-made with the original counts; music heard is VNRevival's own record
-(`music.json`). Saves are VNRevival's own JSON format: saves made with
-the original game are not read.
+VNRevival keeps the same records across playthroughs as the original
+(`system.sav`, imported from the original's `SAVE/SAVEFL99.SAV` the
+first time): the scripts' engine variables (`0x5000`–`0x5FFF`) and what
+the extras show. Progress made with the original counts; music heard
+is VNRevival's own record (`music.json`). Saves are VNRevival's own
+JSON format: saves made with the original game are not read.
 
 Still missing: several effects and engine functions. The PC's layout
 comes from the game's own window graphics and the engine's handlers,
