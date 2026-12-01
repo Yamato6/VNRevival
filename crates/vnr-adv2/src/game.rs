@@ -24,7 +24,7 @@
 //! | `60` | sound effect | data |
 //! | `70`, `73` | music track `MM%03d`, stop music | data, provisional |
 //! | `80` | voice | data (`usr 113`) |
-//! | `d5` | title menu; 1-based choice into the variable. With VNRevival's menu, a new game answers 1 at once and otherwise the game returns to that menu | `start.obj` |
+//! | `d5` | title menu; 1-based choice into the variable. With VNRevival's menu, a new game answers 1 at once and otherwise the game returns to that menu | `0x422a10`, `0x42c890`; see [`TitleMenu`] |
 //! | `e1` | load screen (title); closing it without loading resumes the script | `start.obj` |
 //! | `04` | history entry only (the text is in pictures or windows) | handler `0x422d80` |
 //! | `20` | wait for a click | data (always before `83`) |
@@ -44,6 +44,13 @@
 //! | `15` | developer warning: printed on stderr | `0x422d40` |
 //! | `41` | show the staged scene at once, without a transition | `0x423d20` |
 //! | `19` | branch label, shown by the original in its window title (`%s - [%s][%s]`); nothing to do | `0x422530` |
+//!
+//! Engine variables (`0x5000`–`0x5FFF`) are the system flags of
+//! [`crate::system`]: the machine reads and writes them through `0x410d00`
+//! and `0x410ce0` (set up at `0x424d2a`), so what the scripts store there
+//! (the extras flag `0x100`, the title style `0x106`, ...) outlives the
+//! playthrough. Ids `0x0`–`0xE` are the exception: `0x410d00` computes
+//! them from the engine's state, and the game keeps them with the save.
 //!
 //! `d0`–`d2` and `d4` belong to the original's extras menu
 //! (`extra.obj`), which VNRevival replaces. Everything else is ignored for
@@ -91,6 +98,24 @@ pub const CHANNELS: usize = 4;
 /// Fade speed when a picture change is shown without `sys 40`
 /// (240 ms).
 const IMPLICIT_FADE_STEP: u32 = 16;
+/// Engine variables below this id are the engine's own state, not
+/// system flags (`0x410d00`).
+const ENGINE_STATE_END: u16 = 0xF;
+/// System flag "the extras are open" (`0x42c8cb`).
+const EXTRAS_FLAG: usize = 0x100;
+/// System flag of the title style: the heroine of the last ending seen,
+/// written by `pm_end.obj` (`0` = `a` … `6` = `g`; 7 and 8, two of
+/// Hiromi's endings, show `a`).
+const TITLE_STYLE_FLAG: usize = 0x106;
+/// Title styles (`TITL00a`–`TITL00g`).
+const TITLE_STYLES: i32 = 7;
+/// The title menu appears through patterned wipe `0x215` at speed 2,
+/// then waits 500 ms (`0x42ca39`), when `sys d5` is given 0; otherwise
+/// through a cross-fade at speed 1.
+const TITLE_WIPE: i32 = 0x215;
+const TITLE_PAUSE_MS: u64 = 500;
+/// VNRevival's buttons to change the title style (previous, next).
+const STYLE_ARROWS: [(i32, i32, u32, u32); 2] = [(708, 560, 36, 30), (750, 560, 36, 30)];
 /// Variables of a playthrough: ids below this are cleared by `sys 11`
 /// (`0x401040`); higher ones keep system data.
 const GAME_VARIABLES_END: u16 = 0x4000;
@@ -162,11 +187,13 @@ enum Mode {
         variable: Option<u16>,
         hover: Option<usize>,
     },
-    /// The title menu.
+    /// The title menu; it takes input from frame `ready` on (once it
+    /// has appeared).
     Title {
         variable: Option<u16>,
         menu: TitleMenu,
         hover: Option<usize>,
+        ready: u64,
     },
     /// Waiting until a frame number.
     Wait(u64),
@@ -252,6 +279,8 @@ pub struct Engine {
     window_visible: bool,
     speaker: (usize, String),
     chapter: String,
+    /// Engine variables below [`ENGINE_STATE_END`] (the others are
+    /// system flags).
     engine_vars: BTreeMap<u16, i32>,
     unknown: BTreeSet<u8>,
     skipping: bool,
@@ -872,6 +901,93 @@ impl Engine {
         Control::Yield
     }
 
+    /// Writes the system flags if they changed.
+    fn store_system(&mut self) {
+        if let Err(e) = self.system.store() {
+            eprintln!("could not save the system data: {e}");
+        }
+    }
+
+    /// Title styles the player can pick: all of them with "unlock all",
+    /// otherwise `a`, the game's own, and those of the heroines whose
+    /// ending was seen (style `n` is heroine `n + 3`).
+    fn title_styles(&self) -> Vec<i32> {
+        let own = self.system.flag(TITLE_STYLE_FLAG);
+        (0..TITLE_STYLES)
+            .filter(|&n| {
+                n == 0
+                    || n == own
+                    || self.player.unlock_all
+                    || self.system.flag(roll::ending_flag(n + 3)) != 0
+            })
+            .collect()
+    }
+
+    /// The title style: the player's pick while it is available, else
+    /// the game's.
+    fn title_style(&self) -> i32 {
+        (self.options.title_style)
+            .filter(|n| self.title_styles().contains(n))
+            .unwrap_or_else(|| self.system.flag(TITLE_STYLE_FLAG))
+    }
+
+    /// The title menu as things stand.
+    fn title_menu(&self) -> TitleMenu {
+        let saves = (self.saves_dir.as_ref()).is_some_and(|dir| {
+            Slots::new(dir.clone())
+                .summaries()
+                .iter()
+                .any(Option::is_some)
+        });
+        let extras = self.system.flag(EXTRAS_FLAG) != 0 || self.player.unlock_all;
+        TitleMenu::new(self.title_style(), extras, saves)
+    }
+
+    /// Stages the title screen: its background with the buttons drawn in,
+    /// as `0x42c890` draws them before the transition.
+    fn stage_title(&mut self, menu: &TitleMenu) {
+        let name = menu.background();
+        let picture = self.assets.picture(&name, &["crgb"]).map(|bg| {
+            let mut canvas = Canvas::new(WIDTH, HEIGHT);
+            canvas.draw(&bg, 0, 0, 255);
+            for (i, &(button, _)) in menu.buttons.iter().enumerate() {
+                let (x, y, ..) = menu.rect(i);
+                if let Some(b) = self.assets.picture(&format!("TITL{button:02}"), &["img"]) {
+                    canvas.draw(&b, x, y, 255);
+                }
+            }
+            Arc::new(Sprite::from_rgba(WIDTH, HEIGHT, canvas.rgba().to_vec()))
+        });
+        self.staged = Scene {
+            background: picture,
+            background_name: Some(name),
+            ..Scene::default()
+        };
+    }
+
+    /// Moves the title style `delta` places among the available ones and
+    /// keeps the pick.
+    fn restyle(&mut self, delta: i32) {
+        let styles = self.title_styles();
+        if styles.len() < 2 || !matches!(self.mode, Mode::Title { .. }) {
+            return;
+        }
+        let at = styles.iter().position(|&n| n == self.title_style());
+        let next = (at.unwrap_or(0) as i32 + delta).rem_euclid(styles.len() as i32);
+        self.options.title_style = Some(styles[next as usize]);
+        if let Some(dir) = &self.saves_dir
+            && let Err(e) = self.options.store(dir)
+        {
+            eprintln!("could not save the game options: {e}");
+        }
+        let menu = self.title_menu();
+        self.stage_title(&menu);
+        self.present(Effect::Fade, IMPLICIT_FADE_STEP);
+        if let Mode::Title { menu: shown, .. } = &mut self.mode {
+            *shown = menu;
+        }
+    }
+
     fn report_unknown(&mut self, number: u8) {
         if self.unknown.insert(number) {
             eprintln!(
@@ -1259,27 +1375,33 @@ impl Host for Engine {
                     self.mode = Mode::Paused;
                     return Control::Yield;
                 }
-                let saves = (self.saves_dir.as_ref()).is_some_and(|dir| {
-                    Slots::new(dir.clone())
-                        .summaries()
-                        .iter()
-                        .any(Option::is_some)
-                });
-                let menu =
-                    TitleMenu::new(self.system.flag(0x106), self.system.flag(0x100) != 0, saves);
-                let background = menu.background();
-                self.staged = Scene {
-                    background: self.assets.picture(&background, &["crgb"]),
-                    background_name: Some(background),
-                    ..Scene::default()
+                // The number argument picks how the menu appears.
+                let mut how = 0;
+                for &v in args {
+                    if vm.variable_ref(v).is_none() {
+                        how = vm.number(self, v);
+                        break;
+                    }
+                }
+                let menu = self.title_menu();
+                self.stage_title(&menu);
+                let pause = if how == 0 {
+                    let rule =
+                        transition::pattern_file(TITLE_WIPE).and_then(|f| self.assets.gray(f));
+                    self.present(Effect::pattern(TITLE_WIPE, rule), transition::step(2));
+                    (TITLE_PAUSE_MS * vnr_core::FPS as u64).div_ceil(1000)
+                } else {
+                    self.present(Effect::Fade, transition::step(1));
+                    0
                 };
-                self.present(Effect::Fade, IMPLICIT_FADE_STEP);
+                let shown = self.transition.as_ref().map_or(0, Transition::length);
                 self.window_visible = false;
                 self.chapter.clear();
                 self.mode = Mode::Title {
                     variable,
                     menu,
                     hover: None,
+                    ready: self.frame + shown + pause,
                 };
                 return Control::Yield;
             }
@@ -1289,11 +1411,23 @@ impl Host for Engine {
     }
 
     fn engine_variable(&mut self, id: u16) -> i32 {
-        self.engine_vars.get(&id).copied().unwrap_or(0)
+        match usize::from(id) {
+            _ if id < ENGINE_STATE_END => self.engine_vars.get(&id).copied().unwrap_or(0),
+            // The style picked on the title menu also picks who says the
+            // publisher's name and the calendar's default voice, as the
+            // game's own style does.
+            TITLE_STYLE_FLAG => self.title_style(),
+            flag => self.system.flag(flag),
+        }
     }
 
     fn set_engine_variable(&mut self, id: u16, value: i32) {
-        self.engine_vars.insert(id, value);
+        if id < ENGINE_STATE_END {
+            self.engine_vars.insert(id, value);
+        } else {
+            self.system.set_flag(usize::from(id), value);
+            self.store_system();
+        }
     }
 }
 
@@ -1622,7 +1756,17 @@ impl Game {
         e.chapter = state.chapter;
         e.speaker = state.speaker;
         e.window_visible = state.window_visible;
-        e.engine_vars = state.engine_variables.into_iter().collect();
+        // Saves made before engine variables were system flags carry them
+        // all; what they set is kept as progress.
+        e.engine_vars.clear();
+        for (id, value) in state.engine_variables {
+            if id < ENGINE_STATE_END {
+                e.engine_vars.insert(id, value);
+            } else if value != 0 && e.system.flag(usize::from(id)) == 0 {
+                e.system.set_flag(usize::from(id), value);
+            }
+        }
+        e.store_system();
         e.chat_log = state.chat_log;
         e.mail_lines = state.mail_lines;
         e.letter = state.letter;
@@ -1659,6 +1803,8 @@ impl Game {
         let mut advance = false;
         let mut pointer = None;
         let mut click = None;
+        // Left and right change the title style.
+        let mut turn: i32 = 0;
         for event in frame.input {
             match *event {
                 InputEvent::MouseMove { x, y } => pointer = Some((x, y)),
@@ -1684,6 +1830,8 @@ impl Game {
                 InputEvent::KeyUp(Key::Control) if !e.fast_start => e.skipping = false,
                 InputEvent::KeyDown(Key::Up) => move_hover(&mut e.mode, -1),
                 InputEvent::KeyDown(Key::Down) => move_hover(&mut e.mode, 1),
+                InputEvent::KeyDown(Key::Left) => turn -= 1,
+                InputEvent::KeyDown(Key::Right) => turn += 1,
                 _ => {}
             }
         }
@@ -1741,20 +1889,37 @@ impl Game {
                 variable,
                 menu,
                 hover,
+                ready,
             } => {
-                if let Some((x, y)) = pointer {
-                    *hover = menu.at(x, y);
-                }
-                let picked = match click {
-                    Some((x, y)) => menu.at(x, y),
-                    None if advance => *hover,
-                    None => None,
-                };
-                match picked.map(|i| menu.buttons[i].0) {
-                    // The extras belong to the interface.
-                    Some(3) => e.event = Some(SessionEvent::OpenExtras),
-                    Some(button) => answer = Some((*variable, button)),
-                    None => {}
+                if frame.number < *ready {
+                    // A click or Ctrl ends the opening.
+                    if advance || skip {
+                        e.transition = None;
+                        *ready = frame.number;
+                    }
+                    turn = 0;
+                } else {
+                    if let Some((x, y)) = pointer {
+                        *hover = menu.at(x, y);
+                    }
+                    let picked = match click {
+                        Some((x, y)) => menu.at(x, y),
+                        None if advance => *hover,
+                        None => None,
+                    };
+                    match picked.map(|i| menu.buttons[i].0) {
+                        // The extras belong to the interface.
+                        Some(3) => e.event = Some(SessionEvent::OpenExtras),
+                        Some(button) => answer = Some((*variable, button)),
+                        None => {}
+                    }
+                    if let Some((x, y)) = click {
+                        if hit(STYLE_ARROWS[0], x, y) {
+                            turn = -1;
+                        } else if hit(STYLE_ARROWS[1], x, y) {
+                            turn = 1;
+                        }
+                    }
                 }
             }
             Mode::Wait(until) => {
@@ -1799,6 +1964,9 @@ impl Game {
         }
         if roll {
             self.engine.tick_roll(frame.number, advance);
+        }
+        if turn != 0 && answer.is_none() {
+            self.engine.restyle(turn.signum());
         }
         if let Some((variable, value)) = answer {
             if let Some(var) = variable {
@@ -1916,20 +2084,40 @@ impl Game {
         }
     }
 
+    /// The title menu's hovered button and VNRevival's style arrows; the
+    /// other buttons are part of the background.
     fn draw_title(&mut self, canvas: &mut Canvas) {
-        let Mode::Title { menu, hover, .. } = &self.engine.mode else {
+        let e = &mut self.engine;
+        let Mode::Title {
+            menu, hover, ready, ..
+        } = &e.mode
+        else {
             return;
         };
+        if e.frame < *ready || e.transition.is_some() {
+            return;
+        }
         let (menu, hover) = (menu.clone(), *hover);
-        for (i, &(button, _)) in menu.buttons.iter().enumerate() {
+        if let Some(i) = hover {
             let (x, y, ..) = menu.rect(i);
-            let name = if hover == Some(i) {
-                format!("TITL{button:02}{}", menu.variant)
-            } else {
-                format!("TITL{button:02}")
-            };
-            if let Some(picture) = self.engine.assets.picture(&name, &["img"]) {
+            let name = format!("TITL{:02}{}", menu.buttons[i].0, menu.variant);
+            if let Some(picture) = e.assets.picture(&name, &["img"]) {
                 canvas.draw(&picture, x, y, 255);
+            }
+        }
+        if e.title_styles().len() > 1 {
+            let style = TextStyle {
+                size: 18.0,
+                color: Color::WHITE,
+                shadow: None,
+                outline: false,
+                bold: false,
+            };
+            let font = e.fonts.get(FontFamily::Gothic);
+            for ((x, y, w, h), arrow) in STYLE_ARROWS.into_iter().zip(["◀", "▶"]) {
+                canvas.fill_rect(x, y, w, h, Color::rgba(0, 0, 0, 110));
+                let left = x as f32 + (w as f32 - font.measure(arrow, 18.0)) / 2.0;
+                font.draw_line(canvas, left, y as f32 + 4.0, arrow, style);
             }
         }
     }
@@ -2252,6 +2440,7 @@ mod tests {
             variable: None,
             menu: menu.clone(),
             hover: None,
+            ready: 0,
         };
         move_hover(&mut mode, -1);
         move_hover(&mut mode, -1);
@@ -2260,7 +2449,8 @@ mod tests {
             Mode::Title {
                 variable: None,
                 menu,
-                hover: Some(2)
+                hover: Some(2),
+                ready: 0,
             }
         );
     }
@@ -2724,6 +2914,149 @@ mod tests {
         let history = game.history();
         assert!(history.iter().any(|e| e.speaker.is_some()));
         assert!(history.iter().any(|e| e.text.starts_with("ＥＶＥ：")));
+    }
+
+    /// A scratch data folder for a test.
+    fn data_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("vnr-adv2-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// Engine variables above `0xE` are the system flags, kept across
+    /// playthroughs; the lower ones are not (needs `ADV2_GAME_DIR`).
+    #[test]
+    fn engine_variables_are_system_flags() {
+        let Some(mut game) = open(None) else {
+            eprintln!("ADV2_GAME_DIR not set or no font, skipping");
+            return;
+        };
+        let dir = data_dir("flags");
+        game.set_data_dir(Some(dir.clone()));
+        let vm = &mut game.vm;
+        vm.set_variable(&mut game.engine, 0x5100, 1);
+        vm.set_variable(&mut game.engine, 0x5003, 9);
+        assert_eq!(game.engine.system.flag(0x100), 1);
+        assert_eq!(game.engine.system.flag(0x003), 0);
+        assert_eq!(game.vm.variable(&mut game.engine, 0x5003), 9);
+
+        // A new start (and another session) still has the flag.
+        game.boot("start").unwrap();
+        assert_eq!(game.vm.variable(&mut game.engine, 0x5100), 1);
+        assert_eq!(game.vm.variable(&mut game.engine, 0x5003), 0);
+        let mut again = open(None).unwrap();
+        again.set_data_dir(Some(dir.clone()));
+        assert_eq!(again.engine.system.flag(0x100), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// "Extra" shows once the game opened the extras or with "unlock
+    /// all"; the styles offered follow the endings seen (needs
+    /// `ADV2_GAME_DIR`).
+    #[test]
+    fn title_menu_extras_and_styles() {
+        let Some(mut game) = open(None) else {
+            eprintln!("ADV2_GAME_DIR not set or no font, skipping");
+            return;
+        };
+        let e = &mut game.engine;
+        let extras = |e: &Engine| e.title_menu().buttons.iter().any(|b| b.0 == 3);
+        assert!(!extras(e));
+        assert_eq!(e.title_styles(), [0]);
+        e.system.set_flag(EXTRAS_FLAG, 1);
+        assert!(extras(e));
+        e.system.set_flag(EXTRAS_FLAG, 0);
+
+        // Saki's ending (heroine 5) opens style c; the game's own style
+        // is always there.
+        e.system.set_flag(roll::ending_flag(5), 1);
+        e.system.set_flag(TITLE_STYLE_FLAG, 4);
+        assert_eq!(e.title_styles(), [0, 2, 4]);
+        assert_eq!(e.title_menu().variant, 'e');
+        e.options.title_style = Some(2);
+        assert_eq!(e.title_style(), 2);
+        assert_eq!(e.engine_variable(TITLE_STYLE_FLAG as u16), 2);
+        assert_eq!(e.title_menu().variant, 'c');
+        // A pick no longer available falls back to the game's.
+        e.options.title_style = Some(6);
+        assert_eq!(e.title_style(), 4);
+
+        e.player.unlock_all = true;
+        assert!(extras(e));
+        assert_eq!(e.title_styles(), (0..7).collect::<Vec<_>>());
+        assert_eq!(e.title_style(), 6);
+    }
+
+    /// The title appears through the original's wipe and pause, taking
+    /// no choice meanwhile (a click only ends the opening); left and
+    /// right change its style (needs `ADV2_GAME_DIR`).
+    #[test]
+    fn title_appears_like_the_original() {
+        let Some(mut game) = open(None) else {
+            eprintln!("ADV2_GAME_DIR not set or no font, skipping");
+            return;
+        };
+        let dir = data_dir("title");
+        game.set_data_dir(Some(dir.clone()));
+        game.apply(&PlayerSettings {
+            unlock_all: true,
+            ..original_title()
+        });
+        game.start(Start::OriginalTitle).unwrap();
+        let mixer = Mixer::new(CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        let mut number = 0;
+        // Click through the notices and the logo until the title.
+        while !matches!(game.engine.mode, Mode::Title { .. }) {
+            assert!(number < 3000, "no title");
+            let input: &[InputEvent] = if number % 20 == 19 {
+                &[click_at(0, 0)]
+            } else {
+                &[]
+            };
+            step(&mut game, &mixer, &mut canvas, number, input);
+            number += 1;
+        }
+        let transition = game.engine.transition.as_ref().expect("no wipe");
+        assert!(matches!(
+            transition.effect(),
+            Effect::Pattern { soft: 32, .. }
+        ));
+        let opened = transition.start_frame() + transition.length();
+        let Mode::Title { ready, menu, .. } = &game.engine.mode else {
+            unreachable!()
+        };
+        assert_eq!(*ready, opened + 30);
+        assert_eq!(menu.buttons.len(), 2, "start and extra");
+        let start = menu.rect(0);
+        // Halfway through, a click on "Start" only ends the opening.
+        let press = [click_at(start.0 + 5, start.1 + 5)];
+        let halfway = (number + opened) / 2;
+        while number < halfway {
+            step(&mut game, &mixer, &mut canvas, number, &[]);
+            number += 1;
+        }
+        assert!(game.engine.transition.is_some());
+        step(&mut game, &mixer, &mut canvas, number, &press);
+        number += 1;
+        assert!(game.engine.transition.is_none());
+        assert!(matches!(game.engine.mode, Mode::Title { ready, .. } if ready < number));
+
+        // Right moves to the next style and keeps it.
+        let right = [InputEvent::KeyDown(Key::Right)];
+        step(&mut game, &mixer, &mut canvas, number, &right);
+        number += 1;
+        let Mode::Title { menu, .. } = &game.engine.mode else {
+            panic!("{:?}", game.engine.mode)
+        };
+        assert_eq!(menu.variant, 'b');
+        assert_eq!(GameOptions::load(&dir).title_style, Some(1));
+        shoot(&game.engine.shown_canvas, "title-style-b");
+
+        // Now "Start" answers.
+        step(&mut game, &mixer, &mut canvas, number, &press);
+        assert!(!matches!(game.engine.mode, Mode::Title { .. }));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// "New game" from VNRevival's menu runs the start-up unseen and

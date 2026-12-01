@@ -1,6 +1,7 @@
 //! Options of Pure Mail itself, kept as `options.json` in the game's data
 //! folder: the hero's names for new games (the original asks for them
-//! in a dialog at `sys 17`; so does VNRevival, through the interface).
+//! in a dialog at `sys 17`; so does VNRevival, through the interface),
+//! and the title screen style picked on the original title menu.
 
 use std::fs;
 use std::io;
@@ -56,6 +57,9 @@ const OLD_FILE: &str = "settings.json";
 #[serde(default)]
 pub struct GameOptions {
     pub names: Names,
+    /// Title screen style (0–6) the player picked; `None` follows the
+    /// game (the last ending seen).
+    pub title_style: Option<i32>,
 }
 
 impl GameOptions {
@@ -157,6 +161,7 @@ mod tests {
                 handle: "ツカサ".into(),
                 ..Names::default()
             },
+            title_style: Some(3),
         };
         options.store(&dir).unwrap();
         assert_eq!(GameOptions::load(&dir), options);

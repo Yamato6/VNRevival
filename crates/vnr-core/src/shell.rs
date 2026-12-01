@@ -391,6 +391,10 @@ pub struct Shell {
     replaying: bool,
     /// The game is in progress but a screen covers it.
     frozen: bool,
+    /// Ctrl was released while the game was not getting the input (a
+    /// screen covered it); it gets the release when it runs again, or it
+    /// would go on skipping.
+    ctrl_released: bool,
     /// The font file from the command line.
     font_file: Option<PathBuf>,
     /// Font of the game text in the history and the settings preview
@@ -449,6 +453,7 @@ impl Shell {
             thumbs: HashMap::new(),
             replaying: false,
             frozen: false,
+            ctrl_released: false,
             font_file: options.font_file.clone(),
             game_font,
             auto: false,
@@ -813,9 +818,12 @@ impl Shell {
 
     /// Runs one game frame with the input translated to game pixels.
     fn run_game(&mut self, input: &[InputEvent], mixer: &Mixer) {
-        let translated: Vec<InputEvent> = input
-            .iter()
-            .map(|event| match event.clone() {
+        let released = std::mem::take(&mut self.ctrl_released);
+        let translated: Vec<InputEvent> = released
+            .then_some(InputEvent::KeyUp(Key::Control))
+            .into_iter()
+            .chain(input.iter().cloned())
+            .map(|event| match event {
                 InputEvent::MouseMove { x, y } => {
                     let (x, y) = self.to_game((x, y));
                     InputEvent::MouseMove { x, y }
@@ -862,6 +870,18 @@ impl Shell {
             }
             SessionEvent::AskOptions => self.session.dismissed(),
             SessionEvent::Quit => self.quit = true,
+        }
+    }
+
+    /// Remembers whether Ctrl ends up released in input the game does not
+    /// get.
+    fn note_ctrl(&mut self, input: &[InputEvent]) {
+        for event in input {
+            match event {
+                InputEvent::KeyUp(Key::Control) => self.ctrl_released = true,
+                InputEvent::KeyDown(Key::Control) => self.ctrl_released = false,
+                _ => {}
+            }
         }
     }
 
@@ -1730,6 +1750,7 @@ impl App for Shell {
                 _ => {}
             }
         }
+        let mut ran = false;
         if let Some(mut screen) = self.screens.pop() {
             let depth = self.screens.len();
             let actions = self.screen_input(&mut screen, frame.input);
@@ -1744,6 +1765,10 @@ impl App for Shell {
             }
         } else if self.in_game && !self.game_shortcuts(frame.input) {
             self.run_game(frame.input, frame.mixer);
+            ran = true;
+        }
+        if !ran {
+            self.note_ctrl(frame.input);
         }
         let frozen = self.in_game && !self.screens.is_empty();
         if frozen != self.frozen {
@@ -1773,6 +1798,8 @@ mod tests {
     struct Log {
         frames: u64,
         clicks: Vec<(i32, i32)>,
+        /// Ctrl presses (`true`) and releases (`false`) received.
+        ctrl: Vec<bool>,
         started: Vec<Start>,
         loaded: Option<SaveData>,
         dismissed: bool,
@@ -1806,8 +1833,11 @@ mod tests {
             let mut log = self.0.borrow_mut();
             log.frames += 1;
             for event in frame.input {
-                if let InputEvent::MouseDown { x, y, .. } = *event {
-                    log.clicks.push((x, y));
+                match *event {
+                    InputEvent::MouseDown { x, y, .. } => log.clicks.push((x, y)),
+                    InputEvent::KeyDown(Key::Control) => log.ctrl.push(true),
+                    InputEvent::KeyUp(Key::Control) => log.ctrl.push(false),
+                    _ => {}
                 }
             }
             frame.canvas.clear(Color::rgb(200, 0, 0));
@@ -2051,6 +2081,82 @@ mod tests {
         assert_eq!(shell.to_game((160, 0)), (0, 0));
         assert_eq!(shell.to_game((640, 360)), (400, 300));
         assert_eq!(shell.to_game((1119, 719)), (799, 599));
+    }
+
+    /// Ctrl released while a screen covers the game reaches the game
+    /// when it runs again, once; released and pressed again, nothing
+    /// changes for the game.
+    #[test]
+    fn ctrl_released_under_a_screen_reaches_the_game() {
+        let Some(font) = font() else {
+            eprintln!("no font, skipping");
+            return;
+        };
+        let game = Counter::default();
+        let log = game.0.clone();
+        let mut shell = Shell::new(Box::new(game), font, ShellOptions::default());
+        let mixer = Mixer::new(1);
+        let mut canvas = Canvas::new(ui::WIDTH, ui::HEIGHT);
+        step(&mut shell, &mixer, &mut canvas, &[]);
+        let start = menu_rects()[0];
+        step(
+            &mut shell,
+            &mixer,
+            &mut canvas,
+            &[click(start.x + 5, start.y + 5)],
+        );
+        assert!(shell.in_game());
+
+        let press = InputEvent::KeyDown(Key::Control);
+        let release = InputEvent::KeyUp(Key::Control);
+        let escape = InputEvent::KeyDown(Key::Escape);
+        step(
+            &mut shell,
+            &mixer,
+            &mut canvas,
+            std::slice::from_ref(&press),
+        );
+        step(
+            &mut shell,
+            &mixer,
+            &mut canvas,
+            std::slice::from_ref(&escape),
+        );
+        assert!(!shell.in_game());
+        step(
+            &mut shell,
+            &mixer,
+            &mut canvas,
+            std::slice::from_ref(&release),
+        );
+        assert_eq!(log.borrow().ctrl, [true]);
+        step(
+            &mut shell,
+            &mixer,
+            &mut canvas,
+            std::slice::from_ref(&escape),
+        );
+        step(&mut shell, &mixer, &mut canvas, &[]);
+        step(&mut shell, &mixer, &mut canvas, &[]);
+        assert_eq!(log.borrow().ctrl, [true, false]);
+
+        // Released and held again under the pause: still held.
+        step(
+            &mut shell,
+            &mixer,
+            &mut canvas,
+            std::slice::from_ref(&press),
+        );
+        step(
+            &mut shell,
+            &mixer,
+            &mut canvas,
+            std::slice::from_ref(&escape),
+        );
+        step(&mut shell, &mixer, &mut canvas, &[release, press]);
+        step(&mut shell, &mixer, &mut canvas, &[escape]);
+        step(&mut shell, &mixer, &mut canvas, &[]);
+        assert_eq!(log.borrow().ctrl, [true, false, true]);
     }
 
     #[test]
