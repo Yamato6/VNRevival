@@ -35,32 +35,108 @@ Downloads, the user manual and the developer notes are also on the
 ## Features
 
 * **Runs the original scripts.** Each supported engine is reimplemented
-  from its own bytecode, with the original timings, music, voices and
-  movies.
-* **Windows, macOS and Linux.** One program with no installer that keeps
-  the picture's shape in any window size or full screen. The text and
-  menus are drawn sharp at the window's resolution, and optional
-  upscaling keeps old low-resolution pictures clean on large screens.
-  Optional filters also smooth the block edges of old movies and lower
-  the hiss of compressed sound, and the mixer never clicks or clips.
-* **One interface for every game.** A game library, save anywhere with
-  10 slots per game, a message history that replays voices, auto mode,
-  and skipping that stops at text you have not read yet.
-* **Extras.** A CG gallery, a music room and scene replay. Progress made
-  in the original game counts.
+  from its own bytecode, with the original timings, transitions, music,
+  voices and movies.
+* **Windows, macOS and Linux.** One program with no installer, in a
+  window of any size or full screen, always keeping the picture's shape.
+* **Sharper than the original.** The text and menus are drawn at the
+  window's resolution, and optional filters enlarge the pictures cleanly,
+  smooth the movies and clean up the sound ([below](#picture-and-sound)).
+* **One interface for every game.** A game library, save anywhere,
+  a message history that replays voices, auto mode, skipping that stops
+  at unread text, a CG gallery, a music room and scene replay.
 * **Easy to read.** Modern Japanese fonts, adjustable text size and line
-  spacing, outlined text, a high-contrast mode, and window opacity.
-* **Interface in English, Spanish and Japanese**, with your own wording
-  possible for each.
-* **Translations.** Fan translations made with
-  [VNTools-rs](https://github.com/Yamato6/VNTools-rs) install as mods and
-  are picked in the settings; the game's files are never changed.
+  spacing, outlined text, a high-contrast mode and window opacity.
+* **Translations as mods.** Fan translations install next to the game
+  without changing any of its files.
+
+## Picture and sound
+
+Old visual novels were drawn for 640 × 480 screens and their sound was
+compressed for CD-ROMs. VNRevival keeps the original look by default and
+offers a few **optional improvements**, all off until you turn them on in
+*Settings*:
+
+| Setting | Where | What it does |
+|---|---|---|
+| **Upscaling: Smooth** | System | Enlarges the game's picture once, straight to the window's real size, with a Lanczos filter instead of a blurry stretch. |
+| **Upscaling: Sharp** | System | The same, then lightly sharpens edges (AMD FidelityFX CAS). Best on large screens. |
+| **Smooth movie blocks** | System | Evens out the small steps along the block edges of the game's movies (skies, flat areas) while keeping real edges. |
+| **Reduce hiss** | Sound | Lowers the hiss of the compressed sound where it is quiet (ends of words, breaths, fades) and leaves louder passages untouched. |
+
+Whatever the settings:
+
+* The game's text (messages, names, choices) and VNRevival's own screens
+  are always drawn sharp at the window's resolution, up to 2560 × 1440.
+* The picture keeps its shape in any window size; **Alt+Enter** switches
+  to full screen.
+* Sounds that stop or are replaced fade out in a few milliseconds instead
+  of clicking, and loud moments are limited instead of distorting.
+
+## Playing
+
+* **Library.** Add a game once by choosing its folder; VNRevival
+  recognises it and lists it with a picture and when you last played.
+* **Your menu or the game's.** Games open on VNRevival's main menu
+  (new game, load, extras, settings), or on the game's own title screen
+  if you prefer, with its buttons working as in the original.
+* **Saves.** 10 slots per game, saved whenever the game waits for you,
+  each with the date, chapter and the text on screen.
+* **History.** Every message and chat line of the session, with who said
+  it; click a line to hear its voice again.
+* **Auto mode and skipping.** Auto mode waits according to the length of
+  the message and, if you want, for the voice to end. Skipping stops at
+  text you have never read in any playthrough.
+* **Extras.** The CG gallery (with variants), the music room and scene
+  replay fill in as you play. Progress made with the original program
+  counts too, or *Unlock all extras* opens everything.
+* **Game options.** Pure Mail asks for the hero's name at a new game, as
+  the original did, with Japanese input through your system's IME.
+
+| Action | Mouse | Keyboard |
+|---|---|---|
+| Next message | left click | Enter or Space |
+| Skip (hold) | | Ctrl |
+| Auto mode | pause menu | A |
+| Hide the message window | middle button | |
+| Pause menu | right click | Escape |
+| History | wheel up | Page Up |
+| Save / load / settings | pause menu | F2 / F3 / F4 |
+| Full screen | | Alt+Enter |
+
+## Text and accessibility
+
+* **Fonts.** Noto Sans JP comes with VNRevival; Noto Serif JP, BIZ UDP
+  fonts, Yu Gothic and Meiryo are used when installed, and *Original*
+  uses the fonts the game was made for. The game text and the interface
+  have separate font settings.
+* **Size and spacing.** Text from 18 to 30 pixels (22 is the original),
+  with adjustable line spacing; the message window grows to fit.
+* **Contrast.** No edge, a shadow (as the original) or a full outline; a
+  high-contrast mode with white text on an opaque window; adjustable
+  window opacity. The *Text* settings show a live preview.
+* **Reading speed.** Text speed up to instant, auto mode speed, and
+  whether auto mode waits for voices.
+
+## Languages and translations
+
+* **Interface in English, Spanish and Japanese.** Any of its wording can
+  be replaced with your own through a `lang/<code>.json` file.
+* **Translation mods.** Fan translations of a game's text, made with
+  [VNTools-rs](https://github.com/Yamato6/VNTools-rs) as standard PO
+  files, go in a mods folder and are chosen in *Settings → Game*. Voices,
+  pictures and music stay the original ones, text not yet translated is
+  shown in Japanese, and a translation can also give the characters'
+  names in its language. The game's files are never changed.
+
+The [user manual](docs/MANUAL.md#translations) explains how to install
+one and how to make your own.
 
 ## Supported games
 
 | Engine | Games | Status |
 |---|---|---|
-| OverflowADV2 | Pure Mail (Overflow, 2001), DVD edition | Playable from start to finish on its original scripts; fonts and colours inside the in-game PC are approximations |
+| OverflowADV2 | Pure Mail (Overflow, 2001), DVD edition | Playable from start to finish on its original scripts, including the opening movie, the in-game PC (chat, mail, letters) and the endings' staff roll. Fonts and colours inside the in-game PC are approximations. |
 
 More engines are planned. If you would like a game supported, open a
 [game request](https://github.com/Yamato6/VNRevival/issues/new/choose).
@@ -69,15 +145,26 @@ More engines are planned. If you would like a game supported, open a
 
 1. Download the package for your system from the
    [latest release](https://github.com/Yamato6/VNRevival/releases/latest):
-   a `.zip` for Windows, a `.dmg` for macOS (Intel and Apple Silicon), or
-   an `.AppImage` or `.tar.gz` for Linux.
+   a `.zip` for Windows, a `.dmg` for macOS 11 or newer (Intel and Apple
+   Silicon), or an `.AppImage` or `.tar.gz` for Linux.
 2. Open VNRevival and click **Add game…**, then choose the folder where
-   your game is installed.
+   your game is installed (for Pure Mail, the one with `PMAIL.EXE` and
+   the `PACK` folder).
 3. Click the game to play.
 
+The packages are not signed by Microsoft or notarised by Apple, so the
+first launch may need *Run anyway* (Windows) or *Open Anyway* (macOS);
+the manual shows how. Your settings, saves and mods are kept in your
+user folder (`%APPDATA%\VNRevival` on Windows), and the game's own
+folder is only read.
+
+From a terminal, `vnrevival run "<game folder>"` goes straight to a
+game, `vnrevival detect "<folder>"` tells which game a folder holds, and
+`vnrevival --help` lists the other options.
+
 The **[user manual](docs/MANUAL.md)** explains everything else:
-controls, saves, settings, where your files are kept, and what to do if
-something goes wrong.
+controls, saves, every setting, fonts, where your files are kept, and
+what to do if something goes wrong.
 
 ## Building from source
 
