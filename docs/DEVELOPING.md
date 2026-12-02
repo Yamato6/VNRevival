@@ -87,6 +87,17 @@ VNRevival also looks for fonts in `fonts` next to the executable,
 `../Resources/fonts` (macOS app) and `../share/vnrevival/fonts`
 (AppImage), after the installed ones.
 
+Games with MIDI music need a General MIDI SoundFont (`.sf2`), which is
+not kept in git. VNRevival uses, in this order: the file named by the
+`VNR_SOUNDFONT` environment variable; the first `.sf2` in
+`soundfonts` in the user data folder (`%APPDATA%\VNRevival\soundfonts`
+on Windows); and `soundfonts/GeneralUser-GS.sf2` in the same places as
+the fonts. For development, put
+[GeneralUser GS](https://github.com/mrbumpy409/GeneralUser-GS) in the
+user data folder (`packaging/package.sh` names the pinned commit).
+Without a SoundFont the games run without MIDI music, and the test that
+synthesizes a song is skipped.
+
 ## Command line
 
 ```sh
@@ -168,15 +179,17 @@ Run workflow*) builds the packages as artifacts only.
 
 | Package | Contents |
 |---|---|
-| `VNRevival-<v>-windows-x64.zip` | `VNRevival.exe` (C runtime linked in, icon and version embedded), `fonts/` |
+| `VNRevival-<v>-windows-x64.zip` | `VNRevival.exe` (C runtime linked in, icon and version embedded), `fonts/`, `soundfonts/` |
 | `VNRevival-<v>-macos.dmg` | `VNRevival.app`, one binary for Intel and Apple Silicon, macOS 11+, ad-hoc signed |
 | `VNRevival-<v>-linux-x64.AppImage` | the program, its font, icon and desktop entry, built on Ubuntu 22.04 |
 | `VNRevival-<v>-linux-x64.tar.gz` | the same as a plain folder |
 
-Each also holds the license, the manual and Noto Sans JP with its
+Each also holds the license, the manual, Noto Sans JP with its
 license (`OFL.txt`), downloaded from a pinned commit of
-[google/fonts](https://github.com/google/fonts) and checked against a
-SHA-256.
+[google/fonts](https://github.com/google/fonts), and the GeneralUser GS
+SoundFont with its license, downloaded from a pinned commit of
+[mrbumpy409/GeneralUser-GS](https://github.com/mrbumpy409/GeneralUser-GS).
+Both are checked against a SHA-256.
 
 The icon and the banner are drawn by
 [`assets/icon/make_icon.py`](../assets/icon/make_icon.py) (Pillow, with

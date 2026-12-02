@@ -19,6 +19,8 @@ pub mod audio;
 pub mod gfx;
 pub mod lang;
 pub mod library;
+pub mod midi;
+pub mod mods;
 pub mod saves;
 pub mod session;
 pub mod settings;
@@ -28,7 +30,7 @@ pub mod ui;
 pub mod upscale;
 
 pub use app::{App, FPS, Flow, Frame, InputEvent, Key, MouseButton, run_headless};
-pub use audio::{Clip, FULL_VOLUME, Mixer};
+pub use audio::{Clip, FULL_VOLUME, Mixer, Stream};
 pub use gfx::{Canvas, Color, Sprite};
 pub use lang::Language;
 pub use session::{
@@ -136,6 +138,25 @@ pub fn mods_dir(game: &GameInfo) -> Option<PathBuf> {
             .join("mods")
             .join(game_slug(game.engine, &game.title)),
     )
+}
+
+/// Where the release packages put the files they ship in folder `sub`
+/// (`fonts`, `soundfonts`), relative to the executable: next to it
+/// (Windows and Linux archives), `../Resources/<sub>` in a macOS app
+/// bundle and `../share/vnrevival/<sub>` in an AppImage.
+pub fn bundled_dirs(sub: &str) -> Vec<PathBuf> {
+    let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.canonicalize().ok())
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+    else {
+        return Vec::new();
+    };
+    vec![
+        exe_dir.join(sub),
+        exe_dir.join("../Resources").join(sub),
+        exe_dir.join("../share/vnrevival").join(sub),
+    ]
 }
 
 /// `<engine>-<title>`, with the title reduced to lowercase ASCII letters,

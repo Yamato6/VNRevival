@@ -15,88 +15,22 @@
 //! Only `name` is required. `names` gives the defaults in the translation's
 //! language (see [`NameDefaults`](crate::names::NameDefaults)).
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use overflow_adv2::text::{Issue, Translation};
-use serde::Deserialize;
+use overflow_adv2::text::Translation;
+pub use vnr_core::mods::report;
+use vnr_core::mods::{read_info, text_dir};
 
 use crate::names::ModNames;
 
-/// The description file of a mod.
-const INFO_FILE: &str = "mod.json";
-/// The folder of the PO files, if they are not next to `mod.json`.
-const TEXT_DIR: &str = "text";
-/// Most problems of a mod printed one by one.
-const MAX_REPORTED: usize = 50;
+/// What a Pure Mail mod's `mod.json` says.
+pub type ModInfo = vnr_core::mods::ModInfo<ModNames>;
+/// A Pure Mail mod found in the mods folder.
+pub type ModEntry = vnr_core::mods::ModEntry<ModNames>;
 
-/// What `mod.json` says.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct ModInfo {
-    pub name: String,
-    /// Language of the texts (ISO 639-1, such as `es`).
-    pub language: Option<String>,
-    pub author: Option<String>,
-    pub version: Option<String>,
-    pub description: Option<String>,
-    pub names: ModNames,
-}
-
-/// A mod found in the mods folder.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModEntry {
-    /// Its folder's name, which the options keep.
-    pub id: String,
-    pub info: ModInfo,
-}
-
-impl ModEntry {
-    /// The name shown in the interface: its name and version.
-    pub fn label(&self) -> String {
-        match &self.info.version {
-            Some(version) if !version.trim().is_empty() => {
-                format!("{} {}", self.info.name, version.trim())
-            }
-            _ => self.info.name.clone(),
-        }
-    }
-}
-
-fn read_info(dir: &Path) -> Result<ModInfo, String> {
-    let path = dir.join(INFO_FILE);
-    let data = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut info: ModInfo =
-        serde_json::from_slice(&data).map_err(|e| format!("{}: {e}", path.display()))?;
-    info.name = info.name.trim().to_string();
-    if info.name.is_empty() {
-        return Err(format!("{}: \"name\" is missing", path.display()));
-    }
-    Ok(info)
-}
-
-/// The mods in `dir`, by name. Folders without a valid `mod.json` are
-/// reported and left out.
+/// The mods in `dir`, by name (see [`vnr_core::mods::list`]).
 pub fn list(dir: &Path) -> Vec<ModEntry> {
-    let Ok(read) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut mods: Vec<ModEntry> = read
-        .filter_map(Result::ok)
-        .filter(|e| e.path().is_dir())
-        .filter_map(|e| {
-            let id = e.file_name().to_str()?.to_string();
-            match read_info(&e.path()) {
-                Ok(info) => Some(ModEntry { id, info }),
-                Err(error) => {
-                    eprintln!("mod {id} left out: {error}");
-                    None
-                }
-            }
-        })
-        .collect();
-    mods.sort_by_cached_key(|m| (m.info.name.to_lowercase(), m.id.clone()));
-    mods
+    vnr_core::mods::list(dir)
 }
 
 /// A mod read to be used.
@@ -104,16 +38,6 @@ pub fn list(dir: &Path) -> Vec<ModEntry> {
 pub struct LoadedMod {
     pub entry: ModEntry,
     pub translation: Translation,
-}
-
-/// The folder that holds a mod's PO files.
-fn text_dir(dir: &Path) -> PathBuf {
-    let text = dir.join(TEXT_DIR);
-    if text.is_dir() {
-        text
-    } else {
-        dir.to_path_buf()
-    }
 }
 
 /// Reads mod `id` of `dir`. Problems in its PO files are printed; the
@@ -137,22 +61,11 @@ pub fn load(dir: &Path, id: &str) -> Result<LoadedMod, String> {
     })
 }
 
-/// Prints a mod's problems, the first [`MAX_REPORTED`] of them one by
-/// one.
-pub fn report(id: &str, issues: &[Issue]) {
-    for issue in issues.iter().take(MAX_REPORTED) {
-        eprintln!("mod {id}: {issue}");
-    }
-    if issues.len() > MAX_REPORTED {
-        eprintln!(
-            "mod {id}: … and {} more problems",
-            issues.len() - MAX_REPORTED
-        );
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+
     use super::*;
 
     fn scratch(tag: &str) -> PathBuf {

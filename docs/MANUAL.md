@@ -17,6 +17,7 @@ Supported today: **Pure Mail** (Overflow, 2001), the DVD edition.
 * [Extras](#extras)
 * [Settings](#settings)
 * [Fonts](#fonts)
+* [MIDI music](#midi-music)
 * [Where VNRevival keeps your files](#where-vnrevival-keeps-your-files)
 * [Problems](#problems)
 
@@ -26,7 +27,8 @@ Download the package for your system from the project's releases and
 open it:
 
 * **Windows** (`…-windows-x64.zip`): extract the whole folder anywhere
-  and open `VNRevival.exe`. Keep the `fonts` folder next to it. If
+  and open `VNRevival.exe`. Keep the `fonts` and `soundfonts` folders
+  next to it. If
   Windows SmartScreen warns about an unknown program, click *More info*
   and *Run anyway*.
 * **macOS** (`…-macos.dmg`, for Intel and Apple Silicon Macs, macOS 11
@@ -38,7 +40,8 @@ open it:
 * **Linux** (`…-linux-x64.AppImage`): make it executable
   (`chmod +x VNRevival-*.AppImage`, or the file's properties) and open
   it. The `.tar.gz` holds the same program as a plain folder: extract it
-  and run `vnrevival`, keeping the `fonts` folder next to it.
+  and run `vnrevival`, keeping the `fonts` and `soundfonts` folders next
+  to it.
 
 VNRevival opens on the [library](#the-library). From a terminal,
 `vnrevival run "<game folder>"` goes straight to one game (it is added
@@ -310,6 +313,19 @@ Noto Serif JP from Google Fonts, or the `fonts-noto-cjk` package on
 Linux; BIZ UDP fonts, Yu Gothic and Meiryo come with Windows. If the
 chosen font is missing, the next available one is used.
 
+## MIDI music
+
+Some games keep their music as MIDI, which describes the notes but not
+the sound of the instruments. VNRevival plays it with a SoundFont, a
+bank of instrument sounds: **GeneralUser GS** by S. Christian Collins,
+in the `soundfonts` folder of the download.
+
+To hear the music with other instruments, put a General MIDI SoundFont
+(an `.sf2` file) in the `soundfonts` folder of
+[your files](#where-vnrevival-keeps-your-files) and restart VNRevival.
+If there are several, the first one by name is used. Without any
+SoundFont, the games play without MIDI music.
+
 ## Where VNRevival keeps your files
 
 | System | Folder |
@@ -327,6 +343,8 @@ In that folder:
   heard (`music.json`) and the records the extras use (`system.sav`).
 * `mods/<game>/`: the game's translations, one folder each (see
   [Translations](#translations)).
+* `soundfonts/` (optional): a SoundFont of your own (see
+  [MIDI music](#midi-music)).
 * `lang/<code>.json` (optional): your own wording for an interface
   language (`en`, `es` or `ja`), as `{"key": "text"}` pairs.
 

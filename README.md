@@ -200,7 +200,10 @@ Contributions are welcome. Please read
 ## License
 
 VNRevival is released under the [MIT license](LICENSE). Release
-packages include Noto Sans JP under the SIL Open Font License.
+packages include Noto Sans JP under the SIL Open Font License and
+[GeneralUser GS](https://schristiancollins.com/generaluser.php) by
+S. Christian Collins, the SoundFont that plays MIDI music, under the
+GeneralUser GS License v2.0.
 
 Game names, pictures and trademarks belong to their owners; the
 screenshots above show a copy of Pure Mail © Overflow. This project is

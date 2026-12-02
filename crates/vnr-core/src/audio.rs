@@ -18,6 +18,9 @@
 //!
 //! [`Mixer::set_clean`] adds an optional filter for lossy clips (see
 //! [`Clip::lossy`]): see [`Dehiss`].
+//!
+//! Besides clips, a channel can play a [`Stream`], which makes its samples
+//! as they are needed (a MIDI synthesizer, for example).
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -36,6 +39,36 @@ const UNIT_GAIN: i32 = FULL_VOLUME as i32 * FULL_VOLUME as i32;
 
 /// Most voices kept fading out after being stopped.
 const MAX_TAILS: usize = 16;
+
+/// Audio made while it plays: interleaved stereo 16-bit samples at
+/// [`SAMPLE_RATE`]. [`Mixer::mix`] calls it from the audio thread, so it
+/// should be quick.
+pub trait Stream: Send {
+    /// Fills `out` with the next samples. Returns `false` once the stream
+    /// is over; the samples written in that call still play.
+    fn fill(&mut self, out: &mut [i16]) -> bool;
+}
+
+/// What a channel plays.
+enum Source {
+    Clip(Arc<Clip>),
+    Stream {
+        stream: Box<dyn Stream>,
+        /// The block made for the current [`Voice::render`].
+        buffer: Vec<i16>,
+        /// The stream said it is over.
+        ended: bool,
+    },
+}
+
+impl std::fmt::Debug for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Source::Clip(clip) => f.debug_tuple("Clip").field(&clip.frames()).finish(),
+            Source::Stream { ended, .. } => f.debug_struct("Stream").field("ended", ended).finish(),
+        }
+    }
+}
 
 /// Decoded audio: interleaved stereo 16-bit samples at [`SAMPLE_RATE`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -217,7 +250,8 @@ impl Limiter {
 
 #[derive(Debug)]
 struct Voice {
-    clip: Arc<Clip>,
+    source: Source,
+    /// Frames played (for a stream: made).
     frame: usize,
     volume: u16,
     /// Gain being applied (it slides towards volume × master).
@@ -230,6 +264,18 @@ struct Voice {
 }
 
 impl Voice {
+    fn new(source: Source, volume: u16, master: i32) -> Self {
+        Self {
+            source,
+            frame: 0,
+            volume,
+            gain: i32::from(volume) * master,
+            paused: false,
+            fade: None,
+            dehiss: None,
+        }
+    }
+
     /// Fades out over at most [`RAMP_FRAMES`], to be dropped after.
     fn release(mut self) -> Option<Self> {
         if self.paused {
@@ -242,36 +288,69 @@ impl Voice {
         Some(self)
     }
 
+    /// Slides the gain one frame towards `target` and applies the fade:
+    /// the gain for the next frame, or `None` once the fade is over.
+    fn next_gain(&mut self, target: i32) -> Option<i32> {
+        let step = UNIT_GAIN / RAMP_FRAMES as i32;
+        if self.gain != target {
+            self.gain = if self.gain < target {
+                (self.gain + step).min(target)
+            } else {
+                (self.gain - step).max(target)
+            };
+        }
+        match &mut self.fade {
+            Some((0, _)) => None,
+            Some((left, total)) => {
+                *left -= 1;
+                Some((i64::from(self.gain) * (*left + 1) as i64 / *total as i64) as i32)
+            }
+            None => Some(self.gain),
+        }
+    }
+
+    fn fade_over(&self) -> bool {
+        self.fade.is_some_and(|(left, _)| left == 0)
+    }
+
     /// Adds the next frames to `acc`. Returns `false` once over.
     fn render(&mut self, acc: &mut [i32], master: i32, clean: bool) -> bool {
         if self.paused {
             return true;
         }
-        let clip = Arc::clone(&self.clip);
+        let target = i32::from(self.volume) * master;
+        let clip = match &mut self.source {
+            Source::Clip(clip) => Arc::clone(clip),
+            Source::Stream {
+                stream,
+                buffer,
+                ended,
+            } => {
+                let mut block = std::mem::take(buffer);
+                block.clear();
+                block.resize(acc.len() & !1, 0);
+                if !*ended {
+                    *ended = !stream.fill(&mut block);
+                }
+                let ended = *ended;
+                self.dehiss = None;
+                let alive = self.render_block(acc, &block, target);
+                if let Source::Stream { buffer, .. } = &mut self.source {
+                    *buffer = block;
+                }
+                return alive && !ended && !self.fade_over();
+            }
+        };
         let frames = clip.frames();
         if clean && clip.lossy {
             self.dehiss.get_or_insert_with(Dehiss::new);
         } else {
             self.dehiss = None;
         }
-        let target = i32::from(self.volume) * master;
-        let step = UNIT_GAIN / RAMP_FRAMES as i32;
         let mut i = 0;
         while i + 1 < acc.len() {
-            if self.gain != target {
-                self.gain = if self.gain < target {
-                    (self.gain + step).min(target)
-                } else {
-                    (self.gain - step).max(target)
-                };
-            }
-            let gain = match &mut self.fade {
-                Some((0, _)) => return false,
-                Some((left, total)) => {
-                    *left -= 1;
-                    (i64::from(self.gain) * (*left + 1) as i64 / *total as i64) as i32
-                }
-                None => self.gain,
+            let Some(gain) = self.next_gain(target) else {
+                return false;
             };
             if self.frame >= frames {
                 match clip.loop_start {
@@ -291,7 +370,20 @@ impl Voice {
             i += 2;
         }
         let ended = self.frame >= frames && !clip.is_looping();
-        !(ended || self.fade.is_some_and(|(left, _)| left == 0))
+        !(ended || self.fade_over())
+    }
+
+    /// Adds a stream's block to `acc`. Returns `false` if a fade ended.
+    fn render_block(&mut self, acc: &mut [i32], block: &[i16], target: i32) -> bool {
+        for (pair, sample) in acc.chunks_exact_mut(2).zip(block.chunks_exact(2)) {
+            let Some(gain) = self.next_gain(target) else {
+                return false;
+            };
+            pair[0] += (i32::from(sample[0]) * gain) >> 16;
+            pair[1] += (i32::from(sample[1]) * gain) >> 16;
+            self.frame += 1;
+        }
+        true
     }
 }
 
@@ -344,20 +436,29 @@ impl Mixer {
     /// Starts `clip` on `channel`, replacing whatever was playing there
     /// (which fades out quickly).
     pub fn play(&self, channel: usize, clip: Arc<Clip>, volume: u16) {
+        self.start(channel, Source::Clip(clip), volume);
+    }
+
+    /// Starts `stream` on `channel`, like [`Mixer::play`].
+    pub fn play_stream(&self, channel: usize, stream: Box<dyn Stream>, volume: u16) {
+        self.start(
+            channel,
+            Source::Stream {
+                stream,
+                buffer: Vec::new(),
+                ended: false,
+            },
+            volume,
+        );
+    }
+
+    fn start(&self, channel: usize, source: Source, volume: u16) {
         let mut state = self.lock();
         let master = i32::from(state.master);
         if channel >= state.channels.len() {
             return;
         }
-        let old = state.channels[channel].replace(Voice {
-            clip,
-            frame: 0,
-            volume,
-            gain: i32::from(volume) * master,
-            paused: false,
-            fade: None,
-            dehiss: None,
-        });
+        let old = state.channels[channel].replace(Voice::new(source, volume, master));
         state.release(old);
     }
 
@@ -418,14 +519,17 @@ impl Mixer {
     }
 
     /// Loudest sample, as a magnitude, in the next `frames` stereo frames
-    /// a channel will play (before its volume), while it plays.
+    /// a channel will play (before its volume), while it plays a clip.
     pub fn peak(&self, channel: usize, frames: usize) -> Option<u16> {
         let state = self.lock();
         let voice = state.channels.get(channel)?.as_ref()?;
-        let start = (voice.frame * 2).min(voice.clip.samples.len());
-        let end = (start + frames * 2).min(voice.clip.samples.len());
+        let Source::Clip(clip) = &voice.source else {
+            return None;
+        };
+        let start = (voice.frame * 2).min(clip.samples.len());
+        let end = (start + frames * 2).min(clip.samples.len());
         Some(
-            voice.clip.samples[start..end]
+            clip.samples[start..end]
                 .iter()
                 .map(|s| s.unsigned_abs())
                 .max()
@@ -625,6 +729,54 @@ mod tests {
         let mut out = [0i16; 2];
         mixer.mix(&mut out);
         assert_eq!(out, [0, 0]);
+    }
+
+    /// Counts up on both sides, until `last`.
+    struct Ramp {
+        next: i16,
+        last: i16,
+    }
+
+    impl Stream for Ramp {
+        fn fill(&mut self, out: &mut [i16]) -> bool {
+            for pair in out.chunks_exact_mut(2) {
+                if self.next > self.last {
+                    return false;
+                }
+                pair.fill(self.next);
+                self.next += 1;
+            }
+            self.next <= self.last
+        }
+    }
+
+    #[test]
+    fn plays_streams_like_clips() {
+        let mixer = Mixer::new(2);
+        mixer.play_stream(0, Box::new(Ramp { next: 1, last: 5 }), FULL_VOLUME);
+        mixer.play(1, Arc::new(Clip::mono(&[100, 100])), FULL_VOLUME);
+        let mut out = [0i16; 6];
+        mixer.mix(&mut out);
+        assert_eq!(left(&out), [101, 102, 3]);
+        assert_eq!(mixer.position(0), Some(3));
+        assert_eq!(mixer.peak(0, 4), None);
+        mixer.set_paused(0, true);
+        mixer.mix(&mut out);
+        assert_eq!(left(&out), [0, 0, 0]);
+        mixer.set_paused(0, false);
+        mixer.mix(&mut out);
+        assert_eq!(left(&out), [4, 5, 0]);
+        assert!(!mixer.is_playing(0));
+        // Fades apply to streams too.
+        let ramp = Ramp {
+            next: 1000,
+            last: 2000,
+        };
+        mixer.play_stream(0, Box::new(ramp), FULL_VOLUME);
+        mixer.fade_out(0, 2);
+        mixer.mix(&mut out);
+        assert_eq!(left(&out), [1000, 500, 0]);
+        assert!(!mixer.is_playing(0));
     }
 
     /// Amplitude of the part of `samples` above about 8 kHz.
