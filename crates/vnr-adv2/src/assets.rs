@@ -225,9 +225,9 @@ fn load_clip(pack: &mut PackFile, name: &str) -> Option<Arc<Clip>> {
         let start = music.intro.len() / 2;
         let mut samples = music.intro;
         samples.extend_from_slice(&music.looped);
-        Clip::stereo(samples).looping_from(start)
+        Clip::stereo(samples).looping_from(start).lossy()
     } else {
-        Clip::mono(&audio::decode_adp4(&data).ok()?)
+        Clip::mono(&audio::decode_adp4(&data).ok()?).lossy()
     };
     Some(Arc::new(clip))
 }

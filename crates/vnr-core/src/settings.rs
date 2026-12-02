@@ -70,12 +70,16 @@ pub struct Settings {
     pub fullscreen: bool,
     /// Filter that enlarges the game's screen.
     pub upscale: Upscale,
+    /// Smooth the block edges of the game's movies.
+    pub clean_movies: bool,
     /// Show every picture, track and scene in the extras, seen or not.
     pub unlock_all: bool,
     pub master: u8,
     pub music: u8,
     pub sound: u8,
     pub voice: u8,
+    /// Lower the hiss of compressed sound in quiet passages.
+    pub clean_audio: bool,
     /// Text speed; [`MAX_LEVEL`] shows messages at once.
     pub text_speed: u8,
     /// Opacity of the message window.
@@ -106,11 +110,13 @@ impl Default for Settings {
             start: StartScreen::default(),
             fullscreen: false,
             upscale: Upscale::default(),
+            clean_movies: false,
             unlock_all: false,
             master: MAX_LEVEL,
             music: 8,
             sound: 8,
             voice: MAX_LEVEL,
+            clean_audio: false,
             text_speed: 5,
             window: 6,
             font: FontChoice::default(),
@@ -207,6 +213,7 @@ mod tests {
         assert_eq!((partial.text_px(), partial.line_height(22.0)), (22.0, 30.0));
         assert_eq!(partial.outline, Outline::Shadow);
         assert_eq!(partial.upscale, Upscale::Off);
+        assert!(!partial.clean_audio && !partial.clean_movies);
         assert!(partial.wait_voice && !partial.skip_unread);
         fs::remove_dir_all(dir).unwrap();
         assert_eq!(Settings::load(&path), Settings::default());

@@ -34,8 +34,10 @@ VNTools-rs (format crates)      VNRevival
   at the window's resolution (up to 2560 × 1440). A session can leave its
   text out of its screen and draw it as an overlay at that resolution,
   and `upscale` enlarges the game's screen to the window (Lanczos, with
-  optional CAS sharpening). Nothing here knows about windows or devices,
-  so it runs headless in tests.
+  optional CAS sharpening). The `audio` mixer fades stopped clips and
+  volume changes over 5 ms, limits instead of clipping, and can lower
+  the hiss of lossy clips in quiet passages. Nothing here knows about
+  windows or devices, so it runs headless in tests.
 * **`vnrevival`** is the executable. It drives the shell with SDL2
   (window, scaling, vsync, audio, input) or without any device for
   screenshots.

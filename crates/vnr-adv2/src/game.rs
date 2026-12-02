@@ -670,6 +670,7 @@ impl Engine {
         let small = self.settings.int("MovieType") == Some(1);
         match Movie::open(&self.root, name, small) {
             Ok(mut movie) => {
+                movie.set_clean(self.player.clean_movies);
                 self.stop(CHANNEL_MUSIC);
                 let volume = self.channel_volume(CHANNEL_MOVIE);
                 movie.start(self.mixer.as_ref(), CHANNEL_MOVIE, volume, self.frame);
@@ -2327,6 +2328,9 @@ impl Session for Game {
     fn apply(&mut self, settings: &PlayerSettings) {
         self.engine.player = settings.clone();
         self.engine.apply_volumes();
+        if let Some(movie) = &mut self.engine.movie {
+            movie.set_clean(settings.clean_movies);
+        }
         let fonts = &self.engine.fonts;
         if fonts.choice.is_some_and(|c| c != settings.game_font) {
             match Fonts::load(None, settings.game_font) {

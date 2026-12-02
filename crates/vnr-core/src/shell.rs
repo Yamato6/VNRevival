@@ -104,11 +104,13 @@ enum Setting {
     Start,
     Fullscreen,
     Upscale,
+    CleanMovies,
     UnlockAll,
     Master,
     Music,
     Sound,
     Voice,
+    CleanAudio,
     TextSpeed,
     Window,
     Font,
@@ -131,6 +133,7 @@ impl Setting {
                 Setting::Start,
                 Setting::Fullscreen,
                 Setting::Upscale,
+                Setting::CleanMovies,
                 Setting::UnlockAll,
             ],
             1 => &[
@@ -138,6 +141,7 @@ impl Setting {
                 Setting::Music,
                 Setting::Sound,
                 Setting::Voice,
+                Setting::CleanAudio,
             ],
             2 => &[
                 Setting::GameFont,
@@ -169,6 +173,8 @@ impl Setting {
         Some(match self {
             Setting::Fullscreen => &mut s.fullscreen,
             Setting::UnlockAll => &mut s.unlock_all,
+            Setting::CleanMovies => &mut s.clean_movies,
+            Setting::CleanAudio => &mut s.clean_audio,
             Setting::HighContrast => &mut s.high_contrast,
             Setting::WaitVoice => &mut s.wait_voice,
             Setting::SkipUnread => &mut s.skip_unread,
@@ -182,11 +188,13 @@ impl Setting {
             Setting::Start => "settings.start",
             Setting::Fullscreen => "settings.fullscreen",
             Setting::Upscale => "settings.upscale",
+            Setting::CleanMovies => "settings.clean_movies",
             Setting::UnlockAll => "settings.unlock_all",
             Setting::Master => "settings.master",
             Setting::Music => "settings.music",
             Setting::Sound => "settings.sound",
             Setting::Voice => "settings.voice",
+            Setting::CleanAudio => "settings.clean_audio",
             Setting::TextSpeed => "settings.text_speed",
             Setting::Window => "settings.window",
             Setting::Font => "settings.font",
@@ -645,6 +653,7 @@ impl Shell {
     fn apply_settings(&mut self) {
         if let Some(mixer) = &self.mixer {
             mixer.set_master_volume(Settings::volume(self.settings.master));
+            mixer.set_clean(self.settings.clean_audio);
         }
         self.session.apply(&self.settings);
     }

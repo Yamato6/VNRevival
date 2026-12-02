@@ -41,6 +41,8 @@ Downloads, the user manual and the developer notes are also on the
   the picture's shape in any window size or full screen. The text and
   menus are drawn sharp at the window's resolution, and optional
   upscaling keeps old low-resolution pictures clean on large screens.
+  Optional filters also smooth the block edges of old movies and lower
+  the hiss of compressed sound, and the mixer never clicks or clips.
 * **One interface for every game.** A game library, save anywhere with
   10 slots per game, a message history that replays voices, auto mode,
   and skipping that stops at text you have not read yet.

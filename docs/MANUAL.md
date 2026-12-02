@@ -182,9 +182,17 @@ change tabs.
   screens. The game's text (messages, names, choices) and VNRevival's
   own screens are always drawn at the window's resolution, up to
   2560 × 1440, whichever filter is chosen.
+* *Smooth movie blocks*: evens out the small steps along the block
+  edges of the game's movies (seen in skies and other flat areas) and
+  keeps real edges. Off by default.
 * *Unlock all extras*.
 
-**Sound**: master, music, sound effects and voices.
+**Sound**: master, music, sound effects and voices, and *Reduce hiss*:
+lowers the hiss of the game's compressed sound where it is quiet (ends
+of words, breaths, fades) and leaves louder passages as they are. Off by
+default. Whatever the settings, sounds that are stopped or replaced fade
+out in a few milliseconds instead of clicking, and loud moments are
+limited instead of distorting.
 
 **Text** (with a preview of the result)
 

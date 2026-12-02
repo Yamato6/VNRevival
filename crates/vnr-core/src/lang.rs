@@ -126,6 +126,12 @@ const TEXTS: &[(&str, &str, &str, &str)] = &[
     ("settings.upscale.smooth", "Smooth", "Suave", "なめらか"),
     ("settings.upscale.sharp", "Sharp", "Nítido", "くっきり"),
     (
+        "settings.clean_movies",
+        "Smooth movie blocks",
+        "Suavizar bloques de vídeo",
+        "ムービーのブロックノイズ軽減",
+    ),
+    (
         "settings.unlock_all",
         "Unlock all extras",
         "Desbloquear todos los extras",
@@ -140,6 +146,12 @@ const TEXTS: &[(&str, &str, &str, &str)] = &[
     ("settings.music", "Music", "Música", "BGM"),
     ("settings.sound", "Sound effects", "Efectos", "効果音"),
     ("settings.voice", "Voices", "Voces", "ボイス"),
+    (
+        "settings.clean_audio",
+        "Reduce hiss",
+        "Reducir siseo",
+        "ヒスノイズ軽減",
+    ),
     (
         "settings.text_speed",
         "Text speed",
