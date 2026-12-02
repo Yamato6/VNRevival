@@ -746,7 +746,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vnr-adv2"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "chrono",
  "encoding_rs",
@@ -759,7 +759,7 @@ dependencies = [
 
 [[package]]
 name = "vnr-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "ab_glyph",
  "chrono",
@@ -771,7 +771,7 @@ dependencies = [
 
 [[package]]
 name = "vnrevival"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "clap",
  "png",
