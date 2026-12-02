@@ -175,6 +175,12 @@ change tabs.
 * *Interface font*: the font of VNRevival's screens.
 * *At start*: VNRevival's main menu or the game's own title screen.
 * *Full screen*.
+* *Upscaling*: how the game's picture is enlarged to the window. *Off*
+  stretches it with the interface, as before. *Smooth* resizes it once,
+  straight to the window's real size (Lanczos). *Sharp* does the same
+  and then lightly sharpens edges and text (AMD CAS). Both help most on
+  large screens. VNRevival's own screens are always drawn at the
+  window's resolution, up to 2560 × 1440.
 * *Unlock all extras*.
 
 **Sound**: master, music, sound effects and voices.

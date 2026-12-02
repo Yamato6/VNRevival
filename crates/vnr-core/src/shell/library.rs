@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use super::{Action, Screen, Shell};
 use crate::GameInfo;
 use crate::app::{InputEvent, Key, MouseButton};
-use crate::gfx::{Canvas, Color, Sprite};
+use crate::gfx::{Color, Sprite};
 use crate::library::{COVER_HEIGHT, COVER_WIDTH, LibraryGame};
 use crate::ui::{self, Rect, State, theme};
 
@@ -354,7 +354,7 @@ impl Shell {
         actions
     }
 
-    pub(super) fn draw_library(&mut self, canvas: &mut Canvas, lib: &LibraryScreen) {
+    pub(super) fn draw_library(&mut self, canvas: &mut ui::Surface, lib: &LibraryScreen) {
         let mouse = self.mouse;
         let f = &mut self.font;
         ui::label(canvas, f, 64, 40, "VNRevival", 40.0, theme::TEXT);
@@ -466,7 +466,7 @@ impl Shell {
         }
     }
 
-    pub(super) fn draw_picker(&mut self, canvas: &mut Canvas, picker: &Picker) {
+    pub(super) fn draw_picker(&mut self, canvas: &mut ui::Surface, picker: &Picker) {
         let mouse = self.mouse;
         ui::panel(canvas, PICKER);
         let title = self.strings.get("picker.title").to_string();
@@ -548,7 +548,7 @@ impl Shell {
 }
 
 /// A small folder drawn with rectangles (no font has to have it).
-fn folder_icon(canvas: &mut Canvas, x: i32, y: i32) {
+fn folder_icon(canvas: &mut ui::Surface, x: i32, y: i32) {
     canvas.fill_rect(x, y, 9, 4, theme::ACCENT);
     canvas.fill_rect(x, y + 3, 20, 13, theme::ACCENT);
 }

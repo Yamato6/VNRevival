@@ -1,7 +1,9 @@
 //! The universal interface around every game.
 //!
-//! [`Shell`] is the [`App`] the frontends run. It draws at
-//! [`ui::WIDTH`] × [`ui::HEIGHT`], shows the game's own screen scaled to
+//! [`Shell`] is the [`App`] the frontends run. It is laid out in
+//! [`ui::WIDTH`] × [`ui::HEIGHT`] interface pixels and drawn at the size
+//! of the canvas it is given (see [`ui::Surface`]); it shows the game's
+//! own screen scaled to
 //! fit (with bands at the sides when the aspect ratios differ) and owns
 //! everything that is not the game itself: the main menu, the pause menu,
 //! saving and loading, the history, the settings and the extras (CG
@@ -33,9 +35,10 @@ use crate::lang::{Language, Strings};
 use crate::library::Library;
 use crate::saves::{SLOTS, SlotSummary, Slots};
 use crate::session::{HistoryEntry, Session, SessionEvent, Start};
-use crate::settings::{MAX_LEVEL, MAX_STEP, Outline, Settings, StartScreen};
+use crate::settings::{MAX_LEVEL, MAX_STEP, Outline, Settings, StartScreen, Upscale};
 use crate::text::{Font, FontChoice, FontFamily, TextStyle};
 use crate::ui::{self, Rect, State, theme};
+use crate::upscale::Upscaler;
 use crate::{GameInfo, Launcher};
 
 /// Where the shell keeps its files.
@@ -100,6 +103,7 @@ enum Setting {
     Language,
     Start,
     Fullscreen,
+    Upscale,
     UnlockAll,
     Master,
     Music,
@@ -126,6 +130,7 @@ impl Setting {
                 Setting::Font,
                 Setting::Start,
                 Setting::Fullscreen,
+                Setting::Upscale,
                 Setting::UnlockAll,
             ],
             1 => &[
@@ -176,6 +181,7 @@ impl Setting {
             Setting::Language => "settings.language",
             Setting::Start => "settings.start",
             Setting::Fullscreen => "settings.fullscreen",
+            Setting::Upscale => "settings.upscale",
             Setting::UnlockAll => "settings.unlock_all",
             Setting::Master => "settings.master",
             Setting::Music => "settings.music",
@@ -248,6 +254,11 @@ impl Setting {
                 const ALL: [Outline; 3] = [Outline::Off, Outline::Shadow, Outline::Outline];
                 let i = ALL.iter().position(|&o| o == s.outline).unwrap_or(1);
                 s.outline = ALL[if forward { (i + 1) % 3 } else { (i + 2) % 3 }];
+            }
+            Setting::Upscale => {
+                const ALL: [Upscale; 3] = [Upscale::Off, Upscale::Smooth, Upscale::Sharp];
+                let i = ALL.iter().position(|&u| u == s.upscale).unwrap_or(0);
+                s.upscale = ALL[if forward { (i + 1) % 3 } else { (i + 2) % 3 }];
             }
             other => {
                 let max = other.max();
@@ -370,6 +381,14 @@ pub struct Shell {
     game: Canvas,
     /// Frames the game has run (it stands still under the menus).
     game_frame: u64,
+    /// The frontend can show the game's screen itself, upscaled (see
+    /// [`Shell::game_layer`]).
+    layer_support: bool,
+    /// The game's screen at its size in the interface canvas.
+    game_view: Upscaler,
+    /// `game_view` darkened for the menus over it; `None` when out of
+    /// date.
+    dimmed: Option<Vec<u8>>,
     started: bool,
     /// Whether a game is in progress (else the main menu is the base).
     in_game: bool,
@@ -462,6 +481,9 @@ impl Shell {
             game_root: None,
             game: Canvas::new(w, h),
             game_frame: 0,
+            layer_support: false,
+            game_view: Upscaler::new(),
+            dimmed: None,
             started: false,
             in_game: false,
             font,
@@ -646,7 +668,7 @@ impl Shell {
     }
 
     /// The settings tabs, with `active` selected.
-    fn draw_tabs(&mut self, canvas: &mut Canvas, active: usize) {
+    fn draw_tabs(&mut self, canvas: &mut ui::Surface, active: usize) {
         for (t, key) in TABS.iter().enumerate().take(self.tab_count()) {
             let state = if t == active {
                 State::Active
@@ -680,6 +702,23 @@ impl Shell {
     /// The game's screen, as last drawn.
     pub fn game_canvas(&self) -> &Canvas {
         &self.game
+    }
+
+    /// Tells the shell the frontend can show the game's screen as a
+    /// layer of its own (see [`Shell::game_layer`]).
+    pub fn support_game_layer(&mut self) {
+        self.layer_support = true;
+    }
+
+    /// The game's screen and where it goes (in interface pixels), when
+    /// the frontend should show it under the interface, upscaled with
+    /// [`Settings::upscale`]: the interface then leaves that rectangle
+    /// transparent (alpha 0) except for what it draws over the game.
+    /// `None` while menus are open: they dim the game, which is then
+    /// drawn into the interface as usual.
+    pub fn game_layer(&self) -> Option<(&Canvas, Rect)> {
+        (self.layer_support && self.settings.upscale != Upscale::Off && self.in_game())
+            .then(|| (&self.game, self.viewport()))
     }
 
     /// Where the game's screen is drawn.
@@ -1244,27 +1283,61 @@ impl Shell {
         self.auto
     }
 
-    fn draw(&mut self, canvas: &mut Canvas) {
+    fn draw(&mut self, canvas: &mut ui::Surface) {
         canvas.clear(theme::BACKDROP);
         if self.in_game {
             canvas.clear(Color::BLACK);
             let v = self.viewport();
-            canvas.draw_scaled(&self.game, v.x, v.y, v.w, v.h);
+            let layer = self.game_layer().is_some();
+            let dim = !self.screens.is_empty();
+            if layer {
+                canvas.set_alpha(v.x, v.y, v.w, v.h, 0);
+            } else {
+                // Resized only when the game's screen changes (and then
+                // only the rows that did), with the upscaling setting.
+                let real = canvas.real(v);
+                let filter = self.settings.upscale;
+                if self
+                    .game_view
+                    .update(&self.game, real.w, real.h, filter)
+                    .is_some()
+                {
+                    self.dimmed = None;
+                }
+                if dim {
+                    // The game stands still under the menus: darken it
+                    // once.
+                    let view = &self.game_view;
+                    let dimmed = self.dimmed.get_or_insert_with(|| darken(view.pixels()));
+                    canvas.copy_real(real, dimmed);
+                } else {
+                    canvas.copy_real(real, self.game_view.pixels());
+                }
+            }
             if self.auto {
                 let text = self.strings.get("game.auto").to_string();
                 let badge = Rect::new(v.right() - 96, v.y + 8, 84, 30);
-                canvas.fill_rect(
-                    badge.x,
-                    badge.y,
-                    badge.w,
-                    badge.h,
-                    Color::rgba(0, 0, 0, 150),
-                );
+                if layer {
+                    // Over the game layer the badge is opaque: text
+                    // drawn on a see-through area would be see-through
+                    // too.
+                    canvas.fill_rect(badge.x, badge.y, badge.w, badge.h, Color::BLACK);
+                    canvas.set_alpha(badge.x, badge.y, badge.w, badge.h, 255);
+                } else {
+                    canvas.fill_rect(
+                        badge.x,
+                        badge.y,
+                        badge.w,
+                        badge.h,
+                        Color::rgba(0, 0, 0, 150),
+                    );
+                }
                 ui::label_centered(canvas, &mut self.font, badge, &text, 18.0, theme::ACCENT);
+                if dim {
+                    canvas.fill_rect(badge.x, badge.y, badge.w, badge.h, theme::DIM);
+                }
             }
-            if !self.screens.is_empty() {
-                canvas.fill_rect(0, 0, ui::WIDTH, ui::HEIGHT, theme::DIM);
-            }
+            // The bands at the sides are black: dimmed, they stay so.
         }
         let screens = std::mem::take(&mut self.screens);
         for screen in &screens {
@@ -1273,7 +1346,7 @@ impl Shell {
         self.screens = screens;
     }
 
-    fn draw_screen(&mut self, canvas: &mut Canvas, screen: &Screen) {
+    fn draw_screen(&mut self, canvas: &mut ui::Surface, screen: &Screen) {
         let mouse = self.mouse;
         match screen {
             Screen::Extras(ex) => self.draw_extras(canvas, ex),
@@ -1517,6 +1590,14 @@ impl Shell {
                                     Outline::Outline => "settings.outline.outline",
                                 })
                                 .to_string(),
+                            Setting::Upscale => self
+                                .strings
+                                .get(match self.settings.upscale {
+                                    Upscale::Off => "settings.upscale.off",
+                                    Upscale::Smooth => "settings.upscale.smooth",
+                                    Upscale::Sharp => "settings.upscale.sharp",
+                                })
+                                .to_string(),
                             other => match other.toggle(&mut settings) {
                                 Some(&mut on) => self
                                     .strings
@@ -1570,7 +1651,7 @@ impl Shell {
     }
 
     /// A sample message as the game text settings draw it.
-    fn draw_text_preview(&mut self, canvas: &mut Canvas) {
+    fn draw_text_preview(&mut self, canvas: &mut ui::Surface) {
         let rows = Setting::tab(TEXT_TAB).len();
         let top = setting_row(rows - 1).bottom() + 10;
         let area = Rect::new(220, top, 840, (660 - top - 12).max(20) as u32);
@@ -1601,11 +1682,25 @@ impl Shell {
             if y + line > area.bottom() as f32 + 4.0 {
                 break;
             }
-            self.text_font()
-                .draw_line(canvas, area.x as f32 + 16.0, y, text, style);
+            canvas.text(self.text_font(), area.x as f32 + 16.0, y, text, style);
             y += line;
         }
     }
+}
+
+/// RGBA `pixels` under [`theme::DIM`] (black at its alpha).
+fn darken(pixels: &[u8]) -> Vec<u8> {
+    let keep = 255 - u32::from(theme::DIM.a);
+    pixels
+        .chunks_exact(4)
+        .flat_map(|p| {
+            let c = |v: u8| {
+                let x = u32::from(v) * keep + 128;
+                ((x + (x >> 8)) >> 8) as u8
+            };
+            [c(p[0]), c(p[1]), c(p[2]), p[3]]
+        })
+        .collect()
 }
 
 /// Moves the focus of a list of items with the mouse or the keyboard;
@@ -1775,7 +1870,7 @@ impl App for Shell {
             self.frozen = frozen;
             self.session.freeze(frozen);
         }
-        self.draw(frame.canvas);
+        self.draw(&mut ui::Surface::new(frame.canvas));
         if self.quit {
             self.session.silence();
             Flow::Quit
@@ -2081,6 +2176,127 @@ mod tests {
         assert_eq!(shell.to_game((160, 0)), (0, 0));
         assert_eq!(shell.to_game((640, 360)), (400, 300));
         assert_eq!(shell.to_game((1119, 719)), (799, 599));
+    }
+
+    /// On a larger canvas the interface is the same, scaled: the same
+    /// colours where the same things are.
+    #[test]
+    fn interface_draws_at_any_resolution() {
+        if font().is_none() {
+            eprintln!("no font, skipping");
+            return;
+        }
+        let mixer = Mixer::new(1);
+        let draw = |w: u32, h: u32, in_game: bool| {
+            let font = font().unwrap();
+            let mut shell = Shell::new(Box::new(Counter::default()), font, ShellOptions::default());
+            shell.support_game_layer();
+            shell.set_settings(Settings {
+                upscale: Upscale::Smooth,
+                ..Settings::default()
+            });
+            if in_game {
+                shell.begin(Start::NewGame);
+            }
+            let mut canvas = Canvas::new(w, h);
+            step(&mut shell, &mixer, &mut canvas, &[]);
+            canvas
+        };
+        let small = draw(1280, 720, false);
+        let large = draw(1920, 1080, false);
+        let r = menu_rects()[0];
+        let probes = [(r.x + 4, r.y + r.h as i32 / 2), (r.x - 30, r.y), (640, 150)];
+        for (x, y) in probes {
+            let (lx, ly) = ((x * 3 / 2) as u32, (y * 3 / 2) as u32);
+            assert_eq!(
+                small.pixel(x as u32, y as u32),
+                large.pixel(lx, ly),
+                "({x}, {y})"
+            );
+        }
+        // The hole for the upscaled game scales too.
+        let large = draw(1920, 1080, true);
+        assert_eq!(large.pixel(240, 540).a, 0);
+        assert_eq!(large.pixel(1679, 540).a, 0);
+        assert_eq!(large.pixel(239, 540).a, 255);
+        assert_eq!(large.pixel(1680, 540).a, 255);
+    }
+
+    /// Times drawing the pause menu over the game at 1280 × 720, 1080p
+    /// and 1440p. Run with `cargo test --release -p vnr-core
+    /// interface_timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn interface_timing() {
+        if font().is_none() {
+            return;
+        }
+        let mixer = Mixer::new(1);
+        for (w, h) in [(1280, 720), (1920, 1080), (2560, 1440)] {
+            for scene in ["main menu", "playing", "pause"] {
+                let mut shell = Shell::new(
+                    Box::new(Counter::default()),
+                    font().unwrap(),
+                    ShellOptions::default(),
+                );
+                if scene != "main menu" {
+                    shell.begin(Start::NewGame);
+                }
+                let mut canvas = Canvas::new(w, h);
+                if scene == "pause" {
+                    let escape = [InputEvent::KeyDown(Key::Escape)];
+                    step(&mut shell, &mixer, &mut canvas, &escape);
+                }
+                step(&mut shell, &mixer, &mut canvas, &[]);
+                const RUNS: u32 = 30;
+                let start = std::time::Instant::now();
+                for _ in 0..RUNS {
+                    step(&mut shell, &mixer, &mut canvas, &[]);
+                }
+                println!("{w}x{h} {scene}: {:?} per frame", start.elapsed() / RUNS);
+            }
+        }
+    }
+
+    /// With upscaling on and a frontend that supports it, the game is
+    /// left to the frontend: a transparent hole in the interface while
+    /// playing, drawn into the interface as usual under the pause menu.
+    #[test]
+    fn upscaled_game_is_a_layer_under_the_interface() {
+        let Some(font) = font() else {
+            eprintln!("no font, skipping");
+            return;
+        };
+        let mut shell = Shell::new(Box::new(Counter::default()), font, ShellOptions::default());
+        let mixer = Mixer::new(1);
+        let mut canvas = Canvas::new(ui::WIDTH, ui::HEIGHT);
+        shell.set_settings(Settings {
+            upscale: Upscale::Sharp,
+            ..Settings::default()
+        });
+        shell.begin(Start::NewGame);
+        step(&mut shell, &mixer, &mut canvas, &[]);
+        // Not without the frontend's support (headless, screenshots).
+        assert!(shell.game_layer().is_none());
+        assert_eq!(canvas.pixel(640, 360).a, 255);
+
+        shell.support_game_layer();
+        step(&mut shell, &mixer, &mut canvas, &[]);
+        let (game, v) = shell.game_layer().unwrap();
+        assert_eq!((game.width(), game.height()), (800, 600));
+        assert_eq!(v, Rect::new(160, 0, 960, 720));
+        assert_eq!(canvas.pixel(640, 360).a, 0);
+        // The bands at the sides stay opaque.
+        assert_eq!(canvas.pixel(80, 360), Color::BLACK);
+
+        step(
+            &mut shell,
+            &mixer,
+            &mut canvas,
+            &[InputEvent::KeyDown(Key::Escape)],
+        );
+        assert!(shell.game_layer().is_none());
+        assert_eq!(canvas.pixel(640, 360).a, 255);
     }
 
     /// Ctrl released while a screen covers the game reaches the game

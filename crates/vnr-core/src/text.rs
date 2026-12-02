@@ -431,6 +431,21 @@ impl Font {
         text: &str,
         style: TextStyle,
     ) -> f32 {
+        self.draw_line_with_step(canvas, x, y, text, style, 1)
+    }
+
+    /// [`Font::draw_line`] with the shadow, outline and fake bold offset
+    /// by `step` pixels instead of one (for text drawn enlarged).
+    pub fn draw_line_with_step(
+        &mut self,
+        canvas: &mut Canvas,
+        x: f32,
+        y: f32,
+        text: &str,
+        style: TextStyle,
+        step: i32,
+    ) -> f32 {
+        let step = step.max(1);
         let baseline = y + self.ascent(style.size);
         let fake_bold = style.bold && self.bold.is_none();
         let mut passes: Vec<(i32, i32, Color)> = Vec::new();
@@ -462,7 +477,7 @@ impl Font {
                 let gx = (pen + glyph.left as f32).round() as i32;
                 let gy = (baseline - glyph.top as f32).round() as i32;
                 for &(ox, oy, color) in &passes {
-                    canvas.draw_mask(*w, *h, mask, gx + ox, gy + oy, color);
+                    canvas.draw_mask(*w, *h, mask, gx + ox * step, gy + oy * step, color);
                 }
             }
             pen += glyph.advance;

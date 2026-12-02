@@ -25,6 +25,7 @@ pub mod settings;
 pub mod shell;
 pub mod text;
 pub mod ui;
+pub mod upscale;
 
 pub use app::{App, FPS, Flow, Frame, InputEvent, Key, MouseButton, run_headless};
 pub use audio::{Clip, FULL_VOLUME, Mixer};
@@ -34,7 +35,7 @@ pub use session::{
     GalleryEntry, GameOption, HistoryEntry, ReplayScene, SaveData, Session, SessionEvent, Start,
     Track,
 };
-pub use settings::{Outline, Settings};
+pub use settings::{Outline, Settings, Upscale};
 pub use text::{Font, FontChoice, FontFamily, TextStyle};
 
 use std::error::Error;

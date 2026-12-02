@@ -1,10 +1,11 @@
 //! Drawing helpers of the universal interface: one look for every game
 //! (dark panels with a blue border), in one place.
 
-use crate::gfx::{Canvas, Color};
+use crate::gfx::{Canvas, Color, Sprite};
 use crate::text::{Font, TextStyle};
 
-/// Size of the interface.
+/// Size of the interface, in interface pixels. The canvas it is drawn on
+/// can be larger (see [`Surface`]).
 pub const WIDTH: u32 = 1280;
 pub const HEIGHT: u32 = 720;
 
@@ -78,6 +79,98 @@ impl Rect {
     }
 }
 
+/// A canvas the interface draws on in interface pixels
+/// ([`WIDTH`] × [`HEIGHT`]), whatever its real size: every position
+/// and size is multiplied by the canvas's scale, so the interface is
+/// drawn sharp at the window's resolution.
+pub struct Surface<'a> {
+    canvas: &'a mut Canvas,
+    /// Real pixels per interface pixel, across and down (equal but for
+    /// rounding of the canvas size).
+    sx: f32,
+    sy: f32,
+}
+
+impl<'a> Surface<'a> {
+    /// The scale comes from the canvas's size.
+    pub fn new(canvas: &'a mut Canvas) -> Self {
+        let sx = canvas.width() as f32 / WIDTH as f32;
+        let sy = canvas.height() as f32 / HEIGHT as f32;
+        Self { canvas, sx, sy }
+    }
+
+    /// Real pixels per interface pixel (down).
+    pub fn scale(&self) -> f32 {
+        self.sy
+    }
+
+    /// `(x, y, w, h)` in real pixels. Edges are rounded, not sizes, so
+    /// rectangles side by side stay side by side; a rectangle never
+    /// shrinks to nothing.
+    fn map(&self, x: i32, y: i32, w: u32, h: u32) -> (i32, i32, u32, u32) {
+        let edge = |v: i64, s: f32| (v as f32 * s).round() as i32;
+        let side = |from: i32, to: i32, size: u32| {
+            if size == 0 {
+                0
+            } else {
+                (to - from).max(1) as u32
+            }
+        };
+        let (x0, y0) = (edge(i64::from(x), self.sx), edge(i64::from(y), self.sy));
+        let x1 = edge(i64::from(x) + i64::from(w), self.sx);
+        let y1 = edge(i64::from(y) + i64::from(h), self.sy);
+        (x0, y0, side(x0, x1, w), side(y0, y1, h))
+    }
+
+    /// `r` in real pixels of the canvas.
+    pub fn real(&self, r: Rect) -> Rect {
+        let (x, y, w, h) = self.map(r.x, r.y, r.w, r.h);
+        Rect::new(x, y, w, h)
+    }
+
+    /// Copies `pixels` (RGBA, `r.w` × `r.h`) to `r`, given in real
+    /// pixels (see [`Surface::real`]).
+    pub fn copy_real(&mut self, r: Rect, pixels: &[u8]) {
+        self.canvas.copy_rgba(r.x, r.y, r.w, r.h, pixels);
+    }
+
+    pub fn clear(&mut self, color: Color) {
+        self.canvas.clear(color);
+    }
+
+    pub fn fill_rect(&mut self, x: i32, y: i32, w: u32, h: u32, color: Color) {
+        let (x, y, w, h) = self.map(x, y, w, h);
+        self.canvas.fill_rect(x, y, w, h, color);
+    }
+
+    pub fn set_alpha(&mut self, x: i32, y: i32, w: u32, h: u32, alpha: u8) {
+        let (x, y, w, h) = self.map(x, y, w, h);
+        self.canvas.set_alpha(x, y, w, h, alpha);
+    }
+
+    pub fn draw_scaled(&mut self, src: &Canvas, x: i32, y: i32, w: u32, h: u32) {
+        let (x, y, w, h) = self.map(x, y, w, h);
+        self.canvas.draw_scaled(src, x, y, w, h);
+    }
+
+    pub fn draw_sprite_scaled(&mut self, sprite: &Sprite, x: i32, y: i32, w: u32, h: u32) {
+        let (x, y, w, h) = self.map(x, y, w, h);
+        self.canvas.draw_sprite_scaled(sprite, x, y, w, h);
+    }
+
+    /// One line of text with its top-left corner at `(x, y)`, rasterised
+    /// at its real size. Returns the pen position after it.
+    pub fn text(&mut self, font: &mut Font, x: f32, y: f32, text: &str, style: TextStyle) -> f32 {
+        let (sx, sy) = (self.sx, self.sy);
+        let style = TextStyle {
+            size: style.size * sy,
+            ..style
+        };
+        let step = sy.round().max(1.0) as i32;
+        font.draw_line_with_step(self.canvas, x * sx, y * sy, text, style, step) / sx
+    }
+}
+
 /// How an item looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -109,7 +202,7 @@ pub fn style(size: f32, color: Color) -> TextStyle {
 }
 
 /// A one-pixel frame inside `r`.
-pub fn frame(canvas: &mut Canvas, r: Rect, color: Color) {
+pub fn frame(canvas: &mut Surface, r: Rect, color: Color) {
     canvas.fill_rect(r.x, r.y, r.w, 1, color);
     canvas.fill_rect(r.x, r.bottom() - 1, r.w, 1, color);
     canvas.fill_rect(r.x, r.y, 1, r.h, color);
@@ -117,14 +210,14 @@ pub fn frame(canvas: &mut Canvas, r: Rect, color: Color) {
 }
 
 /// A panel with a border.
-pub fn panel(canvas: &mut Canvas, r: Rect) {
+pub fn panel(canvas: &mut Surface, r: Rect) {
     canvas.fill_rect(r.x, r.y, r.w, r.h, theme::PANEL);
     frame(canvas, r, theme::BORDER);
 }
 
 /// Text with its top-left corner at `(x, y)`.
 pub fn label(
-    canvas: &mut Canvas,
+    canvas: &mut Surface,
     font: &mut Font,
     x: i32,
     y: i32,
@@ -132,12 +225,12 @@ pub fn label(
     size: f32,
     color: Color,
 ) {
-    font.draw_line(canvas, x as f32, y as f32, text, style(size, color));
+    canvas.text(font, x as f32, y as f32, text, style(size, color));
 }
 
 /// Text centred in `r`.
 pub fn label_centered(
-    canvas: &mut Canvas,
+    canvas: &mut Surface,
     font: &mut Font,
     r: Rect,
     text: &str,
@@ -147,7 +240,7 @@ pub fn label_centered(
     let w = font.measure(text, size);
     let x = r.x as f32 + (r.w as f32 - w) / 2.0;
     let y = r.y as f32 + (r.h as f32 - size * 1.2) / 2.0;
-    font.draw_line(canvas, x, y, text, style(size, color));
+    canvas.text(font, x, y, text, style(size, color));
 }
 
 /// Text cut with `…` to fit `width`.
@@ -171,7 +264,7 @@ pub fn fit(font: &mut Font, text: &str, size: f32, width: f32) -> String {
 }
 
 /// The background of an item in `state`.
-pub fn item(canvas: &mut Canvas, r: Rect, state: State) {
+pub fn item(canvas: &mut Surface, r: Rect, state: State) {
     let back = match state {
         State::Normal | State::Disabled => theme::ITEM,
         State::Hover => theme::HOVER,
@@ -184,7 +277,7 @@ pub fn item(canvas: &mut Canvas, r: Rect, state: State) {
 }
 
 /// A button: an item with its text centred.
-pub fn button(canvas: &mut Canvas, font: &mut Font, r: Rect, text: &str, state: State) {
+pub fn button(canvas: &mut Surface, font: &mut Font, r: Rect, text: &str, state: State) {
     item(canvas, r, state);
     let color = if state == State::Disabled {
         theme::DISABLED
@@ -195,7 +288,7 @@ pub fn button(canvas: &mut Canvas, font: &mut Font, r: Rect, text: &str, state: 
 }
 
 /// A level from 0 to `max` as a row of blocks in `r`.
-pub fn level_bar(canvas: &mut Canvas, r: Rect, level: u8, max: u8) {
+pub fn level_bar(canvas: &mut Surface, r: Rect, level: u8, max: u8) {
     let n = i32::from(max.max(1));
     let gap = 4;
     let w = ((r.w as i32 - gap * (n - 1)) / n).max(1);
@@ -217,7 +310,7 @@ pub fn level_at(r: Rect, max: u8, x: i32) -> u8 {
 }
 
 /// The title of a screen, at the top of `panel`.
-pub fn heading(canvas: &mut Canvas, font: &mut Font, panel: Rect, text: &str) {
+pub fn heading(canvas: &mut Surface, font: &mut Font, panel: Rect, text: &str) {
     label(
         canvas,
         font,
@@ -242,6 +335,31 @@ mod tests {
         assert!(!r.contains((40, 20)));
         assert_eq!(r.inset(5), Rect::new(15, 25, 20, 30));
         assert_eq!(Rect::centered(100, 50), Rect::new(590, 335, 100, 50));
+    }
+
+    #[test]
+    fn surface_scales_without_gaps() {
+        // 1.5: odd edges fall between pixels.
+        let mut canvas = Canvas::new(1920, 1080);
+        let mut surface = Surface::new(&mut canvas);
+        assert_eq!(surface.scale(), 1.5);
+        surface.fill_rect(0, 0, 11, 4, Color::WHITE);
+        surface.fill_rect(11, 0, 11, 4, Color::rgb(255, 0, 0));
+        // A one-pixel line stays visible.
+        surface.fill_rect(0, 5, 22, 1, Color::rgb(0, 0, 255));
+        // Side by side, no gap and no overlap: 11 * 1.5 = 16.5.
+        assert_eq!(canvas.pixel(16, 2), Color::WHITE);
+        assert_eq!(canvas.pixel(17, 2), Color::rgb(255, 0, 0));
+        assert_eq!(canvas.pixel(32, 2), Color::rgb(255, 0, 0));
+        assert_eq!(canvas.pixel(33, 2), Color::BLACK);
+        assert_eq!(canvas.pixel(0, 8), Color::rgb(0, 0, 255));
+
+        // At scale 1 nothing changes.
+        let mut plain = Canvas::new(WIDTH, HEIGHT);
+        Surface::new(&mut plain).fill_rect(3, 4, 5, 6, Color::WHITE);
+        let mut direct = Canvas::new(WIDTH, HEIGHT);
+        direct.fill_rect(3, 4, 5, 6, Color::WHITE);
+        assert_eq!(plain, direct);
     }
 
     #[test]

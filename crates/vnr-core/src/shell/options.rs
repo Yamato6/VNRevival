@@ -7,7 +7,6 @@
 
 use super::{Action, Screen, Shell, setting_control, setting_row};
 use crate::app::{InputEvent, Key, MouseButton};
-use crate::gfx::Canvas;
 use crate::session::GameOption;
 use crate::ui::{self, Rect, State, theme};
 
@@ -196,7 +195,7 @@ impl Shell {
         actions
     }
 
-    pub(super) fn draw_options(&mut self, canvas: &mut Canvas, o: &OptionsScreen) {
+    pub(super) fn draw_options(&mut self, canvas: &mut ui::Surface, o: &OptionsScreen) {
         let panel = Rect::new(190, 60, 900, 600);
         ui::panel(canvas, panel);
         if o.asked {

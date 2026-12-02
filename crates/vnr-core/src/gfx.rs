@@ -130,7 +130,9 @@ impl Sprite {
     }
 }
 
-/// The frame being composed. Always opaque.
+/// The frame being composed. Opaque, except where
+/// [`Canvas::set_alpha`] leaves a hole for a layer the frontend shows
+/// under it (the upscaled game).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Canvas {
     width: u32,
@@ -218,6 +220,37 @@ impl Canvas {
                 px[0] = blend8(px[0], color.r, color.a);
                 px[1] = blend8(px[1], color.g, color.a);
                 px[2] = blend8(px[2], color.b, color.a);
+            }
+        }
+    }
+
+    /// Copies `w` × `h` RGBA pixels (rows top-down) with their top-left
+    /// corner at `(x, y)`, clipped, as they are (alpha included).
+    pub fn copy_rgba(&mut self, x: i32, y: i32, w: u32, h: u32, pixels: &[u8]) {
+        assert_eq!(pixels.len(), w as usize * h as usize * 4);
+        let Some((dx, dy, sx, sy, cw, ch)) = self.clip(x, y, w, h) else {
+            return;
+        };
+        let stride = self.width as usize * 4;
+        let sstride = w as usize * 4;
+        for row in 0..ch {
+            let d = (dy + row) * stride + dx * 4;
+            let s = (sy + row) * sstride + sx * 4;
+            self.pixels[d..d + cw * 4].copy_from_slice(&pixels[s..s + cw * 4]);
+        }
+    }
+
+    /// Sets the alpha of a rectangle, leaving its colour alone. Drawing
+    /// keeps alpha as it is, and [`Canvas::clear`] makes it opaque again.
+    pub fn set_alpha(&mut self, x: i32, y: i32, w: u32, h: u32, alpha: u8) {
+        let Some((dx, dy, _, _, cw, ch)) = self.clip(x, y, w, h) else {
+            return;
+        };
+        let stride = self.width as usize * 4;
+        for row in dy..dy + ch {
+            let start = row * stride + dx * 4;
+            for px in self.pixels[start..start + cw * 4].chunks_exact_mut(4) {
+                px[3] = alpha;
             }
         }
     }

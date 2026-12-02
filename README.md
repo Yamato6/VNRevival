@@ -38,7 +38,8 @@ Downloads, the user manual and the developer notes are also on the
   from its own bytecode, with the original timings, music, voices and
   movies.
 * **Windows, macOS and Linux.** One program with no installer that keeps
-  the picture's shape in any window size or full screen.
+  the picture's shape in any window size or full screen, with optional
+  upscaling that keeps old low-resolution games sharp on large screens.
 * **One interface for every game.** A game library, save anywhere with
   10 slots per game, a message history that replays voices, auto mode,
   and skipping that stops at text you have not read yet.
@@ -74,7 +75,7 @@ something goes wrong.
 
 ## Building from source
 
-You need Rust 1.85 or newer, CMake and a C compiler (SDL2 is built in
+You need Rust 1.87 or newer, CMake and a C compiler (SDL2 is built in
 statically).
 
 ```sh

@@ -117,6 +117,15 @@ const TEXTS: &[(&str, &str, &str, &str)] = &[
         "フルスクリーン",
     ),
     (
+        "settings.upscale",
+        "Upscaling",
+        "Reescalado",
+        "拡大フィルター",
+    ),
+    ("settings.upscale.off", "Off", "Desactivado", "オフ"),
+    ("settings.upscale.smooth", "Smooth", "Suave", "なめらか"),
+    ("settings.upscale.sharp", "Sharp", "Nítido", "くっきり"),
+    (
         "settings.unlock_all",
         "Unlock all extras",
         "Desbloquear todos los extras",

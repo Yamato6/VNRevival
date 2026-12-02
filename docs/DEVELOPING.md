@@ -45,7 +45,7 @@ backend crate here; the runtime and the interface stay the same.
 
 ## Building and testing
 
-Requires Rust 1.85 or newer, plus **CMake** and a C compiler: SDL2 is
+Requires Rust 1.87 or newer, plus **CMake** and a C compiler: SDL2 is
 built from source and linked statically (the `bundled` and `static-link`
 features of the `sdl2` crate), so the result has no SDL DLL to ship.
 

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::{Action, Screen, Shell, tab_rect};
 use crate::app::{InputEvent, Key, MouseButton};
-use crate::gfx::{Canvas, Color, Sprite};
+use crate::gfx::{Color, Sprite};
 use crate::session::{GalleryEntry, ReplayScene, Start, Track};
 use crate::settings::Settings;
 use crate::ui::{self, Rect, State, theme};
@@ -287,7 +287,7 @@ impl Shell {
         sprite
     }
 
-    pub(super) fn draw_extras(&mut self, canvas: &mut Canvas, ex: &Extras) {
+    pub(super) fn draw_extras(&mut self, canvas: &mut ui::Surface, ex: &Extras) {
         canvas.fill_rect(0, 0, ui::WIDTH, ui::HEIGHT, theme::BACKDROP);
         ui::panel(canvas, PANEL);
         let title = self.strings.get("menu.extras").to_string();
@@ -426,7 +426,7 @@ impl Shell {
         }
     }
 
-    pub(super) fn draw_viewer(&mut self, canvas: &mut Canvas, v: &Viewer) {
+    pub(super) fn draw_viewer(&mut self, canvas: &mut ui::Surface, v: &Viewer) {
         canvas.clear(Color::BLACK);
         let variant = v.variants[v.at];
         if let Some(picture) = self.session.gallery_picture(v.index, variant) {

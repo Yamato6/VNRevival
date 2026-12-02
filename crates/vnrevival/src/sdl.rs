@@ -16,11 +16,13 @@ use sdl2::event::Event;
 use sdl2::keyboard::{Keycode, Mod};
 use sdl2::mouse::MouseButton as SdlButton;
 use sdl2::pixels::PixelFormatEnum;
+use sdl2::render::{BlendMode, ScaleMode, Texture};
 use sdl2::video::{FullscreenType, Window};
 use vnr_core::app::Frame;
 use vnr_core::audio::SAMPLE_RATE;
 use vnr_core::shell::Shell;
 use vnr_core::ui::Rect;
+use vnr_core::upscale::Upscaler;
 use vnr_core::{App, Canvas, FPS, Flow, InputEvent, Key, Mixer, MouseButton};
 
 /// Most logic frames run back to back when the window falls behind (for
@@ -134,6 +136,23 @@ fn to_window(window: &Window, (width, height): (u32, u32), r: Rect) -> sdl2::rec
     )
 }
 
+/// The interface is drawn at most this many times its own size
+/// (2560 × 1440); larger windows stretch that.
+const MAX_UI_SCALE: f64 = 2.0;
+
+/// Size of the canvas the interface (of `ui` size) is drawn on for a
+/// window of `out` real pixels: the size it takes on screen, up to
+/// [`MAX_UI_SCALE`]. Also whether that is its real size on screen.
+fn ui_canvas_size(out: (u32, u32), ui: (u32, u32)) -> ((u32, u32), bool) {
+    let fit = f64::min(
+        f64::from(out.0) / f64::from(ui.0),
+        f64::from(out.1) / f64::from(ui.1),
+    );
+    let scale = fit.min(MAX_UI_SCALE);
+    let size = |v: u32| ((f64::from(v) * scale).round() as u32).max(1);
+    ((size(ui.0), size(ui.1)), fit <= MAX_UI_SCALE)
+}
+
 /// Opens a window and runs `app` until it quits or the window is closed.
 /// VNRevival's icon, for the title bar and the task bar.
 const ICON_PNG: &[u8] = include_bytes!("../../../assets/icon/vnrevival-256.png");
@@ -196,9 +215,12 @@ pub fn run(app: &mut Shell, mixer: &Mixer, scale: u32) -> Result<(), String> {
         .set_logical_size(width, height)
         .map_err(|e| e.to_string())?;
     let textures = screen.texture_creator();
-    let mut texture = textures
-        .create_texture_streaming(PixelFormatEnum::RGBA32, width, height)
-        .map_err(|e| e.to_string())?;
+    // The interface, drawn at the window's resolution; made to measure
+    // once something is drawn.
+    let mut texture: Option<Texture> = None;
+    app.support_game_layer();
+    let mut upscaler = Upscaler::new();
+    let mut game_texture: Option<Texture> = None;
 
     // Audio is optional: without a device the game still runs silently.
     let audio_device = sdl.audio().and_then(|audio| {
@@ -215,7 +237,11 @@ pub fn run(app: &mut Shell, mixer: &Mixer, scale: u32) -> Result<(), String> {
     }
 
     let mut events = sdl.event_pump()?;
+    // The canvas the interface is drawn on, in real pixels (the shell
+    // draws in interface pixels and scales). `drawn` is false for a new
+    // canvas until the shell draws on it.
     let mut canvas = Canvas::new(width, height);
+    let mut drawn = false;
     let step = Duration::from_secs(1) / FPS;
     let mut next = Instant::now();
     let mut number = 0u64;
@@ -251,6 +277,14 @@ pub fn run(app: &mut Shell, mixer: &Mixer, scale: u32) -> Result<(), String> {
             screen.window_mut().set_fullscreen(mode)?;
         }
 
+        // Follow the window's size (a resize, full screen, another
+        // monitor).
+        let (size, actual) = ui_canvas_size(screen.output_size()?, (width, height));
+        if size != (canvas.width(), canvas.height()) {
+            canvas = Canvas::new(size.0, size.1);
+            drawn = false;
+        }
+
         let mut ran = 0;
         while Instant::now() >= next && ran < MAX_CATCH_UP {
             let input = std::mem::take(&mut pending);
@@ -263,6 +297,7 @@ pub fn run(app: &mut Shell, mixer: &Mixer, scale: u32) -> Result<(), String> {
             if app.update(&mut frame) == Flow::Quit {
                 break 'main;
             }
+            drawn = true;
             number += 1;
             next += step;
             ran += 1;
@@ -285,11 +320,74 @@ pub fn run(app: &mut Shell, mixer: &Mixer, scale: u32) -> Result<(), String> {
             typing = wanted;
         }
 
-        texture
-            .update(None, canvas.rgba(), width as usize * 4)
-            .map_err(|e| e.to_string())?;
+        // Until the new canvas is drawn on, the old picture stays.
+        if drawn {
+            let (cw, ch) = (canvas.width(), canvas.height());
+            let fits = texture.as_ref().is_some_and(|t| {
+                let q = t.query();
+                (q.width, q.height) == (cw, ch)
+            });
+            if !fits {
+                let mut t = textures
+                    .create_texture_streaming(PixelFormatEnum::RGBA32, cw, ch)
+                    .map_err(|e| e.to_string())?;
+                // The interface has a transparent hole where the upscaled
+                // game shows through (see Shell::game_layer).
+                t.set_blend_mode(BlendMode::BLEND);
+                texture = Some(t);
+            }
+            if let Some(t) = texture.as_mut() {
+                // At its real size, sampled pixel for pixel; past the
+                // largest size, stretched smoothly.
+                t.set_scale_mode(if actual {
+                    ScaleMode::Nearest
+                } else {
+                    ScaleMode::Linear
+                });
+                t.update(None, canvas.rgba(), cw as usize * 4)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
         screen.clear();
-        screen.copy(&texture, None, None)?;
+        if let Some((game, v)) = app.game_layer() {
+            // The game's rectangle in real pixels of the window (the
+            // interface is scaled to fit it, high-DPI included).
+            let (out_w, out_h) = screen.output_size()?;
+            let scale = f64::min(
+                f64::from(out_w) / f64::from(width),
+                f64::from(out_h) / f64::from(height),
+            );
+            let tw = ((f64::from(v.w) * scale).round() as u32).max(1);
+            let th = ((f64::from(v.h) * scale).round() as u32).max(1);
+            let mut rows = upscaler.update(game, tw, th, app.settings().upscale);
+            let fits = game_texture.as_ref().is_some_and(|t| {
+                let q = t.query();
+                (q.width, q.height) == (tw, th)
+            });
+            if !fits {
+                let mut t = textures
+                    .create_texture_streaming(PixelFormatEnum::RGBA32, tw, th)
+                    .map_err(|e| e.to_string())?;
+                // Already at its size on screen: no further smoothing.
+                t.set_scale_mode(ScaleMode::Nearest);
+                game_texture = Some(t);
+                rows = Some(0..th);
+            }
+            if let Some(t) = game_texture.as_mut() {
+                if let Some(rows) = rows.filter(|r| !r.is_empty()) {
+                    let stride = tw as usize * 4;
+                    let band =
+                        sdl2::rect::Rect::new(0, rows.start as i32, tw, rows.end - rows.start);
+                    let pixels = &upscaler.pixels()
+                        [rows.start as usize * stride..rows.end as usize * stride];
+                    t.update(band, pixels, stride).map_err(|e| e.to_string())?;
+                }
+                screen.copy(t, None, sdl2::rect::Rect::new(v.x, v.y, v.w, v.h))?;
+            }
+        }
+        if let Some(t) = &texture {
+            screen.copy(t, None, None)?;
+        }
         screen.present();
 
         // Without vsync (some drivers ignore it) avoid spinning.
@@ -300,4 +398,21 @@ pub fn run(app: &mut Shell, mixer: &Mixer, scale: u32) -> Result<(), String> {
     }
     mixer.stop_all();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interface_canvas_follows_the_window_up_to_1440p() {
+        let ui = (1280, 720);
+        assert_eq!(ui_canvas_size((1280, 720), ui), ((1280, 720), true));
+        assert_eq!(ui_canvas_size((1920, 1080), ui), ((1920, 1080), true));
+        // Letterboxed: the height decides.
+        assert_eq!(ui_canvas_size((1920, 1200), ui), ((1920, 1080), true));
+        assert_eq!(ui_canvas_size((2560, 1440), ui), ((2560, 1440), true));
+        assert_eq!(ui_canvas_size((3840, 2160), ui), ((2560, 1440), false));
+        assert_eq!(ui_canvas_size((640, 360), ui), ((640, 360), true));
+    }
 }

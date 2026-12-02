@@ -38,6 +38,20 @@ pub enum Outline {
     Outline,
 }
 
+/// How the game's screen is enlarged to the window (see
+/// [`crate::upscale`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Upscale {
+    /// Stretched with the interface (bilinear), as the original.
+    #[default]
+    Off,
+    /// Resized once to the window's real size (Lanczos).
+    Smooth,
+    /// As `Smooth`, plus light contrast adaptive sharpening.
+    Sharp,
+}
+
 /// Highest step of [`Settings::text_size`] and [`Settings::line_spacing`].
 pub const MAX_STEP: u8 = 4;
 
@@ -54,6 +68,8 @@ pub struct Settings {
     pub language: Language,
     pub start: StartScreen,
     pub fullscreen: bool,
+    /// Filter that enlarges the game's screen.
+    pub upscale: Upscale,
     /// Show every picture, track and scene in the extras, seen or not.
     pub unlock_all: bool,
     pub master: u8,
@@ -89,6 +105,7 @@ impl Default for Settings {
             language: Language::default(),
             start: StartScreen::default(),
             fullscreen: false,
+            upscale: Upscale::default(),
             unlock_all: false,
             master: MAX_LEVEL,
             music: 8,
@@ -189,6 +206,7 @@ mod tests {
         assert_eq!(partial.game_font, FontChoice::NotoSansJp);
         assert_eq!((partial.text_px(), partial.line_height(22.0)), (22.0, 30.0));
         assert_eq!(partial.outline, Outline::Shadow);
+        assert_eq!(partial.upscale, Upscale::Off);
         assert!(partial.wait_voice && !partial.skip_unread);
         fs::remove_dir_all(dir).unwrap();
         assert_eq!(Settings::load(&path), Settings::default());
