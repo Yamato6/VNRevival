@@ -79,36 +79,90 @@ impl Rect {
     }
 }
 
-/// A canvas the interface draws on in interface pixels
-/// ([`WIDTH`] × [`HEIGHT`]), whatever its real size: every position
-/// and size is multiplied by the canvas's scale, so the interface is
-/// drawn sharp at the window's resolution.
+/// A canvas drawn on in logical pixels, whatever its real size: every
+/// position and size is scaled (and moved by an origin) as it is drawn,
+/// so things come out sharp at the real resolution.
+///
+/// [`Surface::new`] covers the interface ([`WIDTH`] × [`HEIGHT`]) over
+/// the whole canvas; [`Surface::region`] gives a part of it its own
+/// logical size (the game's screen inside the interface);
+/// [`Surface::unscaled`] draws pixel for pixel.
 pub struct Surface<'a> {
     canvas: &'a mut Canvas,
-    /// Real pixels per interface pixel, across and down (equal but for
-    /// rounding of the canvas size).
+    /// Real position of logical `(0, 0)`.
+    ox: f32,
+    oy: f32,
+    /// Real pixels per logical pixel, across and down (equal but for
+    /// rounding of the sizes).
     sx: f32,
     sy: f32,
+    /// What was drawn so far, in logical pixels.
+    touched: Option<Rect>,
 }
 
 impl<'a> Surface<'a> {
-    /// The scale comes from the canvas's size.
+    /// The interface over the whole canvas; the scale comes from the
+    /// canvas's size.
     pub fn new(canvas: &'a mut Canvas) -> Self {
         let sx = canvas.width() as f32 / WIDTH as f32;
         let sy = canvas.height() as f32 / HEIGHT as f32;
-        Self { canvas, sx, sy }
+        Self::with(canvas, 0.0, 0.0, sx, sy)
     }
 
-    /// Real pixels per interface pixel (down).
+    /// The canvas as it is: one logical pixel per real pixel.
+    pub fn unscaled(canvas: &'a mut Canvas) -> Self {
+        Self::with(canvas, 0.0, 0.0, 1.0, 1.0)
+    }
+
+    fn with(canvas: &'a mut Canvas, ox: f32, oy: f32, sx: f32, sy: f32) -> Self {
+        Self {
+            canvas,
+            ox,
+            oy,
+            sx,
+            sy,
+            touched: None,
+        }
+    }
+
+    /// The part `real` (in real pixels) of the same canvas, drawn on as
+    /// `width` × `height` logical pixels.
+    pub fn region(&mut self, real: Rect, (width, height): (u32, u32)) -> Surface<'_> {
+        let sx = real.w as f32 / width.max(1) as f32;
+        let sy = real.h as f32 / height.max(1) as f32;
+        Surface::with(self.canvas, real.x as f32, real.y as f32, sx, sy)
+    }
+
+    /// Real pixels per logical pixel (down).
     pub fn scale(&self) -> f32 {
         self.sy
+    }
+
+    /// What was drawn on this surface so far (fills and text), in real
+    /// pixels; `None` if nothing.
+    pub fn touched_real(&self) -> Option<Rect> {
+        self.touched.map(|r| self.real(r))
+    }
+
+    fn touch(&mut self, r: Rect) {
+        if r.w == 0 || r.h == 0 {
+            return;
+        }
+        self.touched = Some(match self.touched {
+            None => r,
+            Some(t) => {
+                let (x, y) = (t.x.min(r.x), t.y.min(r.y));
+                let (right, bottom) = (t.right().max(r.right()), t.bottom().max(r.bottom()));
+                Rect::new(x, y, (right - x) as u32, (bottom - y) as u32)
+            }
+        });
     }
 
     /// `(x, y, w, h)` in real pixels. Edges are rounded, not sizes, so
     /// rectangles side by side stay side by side; a rectangle never
     /// shrinks to nothing.
     fn map(&self, x: i32, y: i32, w: u32, h: u32) -> (i32, i32, u32, u32) {
-        let edge = |v: i64, s: f32| (v as f32 * s).round() as i32;
+        let edge = |v: i64, o: f32, s: f32| (o + v as f32 * s).round() as i32;
         let side = |from: i32, to: i32, size: u32| {
             if size == 0 {
                 0
@@ -116,9 +170,10 @@ impl<'a> Surface<'a> {
                 (to - from).max(1) as u32
             }
         };
-        let (x0, y0) = (edge(i64::from(x), self.sx), edge(i64::from(y), self.sy));
-        let x1 = edge(i64::from(x) + i64::from(w), self.sx);
-        let y1 = edge(i64::from(y) + i64::from(h), self.sy);
+        let x0 = edge(i64::from(x), self.ox, self.sx);
+        let y0 = edge(i64::from(y), self.oy, self.sy);
+        let x1 = edge(i64::from(x) + i64::from(w), self.ox, self.sx);
+        let y1 = edge(i64::from(y) + i64::from(h), self.oy, self.sy);
         (x0, y0, side(x0, x1, w), side(y0, y1, h))
     }
 
@@ -134,11 +189,17 @@ impl<'a> Surface<'a> {
         self.canvas.copy_rgba(r.x, r.y, r.w, r.h, pixels);
     }
 
+    /// Fills `r`, given in real pixels, blending by the colour's alpha.
+    pub fn fill_real(&mut self, r: Rect, color: Color) {
+        self.canvas.fill_rect(r.x, r.y, r.w, r.h, color);
+    }
+
     pub fn clear(&mut self, color: Color) {
         self.canvas.clear(color);
     }
 
     pub fn fill_rect(&mut self, x: i32, y: i32, w: u32, h: u32, color: Color) {
+        self.touch(Rect::new(x, y, w, h));
         let (x, y, w, h) = self.map(x, y, w, h);
         self.canvas.fill_rect(x, y, w, h, color);
     }
@@ -162,12 +223,25 @@ impl<'a> Surface<'a> {
     /// at its real size. Returns the pen position after it.
     pub fn text(&mut self, font: &mut Font, x: f32, y: f32, text: &str, style: TextStyle) -> f32 {
         let (sx, sy) = (self.sx, self.sy);
+        let size = style.size;
         let style = TextStyle {
-            size: style.size * sy,
+            size: size * sy,
             ..style
         };
         let step = sy.round().max(1.0) as i32;
-        font.draw_line_with_step(self.canvas, x * sx, y * sy, text, style, step) / sx
+        let real_x = self.ox + x * sx;
+        let real_y = self.oy + y * sy;
+        let end = (font.draw_line_with_step(self.canvas, real_x, real_y, text, style, step)
+            - self.ox)
+            / sx;
+        // The line's box, with room for descenders and the shadow.
+        self.touch(Rect::new(
+            x.floor() as i32 - 2,
+            y.floor() as i32 - 2,
+            (end - x).ceil().max(0.0) as u32 + 6,
+            (size * 1.5).ceil() as u32 + 4,
+        ));
+        end
     }
 }
 

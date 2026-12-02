@@ -178,9 +178,10 @@ change tabs.
 * *Upscaling*: how the game's picture is enlarged to the window. *Off*
   stretches it with the interface, as before. *Smooth* resizes it once,
   straight to the window's real size (Lanczos). *Sharp* does the same
-  and then lightly sharpens edges and text (AMD CAS). Both help most on
-  large screens. VNRevival's own screens are always drawn at the
-  window's resolution, up to 2560 × 1440.
+  and then lightly sharpens edges (AMD CAS). Both help most on large
+  screens. The game's text (messages, names, choices) and VNRevival's
+  own screens are always drawn at the window's resolution, up to
+  2560 × 1440, whichever filter is chosen.
 * *Unlock all extras*.
 
 **Sound**: master, music, sound effects and voices.

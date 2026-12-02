@@ -461,6 +461,8 @@ impl Shell {
         let strings = Strings::new(settings.language, lang_dir.as_deref());
         let (w, h) = session.resolution();
         let mut session = session;
+        // The shell draws the game's text itself, at its real size.
+        session.set_overlay(true);
         let extras = !(session.gallery().is_empty()
             && session.tracks().is_empty()
             && session.scenes().is_empty());
@@ -560,6 +562,7 @@ impl Shell {
     /// Puts `session` in place of the current one, before it starts.
     fn set_session(&mut self, session: Box<dyn Session>) {
         let mut session = session;
+        session.set_overlay(true);
         self.extras = !(session.gallery().is_empty()
             && session.tracks().is_empty()
             && session.scenes().is_empty());
@@ -1290,12 +1293,12 @@ impl Shell {
             let v = self.viewport();
             let layer = self.game_layer().is_some();
             let dim = !self.screens.is_empty();
+            let real = canvas.real(v);
             if layer {
                 canvas.set_alpha(v.x, v.y, v.w, v.h, 0);
             } else {
                 // Resized only when the game's screen changes (and then
                 // only the rows that did), with the upscaling setting.
-                let real = canvas.real(v);
                 let filter = self.settings.upscale;
                 if self
                     .game_view
@@ -1314,24 +1317,24 @@ impl Shell {
                     canvas.copy_real(real, self.game_view.pixels());
                 }
             }
+            // The game's text, at its real size over its screen.
+            let size = (self.game.width(), self.game.height());
+            let mut overlay = canvas.region(real, size);
+            self.session.draw_overlay(&mut overlay);
+            let text_box = overlay.touched_real();
+            if let Some(r) = text_box.filter(|_| dim) {
+                canvas.fill_real(r, theme::DIM);
+            }
             if self.auto {
                 let text = self.strings.get("game.auto").to_string();
                 let badge = Rect::new(v.right() - 96, v.y + 8, 84, 30);
-                if layer {
-                    // Over the game layer the badge is opaque: text
-                    // drawn on a see-through area would be see-through
-                    // too.
-                    canvas.fill_rect(badge.x, badge.y, badge.w, badge.h, Color::BLACK);
-                    canvas.set_alpha(badge.x, badge.y, badge.w, badge.h, 255);
-                } else {
-                    canvas.fill_rect(
-                        badge.x,
-                        badge.y,
-                        badge.w,
-                        badge.h,
-                        Color::rgba(0, 0, 0, 150),
-                    );
-                }
+                canvas.fill_rect(
+                    badge.x,
+                    badge.y,
+                    badge.w,
+                    badge.h,
+                    Color::rgba(0, 0, 0, 150),
+                );
                 ui::label_centered(canvas, &mut self.font, badge, &text, 18.0, theme::ACCENT);
                 if dim {
                     canvas.fill_rect(badge.x, badge.y, badge.w, badge.h, theme::DIM);
@@ -1904,6 +1907,8 @@ mod tests {
         auto: Option<bool>,
         /// What the next frame returns.
         next: Option<SessionEvent>,
+        /// Text drawn as an overlay (a white box at the bottom).
+        overlay: bool,
     }
 
     /// A game that records what it is told.
@@ -1937,6 +1942,16 @@ mod tests {
             }
             frame.canvas.clear(Color::rgb(200, 0, 0));
             log.next.take().unwrap_or(SessionEvent::Continue)
+        }
+
+        fn set_overlay(&mut self, on: bool) {
+            self.0.borrow_mut().overlay = on;
+        }
+
+        fn draw_overlay(&mut self, surface: &mut ui::Surface) {
+            if self.0.borrow().overlay {
+                surface.fill_rect(100, 500, 600, 80, Color::WHITE);
+            }
         }
 
         fn can_save(&self) -> bool {
@@ -2256,6 +2271,41 @@ mod tests {
                 println!("{w}x{h} {scene}: {:?} per frame", start.elapsed() / RUNS);
             }
         }
+    }
+
+    /// The game's overlay is drawn at the interface's real size over the
+    /// game: into the hole of the upscaled game layer too, and dimmed
+    /// with the game under the menus.
+    #[test]
+    fn game_overlay_is_drawn_over_the_game() {
+        let Some(font) = font() else {
+            eprintln!("no font, skipping");
+            return;
+        };
+        let game = Counter::default();
+        let log = game.0.clone();
+        let mut shell = Shell::new(Box::new(game), font, ShellOptions::default());
+        assert!(log.borrow().overlay);
+        shell.support_game_layer();
+        shell.set_settings(Settings {
+            upscale: Upscale::Sharp,
+            ..Settings::default()
+        });
+        shell.begin(Start::NewGame);
+        let mixer = Mixer::new(1);
+        let mut canvas = Canvas::new(1920, 1080);
+        step(&mut shell, &mixer, &mut canvas, &[]);
+        // Game (100, 500) is interface (280, 600), real (420, 900).
+        assert_eq!(canvas.pixel(420, 900), Color::WHITE);
+        assert_eq!(canvas.pixel(419, 900).a, 0);
+        assert_eq!(canvas.pixel(420, 899).a, 0);
+        assert_eq!(canvas.pixel(1319, 1019), Color::WHITE);
+
+        let escape = [InputEvent::KeyDown(Key::Escape)];
+        step(&mut shell, &mixer, &mut canvas, &escape);
+        // Under the pause menu: dimmed with the game (white at 105/255).
+        assert_eq!(canvas.pixel(430, 1010), Color::rgb(105, 105, 105));
+        assert_eq!(canvas.pixel(430, 890), Color::rgb(82, 0, 0));
     }
 
     /// With upscaling on and a frontend that supports it, the game is

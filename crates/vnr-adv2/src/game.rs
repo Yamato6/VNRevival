@@ -62,6 +62,7 @@ use std::sync::Arc;
 
 use vnr_core::saves::Slots;
 use vnr_core::settings::StartScreen;
+use vnr_core::ui::Surface;
 use vnr_core::{
     BackendError, Canvas, Clip, Color, Font, FontChoice, FontFamily, Frame, GalleryEntry,
     GameOption, HistoryEntry, InputEvent, Key, Language, Mixer, MouseButton, Outline, ReplayScene,
@@ -1515,6 +1516,9 @@ pub struct Game {
     /// Folder of the game's own data (options, system flags); `None`
     /// keeps them in memory.
     data_dir: Option<PathBuf>,
+    /// The text is drawn by [`Session::draw_overlay`], not into the
+    /// game's screen.
+    overlay: bool,
 }
 
 impl Game {
@@ -1587,6 +1591,7 @@ impl Game {
             vm: Machine::new(),
             engine,
             data_dir: None,
+            overlay: false,
         })
     }
 
@@ -1977,7 +1982,7 @@ impl Game {
         }
     }
 
-    fn draw_text_box(&mut self, canvas: &mut Canvas) {
+    fn draw_text_box(&mut self, canvas: &mut Surface) {
         let e = &mut self.engine;
         // The staff roll draws over the whole screen.
         if e.roll.is_some() {
@@ -1992,9 +1997,7 @@ impl Game {
                 bold: false,
             };
             let chapter = e.names.expand(&e.chapter);
-            e.fonts
-                .get(FontFamily::Gothic)
-                .draw_line(canvas, 12.0, 8.0, &chapter, style);
+            canvas.text(e.fonts.get(FontFamily::Gothic), 12.0, 8.0, &chapter, style);
         }
         if e.hidden || !e.window_visible {
             return;
@@ -2042,7 +2045,7 @@ impl Game {
                 let mut top = y as f32 + BOX_PADDING;
                 let left = x as f32 + 20.0;
                 if let Some(speaker) = speaker {
-                    font.draw_line(canvas, left, top, speaker, ts);
+                    canvas.text(font, left, top, speaker, ts);
                     top += line;
                 }
                 let visible: String = text.chars().take(*shown).collect();
@@ -2050,7 +2053,7 @@ impl Game {
                     if top + size > bottom + 2.0 {
                         break;
                     }
-                    font.draw_line(canvas, left, top, &text_line, ts);
+                    canvas.text(font, left, top, &text_line, ts);
                     top += line;
                 }
             }
@@ -2071,8 +2074,8 @@ impl Game {
                             Color::rgba(255, 255, 255, 60),
                         );
                     }
-                    e.fonts.get(cs.family).draw_line(
-                        canvas,
+                    canvas.text(
+                        e.fonts.get(cs.family),
                         rect.0 as f32 + 10.0,
                         rect.1 as f32 + (line - size) / 2.0,
                         &format!("{}. {option}", i + 1),
@@ -2122,7 +2125,7 @@ impl Game {
         }
     }
 
-    fn draw_end(&mut self, canvas: &mut Canvas) {
+    fn draw_end(&mut self, canvas: &mut Surface) {
         let Mode::Ended(reason) = &self.engine.mode else {
             return;
         };
@@ -2137,7 +2140,7 @@ impl Game {
         let font = self.engine.fonts.get(FontFamily::Gothic);
         let mut top = 250.0;
         for line in font.wrap(&reason, 18.0, 760.0) {
-            font.draw_line(canvas, 20.0, top, &line, style);
+            canvas.text(font, 20.0, top, &line, style);
             top += 24.0;
         }
     }
@@ -2242,8 +2245,11 @@ impl Session for Game {
             page.draw(frame.canvas, roll.now);
         }
         self.draw_title(frame.canvas);
-        self.draw_text_box(frame.canvas);
-        self.draw_end(frame.canvas);
+        if !self.overlay {
+            let mut text = Surface::unscaled(frame.canvas);
+            self.draw_text_box(&mut text);
+            self.draw_end(&mut text);
+        }
         event
     }
 
@@ -2344,6 +2350,19 @@ impl Session for Game {
     fn cover(&mut self) -> Option<Arc<Sprite>> {
         // The title screen's background.
         self.engine.assets.picture("TITL00a", &["crgb"])
+    }
+
+    fn set_overlay(&mut self, on: bool) {
+        self.overlay = on;
+    }
+
+    fn draw_overlay(&mut self, surface: &mut Surface) {
+        // As in update: nothing over a movie or the unseen start-up.
+        if !self.overlay || self.engine.fast_start || self.engine.movie.is_some() {
+            return;
+        }
+        self.draw_text_box(surface);
+        self.draw_end(surface);
     }
 
     fn freeze(&mut self, frozen: bool) {
@@ -2702,6 +2721,37 @@ mod tests {
         assert!(h as f32 >= lines as f32 * line);
         // High contrast: an opaque black box.
         assert_eq!(canvas.pixel(25, y as u32 + 2), Color::BLACK);
+
+        // As an overlay, the screen comes without the box, and the
+        // overlay drawn over it pixel for pixel gives the same picture.
+        game.set_overlay(true);
+        let mut screen = Canvas::new(WIDTH, HEIGHT);
+        step(&mut game, &mixer, &mut screen, 1, &[]);
+        assert_ne!(screen.pixel(25, y as u32 + 2), Color::BLACK);
+        let mut text = Surface::unscaled(&mut screen);
+        game.draw_overlay(&mut text);
+        let touched = text.touched_real().expect("no overlay");
+        assert!(
+            touched.y <= y && touched.bottom() >= y + h as i32,
+            "{touched:?}"
+        );
+        for row in y as u32..(y as u32 + h).min(HEIGHT) {
+            for x in 0..WIDTH {
+                assert_eq!(screen.pixel(x, row), canvas.pixel(x, row), "({x}, {row})");
+            }
+        }
+        // At twice the size, the box is where it was, twice as large.
+        let mut large = Canvas::new(WIDTH * 2, HEIGHT * 2);
+        large.clear(Color::WHITE);
+        let mut whole = Surface::unscaled(&mut large);
+        let mut text = whole.region(
+            vnr_core::ui::Rect::new(0, 0, WIDTH * 2, HEIGHT * 2),
+            (WIDTH, HEIGHT),
+        );
+        game.draw_overlay(&mut text);
+        assert_eq!(large.pixel(50, 2 * y as u32 + 4), Color::BLACK);
+        assert_eq!(large.pixel(50, 2 * y as u32 - 4), Color::WHITE);
+        game.set_overlay(false);
 
         // The original fonts can still be picked.
         game.apply(&PlayerSettings {

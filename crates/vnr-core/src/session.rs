@@ -13,6 +13,7 @@ use crate::audio::Clip;
 use crate::gfx::Sprite;
 use crate::lang::Language;
 use crate::settings::Settings;
+use crate::ui::Surface;
 
 /// How to begin a game.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,6 +132,17 @@ pub trait Session {
     /// Advances the game one frame and draws it on `frame.canvas` (the
     /// game's resolution). Input coordinates are in game pixels.
     fn update(&mut self, frame: &mut Frame<'_>) -> SessionEvent;
+
+    /// Asks the game to leave its text (messages, names, choices) out of
+    /// `frame.canvas` and draw it with [`Session::draw_overlay`]
+    /// instead, so that it can be drawn sharp at the window's resolution.
+    /// Games without text of their own can ignore it.
+    fn set_overlay(&mut self, _on: bool) {}
+
+    /// Draws the text left out of the game's screen (see
+    /// [`Session::set_overlay`]) on `surface`, in game pixels, over the
+    /// screen as last drawn.
+    fn draw_overlay(&mut self, _surface: &mut Surface) {}
 
     /// Whether the game is at a point where it can be saved.
     fn can_save(&self) -> bool;

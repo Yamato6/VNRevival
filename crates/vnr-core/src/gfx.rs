@@ -51,6 +51,35 @@ fn blend8(dst: u8, src: u8, alpha: u8) -> u8 {
     ((x + (x >> 8)) >> 8) as u8
 }
 
+/// Puts `(r, g, b)` at `alpha` over the pixel `dp` (straight alpha). An
+/// opaque pixel (the usual case) is a plain blend; a see-through one (a
+/// hole for a layer under the canvas) gets the colour and alpha of the
+/// two stacked, as the frontend will show them over that layer.
+#[inline]
+fn over(dp: &mut [u8], r: u8, g: u8, b: u8, alpha: u8) {
+    match (dp[3], alpha) {
+        (_, 0) => {}
+        (255, a) => {
+            dp[0] = blend8(dp[0], r, a);
+            dp[1] = blend8(dp[1], g, a);
+            dp[2] = blend8(dp[2], b, a);
+        }
+        (_, 255) => dp.copy_from_slice(&[r, g, b, 255]),
+        (da, sa) => {
+            let (sa, da) = (u32::from(sa), u32::from(da));
+            // Alpha of the result and the weights of both colours, in
+            // 1/65025.
+            let src_w = sa * 255;
+            let dst_w = da * (255 - sa);
+            let total = src_w + dst_w;
+            for (d, s) in dp[..3].iter_mut().zip([r, g, b]) {
+                *d = ((u32::from(s) * src_w + u32::from(*d) * dst_w + total / 2) / total) as u8;
+            }
+            dp[3] = ((total + 127) / 255) as u8;
+        }
+    }
+}
+
 /// An image with straight alpha, drawn onto a [`Canvas`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sprite {
@@ -132,7 +161,8 @@ impl Sprite {
 
 /// The frame being composed. Opaque, except where
 /// [`Canvas::set_alpha`] leaves a hole for a layer the frontend shows
-/// under it (the upscaled game).
+/// under it (the upscaled game); drawing over a hole fills it in as the
+/// frontend will show it over that layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Canvas {
     width: u32,
@@ -217,9 +247,7 @@ impl Canvas {
         for row in dy..dy + ch {
             let start = row * stride + dx * 4;
             for px in self.pixels[start..start + cw * 4].chunks_exact_mut(4) {
-                px[0] = blend8(px[0], color.r, color.a);
-                px[1] = blend8(px[1], color.g, color.a);
-                px[2] = blend8(px[2], color.b, color.a);
+                over(px, color.r, color.g, color.b, color.a);
             }
         }
     }
@@ -279,12 +307,8 @@ impl Canvas {
                 };
                 match alpha {
                     0 => {}
-                    255 => dp[..3].copy_from_slice(&sp[..3]),
-                    a => {
-                        dp[0] = blend8(dp[0], sp[0], a);
-                        dp[1] = blend8(dp[1], sp[1], a);
-                        dp[2] = blend8(dp[2], sp[2], a);
-                    }
+                    255 => dp.copy_from_slice(&[sp[0], sp[1], sp[2], 255]),
+                    a => over(dp, sp[0], sp[1], sp[2], a),
                 }
             }
         }
@@ -310,12 +334,7 @@ impl Canvas {
             let s = (sy + row) * width as usize + sx;
             let dst = &mut self.pixels[d..d + cw * 4];
             for (dp, &coverage) in dst.chunks_exact_mut(4).zip(&mask[s..s + cw]) {
-                let a = mul8(coverage, color.a);
-                if a != 0 {
-                    dp[0] = blend8(dp[0], color.r, a);
-                    dp[1] = blend8(dp[1], color.g, a);
-                    dp[2] = blend8(dp[2], color.b, a);
-                }
+                over(dp, color.r, color.g, color.b, mul8(coverage, color.a));
             }
         }
     }
@@ -432,6 +451,28 @@ impl Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drawing_over_a_hole_fills_it_in() {
+        let mut c = Canvas::new(4, 1);
+        c.clear(Color::rgb(10, 20, 30));
+        c.set_alpha(1, 0, 3, 1, 0);
+        // Over opaque pixels: the usual blend, alpha untouched.
+        c.fill_rect(0, 0, 1, 1, Color::rgba(250, 250, 250, 128));
+        assert_eq!(c.pixel(0, 0), Color::rgba(130, 135, 140, 255));
+        // Over a hole: the colour as is, at its own alpha.
+        c.fill_rect(1, 0, 1, 1, Color::rgba(200, 100, 0, 150));
+        assert_eq!(c.pixel(1, 0), Color::rgba(200, 100, 0, 150));
+        // Twice over a hole: the two stacked.
+        c.fill_rect(2, 0, 1, 1, Color::rgba(0, 0, 0, 128));
+        c.fill_rect(2, 0, 1, 1, Color::rgba(255, 255, 255, 128));
+        let p = c.pixel(2, 0);
+        assert_eq!(p.a, 192);
+        assert!((169..=171).contains(&p.r), "{p:?}");
+        // Opaque over a hole: opaque.
+        c.draw_mask(1, 1, &[255], 3, 0, Color::WHITE);
+        assert_eq!(c.pixel(3, 0), Color::WHITE);
+    }
 
     #[test]
     fn blending_math() {
