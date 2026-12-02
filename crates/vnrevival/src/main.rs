@@ -92,7 +92,7 @@ struct RunArgs {
 
 /// Every backend, in detection order.
 fn backends() -> Vec<Box<dyn Backend>> {
-    vec![Box::new(vnr_adv2::Adv2)]
+    vec![Box::new(vnr_adv2::Adv2), Box::new(vnr_lpp::Lpp)]
 }
 
 fn main() -> ExitCode {

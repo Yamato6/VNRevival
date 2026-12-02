@@ -229,10 +229,15 @@ impl Shell {
                 if ex.playing == Some(i) {
                     mixer.stop(MUSIC_CHANNEL);
                     ex.playing = None;
-                } else if let Some(clip) = self.session.track(i) {
+                } else {
                     let volume = Settings::volume(self.settings.music);
-                    mixer.play(MUSIC_CHANNEL, clip, volume);
-                    ex.playing = Some(i);
+                    if let Some(clip) = self.session.track(i) {
+                        mixer.play(MUSIC_CHANNEL, clip, volume);
+                        ex.playing = Some(i);
+                    } else if let Some(stream) = self.session.track_stream(i) {
+                        mixer.play_stream(MUSIC_CHANNEL, stream, volume);
+                        ex.playing = Some(i);
+                    }
                 }
                 None
             }

@@ -11,6 +11,7 @@ repository.workspace = true
 [dependencies]
 vnr-core.workspace = true
 vnr-adv2.workspace = true
+vnr-lpp.workspace = true
 clap.workspace = true
 sdl2.workspace = true
 png.workspace = true

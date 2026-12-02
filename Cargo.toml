@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/vnr-core", "crates/vnr-adv2", "crates/vnrevival"]
+members = ["crates/vnr-core", "crates/vnr-adv2", "crates/vnr-lpp", "crates/vnrevival"]
 
 [workspace.package]
 version = "0.5.0"
@@ -13,10 +13,12 @@ repository = "https://github.com/Yamato6/VNRevival"
 [workspace.dependencies]
 vnr-core = { path = "crates/vnr-core" }
 vnr-adv2 = { path = "crates/vnr-adv2" }
+vnr-lpp = { path = "crates/vnr-lpp" }
 # Format readers live in VNTools-rs. To work on both repos at once, see
 # "Working on VNTools-rs at the same time" in the README.
 overflow-adv2 = { git = "https://github.com/Yamato6/VNTools-rs" }
 indeo = { git = "https://github.com/Yamato6/VNTools-rs" }
+overflow-lpp = { git = "https://github.com/Yamato6/VNTools-rs" }
 clap = { version = "4.5", features = ["derive"] }
 sdl2 = { version = "0.39", features = ["bundled", "static-link"] }
 ab_glyph = "0.2.32"

@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use crate::app::Frame;
-use crate::audio::Clip;
+use crate::audio::{Clip, Stream};
 use crate::gfx::Sprite;
 use crate::lang::Language;
 use crate::settings::Settings;
@@ -224,6 +224,12 @@ pub trait Session {
 
     /// Track `index`, to be played by the interface.
     fn track(&mut self, _index: usize) -> Option<Arc<Clip>> {
+        None
+    }
+
+    /// Track `index` as a stream (MIDI music), for games whose tracks
+    /// are not clips; used when [`Session::track`] gives none.
+    fn track_stream(&mut self, _index: usize) -> Option<Box<dyn Stream>> {
         None
     }
 
