@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/vnr-core", "crates/vnr-adv2", "crates/vnrevival"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.87"
 authors = ["Yamato6"]

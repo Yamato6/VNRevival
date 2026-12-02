@@ -38,8 +38,9 @@ Downloads, the user manual and the developer notes are also on the
   from its own bytecode, with the original timings, music, voices and
   movies.
 * **Windows, macOS and Linux.** One program with no installer that keeps
-  the picture's shape in any window size or full screen, with optional
-  upscaling that keeps old low-resolution games sharp on large screens.
+  the picture's shape in any window size or full screen. The text and
+  menus are drawn sharp at the window's resolution, and optional
+  upscaling keeps old low-resolution pictures clean on large screens.
 * **One interface for every game.** A game library, save anywhere with
   10 slots per game, a message history that replays voices, auto mode,
   and skipping that stops at text you have not read yet.

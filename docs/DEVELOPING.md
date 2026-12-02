@@ -30,8 +30,12 @@ VNTools-rs (format crates)      VNRevival
   and the **universal interface**, `Shell`: the game library, main menu,
   pause menu, save slots, message history, settings and extras, the same
   for every game. A game is a `Session` that only plays itself; the shell
-  shows its screen scaled inside a 1280 × 720 interface. Nothing here
-  knows about windows or devices, so it runs headless in tests.
+  shows its screen inside an interface laid out at 1280 × 720 and drawn
+  at the window's resolution (up to 2560 × 1440). A session can leave its
+  text out of its screen and draw it as an overlay at that resolution,
+  and `upscale` enlarges the game's screen to the window (Lanczos, with
+  optional CAS sharpening). Nothing here knows about windows or devices,
+  so it runs headless in tests.
 * **`vnrevival`** is the executable. It drives the shell with SDL2
   (window, scaling, vsync, audio, input) or without any device for
   screenshots.
