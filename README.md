@@ -52,6 +52,9 @@ Downloads, the user manual and the developer notes are also on the
   spacing, outlined text, a high-contrast mode, and window opacity.
 * **Interface in English, Spanish and Japanese**, with your own wording
   possible for each.
+* **Translations.** Fan translations made with
+  [VNTools-rs](https://github.com/Yamato6/VNTools-rs) install as mods and
+  are picked in the settings; the game's files are never changed.
 
 ## Supported games
 
@@ -104,7 +107,7 @@ Contributions are welcome. Please read
 3. 🚧 Pure Mail complete: the remaining engine functions and effects.
 4. ✅ Universal interface: library, menus, saves, history, settings,
    extras, accessibility, interface languages.
-5. Mods and translations.
+5. ✅ Translation mods (text). 🚧 Replacing pictures and sounds.
 6. More engines.
 
 ## License

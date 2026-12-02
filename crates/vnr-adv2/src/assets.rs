@@ -1,6 +1,6 @@
 //! Access to the game's packs, with decoded pictures cached.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use overflow_adv2::anim::FrameEncoding;
 use overflow_adv2::script::Script;
+use overflow_adv2::text::{Library, Translation};
 use overflow_adv2::{Anim, Image, Pack, PixelFormat, audio, graphic, image};
 use vnr_core::{BackendError, Clip, Color, Sprite};
 
@@ -33,6 +34,19 @@ pub struct Assets {
     pictures: HashMap<String, Option<Arc<Sprite>>>,
     animations: HashMap<String, Option<Arc<Vec<Sprite>>>>,
     mouths: HashMap<String, Option<Arc<Mouth>>>,
+    /// The translation applied to the scripts as they are read.
+    translation: Option<Translated>,
+}
+
+/// A translation in use.
+struct Translated {
+    /// The mod it comes from, for messages.
+    id: String,
+    translation: Translation,
+    /// Which parameters of the shared functions are text.
+    library: Library,
+    /// Scripts whose problems were already printed.
+    reported: HashSet<String>,
 }
 
 impl Assets {
@@ -48,7 +62,53 @@ impl Assets {
             pictures: HashMap::new(),
             animations: HashMap::new(),
             mouths: HashMap::new(),
+            translation: None,
         })
+    }
+
+    /// Translates the scripts read from now on with the texts of mod
+    /// `id`, or stops translating them (`None`). `library` names the
+    /// script with the shared functions.
+    pub fn set_translation(
+        &mut self,
+        translation: Option<(String, Translation)>,
+        library: &str,
+    ) -> Result<(), BackendError> {
+        self.translation = None;
+        let Some((id, translation)) = translation else {
+            return Ok(());
+        };
+        let shared = self.script(library)?;
+        let names: Vec<String> = self
+            .script
+            .entries()
+            .iter()
+            .map(|e| e.name.clone())
+            .collect();
+        crate::mods::report(
+            &id,
+            &translation.unknown_scripts(names.iter().map(String::as_str)),
+        );
+        self.translation = Some(Translated {
+            id,
+            translation,
+            library: Library::from_scripts([&shared]),
+            reported: HashSet::new(),
+        });
+        Ok(())
+    }
+
+    /// Puts the translation in use, if any, into `script` (named `name`),
+    /// in place of an earlier one.
+    pub fn translate(&mut self, name: &str, script: &mut Script) {
+        script.clear_texts();
+        let Some(t) = &mut self.translation else {
+            return;
+        };
+        let (_, issues) = t.translation.apply(name, script, &t.library);
+        if t.reported.insert(name.to_ascii_lowercase()) {
+            crate::mods::report(&t.id, &issues);
+        }
     }
 
     /// A script by name, with or without `.obj`.
@@ -64,7 +124,9 @@ impl Assets {
             .ok_or_else(|| format!("script {file} not found"))?
             .clone();
         let data = self.script.read(&entry)?;
-        Ok(Script::parse(&data).map_err(|e| format!("{file}: {e}"))?)
+        let mut script = Script::parse(&data).map_err(|e| format!("{file}: {e}"))?;
+        self.translate(&file, &mut script);
+        Ok(script)
     }
 
     /// A grey picture (rules, masks) as `(width, height, values)`, rows

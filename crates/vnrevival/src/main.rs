@@ -65,6 +65,10 @@ struct RunArgs {
     /// user's data directory).
     #[arg(long)]
     saves: Option<PathBuf>,
+    /// Folder of the game's mods (default: a folder per game in the
+    /// user's data directory).
+    #[arg(long)]
+    mods: Option<PathBuf>,
     /// Initial window size as a multiple of the interface (1280 × 720).
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=3))]
     scale: u32,
@@ -174,6 +178,7 @@ fn run(args: RunArgs) -> Result<(), String> {
         entry: args.script,
         font: args.font,
         saves: args.saves,
+        mods: args.mods,
     };
     let clicks = args.click_every.map(|n| (n, args.click_at));
     let mut shell = match &args.game {
@@ -376,8 +381,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&scratch);
         let options = LaunchOptions {
             saves: Some(scratch.join("saves")),
+            mods: Some(scratch.join("mods")),
             ..LaunchOptions::default()
         };
+        // A translation without texts yet, to pick in the settings.
+        std::fs::create_dir_all(scratch.join("mods/es")).unwrap();
+        std::fs::write(
+            scratch.join("mods/es/mod.json"),
+            r#"{"name": "Español", "names": {"given": "Kei"}}"#,
+        )
+        .unwrap();
         let (info, session) = open(Path::new(&dir), &options).unwrap();
         // Show every extra, seen or not.
         std::fs::create_dir_all(scratch.join("data")).unwrap();
@@ -474,6 +487,18 @@ mod tests {
             let canvas = vnr_core::run_headless(&mut shell, &mixer, 2, &[(0, click(x, 160))]);
             shoot(&canvas, name);
         }
+        // The translation (sixth row): picking it renames the hero, and
+        // picking the original again brings the names back.
+        let translation = click(1000, 204 + 5 * 56 + 25);
+        let canvas = vnr_core::run_headless(&mut shell, &mixer, 2, &[(0, translation.clone())]);
+        shoot(&canvas, "settings-translation");
+        let given = |shell: &mut Shell| {
+            let fields = shell.session_mut().options(vnr_core::Language::English);
+            fields.into_iter().find(|f| f.id == "given").unwrap().value
+        };
+        assert_eq!(given(&mut shell), "Kei");
+        vnr_core::run_headless(&mut shell, &mixer, 2, &[(0, translation)]);
+        assert_eq!(given(&mut shell), "圭");
         vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::Escape))]);
         // Auto mode, shown over the game.
         let a = key(Key::Char('a'));

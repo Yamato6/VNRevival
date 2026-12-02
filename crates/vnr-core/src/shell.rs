@@ -711,6 +711,11 @@ impl Shell {
         self.session.as_ref()
     }
 
+    /// The game being played, to change it.
+    pub fn session_mut(&mut self) -> &mut dyn Session {
+        self.session.as_mut()
+    }
+
     /// The game's screen, as last drawn.
     pub fn game_canvas(&self) -> &Canvas {
         &self.game
@@ -2074,6 +2079,7 @@ mod tests {
                 default: "k".into(),
                 max_chars: 4,
                 hint: None,
+                choices: Vec::new(),
             }]
         }
 

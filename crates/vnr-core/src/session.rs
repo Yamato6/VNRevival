@@ -58,7 +58,7 @@ pub struct SaveData {
 }
 
 /// One of the game's own options: a text the player types, like the
-/// hero's name.
+/// hero's name, or one value out of a list, like the translation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GameOption {
     /// What [`Session::set_option`] takes.
@@ -72,6 +72,9 @@ pub struct GameOption {
     pub max_chars: usize,
     /// A note shown while it is being edited.
     pub hint: Option<String>,
+    /// The values it can take, as `(value, label)`; empty for a typed
+    /// text.
+    pub choices: Vec<(String, String)>,
 }
 
 /// One entry of the message history.

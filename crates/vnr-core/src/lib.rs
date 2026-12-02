@@ -92,6 +92,9 @@ pub struct LaunchOptions {
     /// Folder for saved games and the game's own data instead of the
     /// default one (see [`save_dir`]).
     pub saves: Option<PathBuf>,
+    /// Folder of the game's mods (translations) instead of the default
+    /// one (see [`mods_dir`]).
+    pub mods: Option<PathBuf>,
 }
 
 /// Where VNRevival keeps its files for this user: `%APPDATA%\VNRevival`
@@ -121,6 +124,16 @@ pub fn save_dir(game: &GameInfo) -> Option<PathBuf> {
     Some(
         user_data_dir()?
             .join("saves")
+            .join(game_slug(game.engine, &game.title)),
+    )
+}
+
+/// Default folder for one game's mods: `<user data>/mods/<engine>-<title>`,
+/// one subfolder per mod (see [`game_slug`]).
+pub fn mods_dir(game: &GameInfo) -> Option<PathBuf> {
+    Some(
+        user_data_dir()?
+            .join("mods")
             .join(game_slug(game.engine, &game.title)),
     )
 }

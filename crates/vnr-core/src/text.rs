@@ -3,7 +3,8 @@
 //! variable fonts such as `NotoSansJP-VF.ttf`, drawn at a normal weight).
 //!
 //! Japanese text has no spaces, so wrapping is per character, with the
-//! usual rule that closing punctuation never starts a line.
+//! usual rule that closing punctuation never starts a line. Text with
+//! spaces (a translation) wraps between words.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -401,17 +402,38 @@ impl Font {
     }
 
     /// Splits text into lines no wider than `max_width`. `\n` forces a
-    /// break.
+    /// break. A line breaks after its last space if it has one, else
+    /// before the character that does not fit. The space stays at the
+    /// end of its line (it may go past `max_width`), so the lines of a
+    /// paragraph put together give it back unchanged.
     pub fn wrap(&mut self, text: &str, size: f32, max_width: f32) -> Vec<String> {
         let mut lines = Vec::new();
         for paragraph in text.split('\n') {
             let mut line = String::new();
             let mut width = 0.0;
+            // Where the line could break: the byte after its last space,
+            // and the width up to there.
+            let mut space: Option<(usize, f32)> = None;
             for c in paragraph.chars() {
                 let advance = self.glyph(c, size, false).advance;
+                if c == ' ' {
+                    line.push(c);
+                    width += advance;
+                    space = Some((line.len(), width));
+                    continue;
+                }
                 if width + advance > max_width && !line.is_empty() && !NO_LINE_START.contains(c) {
-                    lines.push(std::mem::take(&mut line));
-                    width = 0.0;
+                    match space.take() {
+                        Some((at, before)) if at < line.len() => {
+                            let rest = line.split_off(at);
+                            lines.push(std::mem::replace(&mut line, rest));
+                            width -= before;
+                        }
+                        _ => {
+                            lines.push(std::mem::take(&mut line));
+                            width = 0.0;
+                        }
+                    }
                 }
                 line.push(c);
                 width += advance;
@@ -545,6 +567,42 @@ mod tests {
         let lines = font.wrap("ああああ。あ\nい", size, one * 4.5);
         // The full stop may not start a line, so it stays on the first.
         assert_eq!(lines, ["ああああ。", "あ", "い"]);
+    }
+
+    #[test]
+    fn wraps_between_words() {
+        let Some(mut font) = any_font() else {
+            eprintln!("no Japanese font installed, skipping");
+            return;
+        };
+        let size = 20.0;
+        let text = "aaa aaa aaa";
+        let five = font.measure("aaa aa", size);
+        let lines = font.wrap(text, size, five);
+        assert_eq!(lines, ["aaa ", "aaa ", "aaa"]);
+        assert_eq!(lines.concat(), text);
+        // A word longer than the line still breaks inside.
+        let three = font.measure("aaa", size);
+        let lines = font.wrap("aaaaaa b", size, three);
+        assert_eq!(lines, ["aaa", "aaa ", "b"]);
+        // Punctuation stays with its word.
+        let lines = font.wrap("aaa aaa.", size, five);
+        assert_eq!(lines, ["aaa ", "aaa."]);
+    }
+
+    #[test]
+    fn has_glyphs_for_translations() {
+        let fonts = [
+            find_system_font(FontFamily::Gothic),
+            find_system_font(FontFamily::Mincho),
+            FontChoice::NotoSansJp.resolve(FontFamily::Gothic),
+        ];
+        for (path, index) in fonts.into_iter().flatten() {
+            let font = Font::load(&path, index).unwrap();
+            for c in "áéíóúüñÁÉÍÓÚÜÑ¿¡çàèâêôœß".chars() {
+                assert_ne!(font.regular.glyph_id(c).0, 0, "{c} in {}", path.display());
+            }
+        }
     }
 
     #[test]

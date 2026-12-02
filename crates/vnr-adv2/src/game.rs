@@ -75,8 +75,9 @@ use crate::character::{
     self, Cast, Character, CharacterState, MOUTH_PERIOD, MOUTH_WINDOW, Mouth, NO_TINT,
 };
 use crate::ini::Settings;
+use crate::mods::{self, ModEntry};
 use crate::movie::Movie;
-use crate::names::Names;
+use crate::names::{NameDefaults, Names};
 use crate::options::GameOptions;
 use crate::pc::{self, Label, Line, Mail, PcView, Popup};
 use crate::roll::{self, Cue, Memories, Page};
@@ -122,6 +123,8 @@ const STYLE_ARROWS: [(i32, i32, u32, u32); 2] = [(708, 560, 36, 30), (750, 560, 
 const GAME_VARIABLES_END: u16 = 0x4000;
 /// Script with the shared functions, loaded first.
 const LIBRARY: &str = "pmail";
+/// The game option that picks the translation.
+const TRANSLATION_OPTION: &str = "translation";
 const STEP_BUDGET: usize = 200_000;
 /// The message box of the original; it grows upwards (up to
 /// [`BOX_TOP`]) when larger text needs more room.
@@ -1517,6 +1520,9 @@ pub struct Game {
     /// Folder of the game's own data (options, system flags); `None`
     /// keeps them in memory.
     data_dir: Option<PathBuf>,
+    /// Folder of the game's mods, and the mods found there.
+    mods_dir: Option<PathBuf>,
+    mods: Vec<ModEntry>,
     /// The text is drawn by [`Session::draw_overlay`], not into the
     /// game's screen.
     overlay: bool,
@@ -1592,8 +1598,96 @@ impl Game {
             vm: Machine::new(),
             engine,
             data_dir: None,
+            mods_dir: None,
+            mods: Vec::new(),
             overlay: false,
         })
+    }
+
+    /// Sets the folder of the game's mods, lists them, and uses the
+    /// translation the options name.
+    pub fn set_mods_dir(&mut self, dir: Option<PathBuf>) {
+        self.mods = dir.as_deref().map(mods::list).unwrap_or_default();
+        self.mods_dir = dir;
+        self.load_translation();
+    }
+
+    /// Uses the translation the options name, or the original text if
+    /// it cannot be read (the choice is kept for the next start).
+    fn load_translation(&mut self) {
+        if self.mods_dir.is_none() {
+            return;
+        }
+        let wanted = self.engine.options.translation.clone();
+        if let Err(e) = self.use_translation(wanted.as_deref()) {
+            eprintln!("could not use the translation: {e}");
+            if let Err(e) = self.use_translation(None) {
+                eprintln!("could not go back to the original text: {e}");
+            }
+        }
+    }
+
+    /// Shows the texts of mod `id`, or the original ones (`None`), from
+    /// the next line on.
+    fn use_translation(&mut self, id: Option<&str>) -> Result<(), String> {
+        let loaded = match id {
+            Some(id) => {
+                let dir = self.mods_dir.as_deref().ok_or("there is no mods folder")?;
+                if !self.mods.iter().any(|m| m.id == id) {
+                    return Err(format!("there is no mod {id} in {}", dir.display()));
+                }
+                Some(mods::load(dir, id)?)
+            }
+            None => None,
+        };
+        let e = &mut self.engine;
+        let defaults = Arc::new(loaded.as_ref().map_or_else(NameDefaults::default, |m| {
+            NameDefaults::with(&m.entry.info.names)
+        }));
+        e.assets
+            .set_translation(loaded.map(|m| (m.entry.id, m.translation)), LIBRARY)
+            .map_err(|e| e.to_string())?;
+        e.options.names.set_defaults(defaults.clone());
+        e.names.set_defaults(defaults);
+        for (script_id, script) in self.vm.scripts_mut() {
+            if let Some(name) = e.script_names.get(&script_id) {
+                e.assets.translate(name, script);
+            }
+        }
+        Ok(())
+    }
+
+    /// The option that picks the translation.
+    fn translation_option(&self, language: Language) -> GameOption {
+        let (label, original) = match language {
+            Language::English => ("Translation", "Original (Japanese)"),
+            Language::Spanish => ("Traducción", "Original (japonés)"),
+            Language::Japanese => ("翻訳", "オリジナル（日本語）"),
+        };
+        let mut choices = vec![(String::new(), original.to_string())];
+        choices.extend(self.mods.iter().map(|m| (m.id.clone(), m.label())));
+        let value = (self.engine.options.translation.as_ref())
+            .filter(|id| choices.iter().any(|(c, _)| c == *id))
+            .cloned()
+            .unwrap_or_default();
+        let folder = self
+            .mods_dir
+            .as_ref()
+            .map_or_else(String::new, |d| d.display().to_string());
+        let hint = match language {
+            Language::English => format!("Translations are installed in {folder}"),
+            Language::Spanish => format!("Las traducciones se instalan en {folder}"),
+            Language::Japanese => format!("翻訳は {folder} に入れます"),
+        };
+        GameOption {
+            id: TRANSLATION_OPTION.into(),
+            label: label.into(),
+            value,
+            default: String::new(),
+            max_chars: 0,
+            hint: self.mods_dir.is_some().then_some(hint),
+            choices,
+        }
     }
 
     /// Sets the folder of the game's own data and reads it: the options
@@ -1613,6 +1707,7 @@ impl Game {
         self.engine.options = GameOptions::load(dir);
         self.engine.heard = HeardTracks::open(dir.join("music.json"));
         self.engine.read = ReadMessages::open(dir.join("read.json"));
+        self.load_translation();
     }
 
     /// Loads the scripts and starts `script` from a clean state.
@@ -1778,6 +1873,7 @@ impl Game {
         e.letter = state.letter;
         e.history = state.history;
         e.names = state.names;
+        e.names.set_defaults(e.options.names.defaults().clone());
         e.memories = state.memories;
         e.skipping = false;
         e.hidden = false;
@@ -2049,13 +2145,22 @@ impl Game {
                     canvas.text(font, left, top, speaker, ts);
                     top += line;
                 }
-                let visible: String = text.chars().take(*shown).collect();
-                for text_line in font.wrap(&visible, size, width) {
-                    if top + size > bottom + 2.0 {
-                        break;
+                // Wrap the whole text and show its beginning, so a word
+                // does not move to the next line while it appears.
+                let mut left_chars = *shown;
+                'lines: for (n, paragraph) in text.split('\n').enumerate() {
+                    if n > 0 {
+                        left_chars = left_chars.saturating_sub(1);
                     }
-                    canvas.text(font, left, top, &text_line, ts);
-                    top += line;
+                    for text_line in font.wrap(paragraph, size, width) {
+                        if left_chars == 0 || top + size > bottom + 2.0 {
+                            break 'lines;
+                        }
+                        let part: String = text_line.chars().take(left_chars).collect();
+                        left_chars -= part.chars().count();
+                        canvas.text(font, left, top, &part, ts);
+                        top += line;
+                    }
                 }
             }
             Mode::Choice { options, hover, .. } => {
@@ -2295,11 +2400,26 @@ impl Session for Game {
     }
 
     fn options(&mut self, language: Language) -> Vec<GameOption> {
-        self.engine.options.fields(language)
+        // Mods installed while the game runs show up too.
+        if let Some(dir) = &self.mods_dir {
+            self.mods = mods::list(dir);
+        }
+        let mut fields = self.engine.options.fields(language);
+        fields.push(self.translation_option(language));
+        fields
     }
 
     fn set_option(&mut self, id: &str, value: &str) -> Result<(), String> {
-        self.engine.options.set(id, value)?;
+        if id == TRANSLATION_OPTION {
+            let wanted = (!value.is_empty()).then_some(value);
+            if let Err(e) = self.use_translation(wanted) {
+                self.load_translation();
+                return Err(e);
+            }
+            self.engine.options.translation = wanted.map(str::to_string);
+        } else {
+            self.engine.options.set(id, value)?;
+        }
         if let Some(dir) = &self.data_dir
             && let Err(e) = self.engine.options.store(dir)
         {
@@ -2953,6 +3073,128 @@ mod tests {
         assert!(asked, "the title never asked for the load screen");
         booted.load(&data).unwrap();
         assert_eq!(booted.vm.snapshot(), machine);
+    }
+
+    /// Writes a mod that translates every text of the game as
+    /// `ES<index>` and a long Spanish sentence (keeping the placeholders)
+    /// into `<dir>/es`.
+    fn write_spanish_mod(dir: &Path) {
+        use overflow_adv2::text::{self, Library};
+        let game = std::env::var_os("ADV2_GAME_DIR").unwrap();
+        let pack = vnr_core::resolve_ci(Path::new(&game), "PACK/SCRIPT.DAT").unwrap();
+        let mut pack = overflow_adv2::Pack::open(pack).unwrap();
+        let mut scripts = Vec::new();
+        for entry in pack.entries().to_vec() {
+            let data = pack.read(&entry).unwrap();
+            scripts.push((
+                entry.name.clone(),
+                overflow_adv2::script::Script::parse(&data).unwrap(),
+            ));
+        }
+        let library = Library::from_scripts(scripts.iter().map(|(_, s)| s));
+        let root = dir.join("es");
+        std::fs::create_dir_all(root.join("text")).unwrap();
+        std::fs::write(
+            root.join("mod.json"),
+            r#"{"name": "Español", "version": "0.1", "names": {"surname": "Ogata", "given": "Kei"}}"#,
+        )
+        .unwrap();
+        for (name, script) in &scripts {
+            let mut catalog = text::export(name, script, &library, "es");
+            for m in &mut catalog.messages {
+                let index = m
+                    .context
+                    .as_deref()
+                    .and_then(|c| c.rsplit(':').next())
+                    .unwrap();
+                let kept = text::placeholders(&m.id).join(" ");
+                let long = "¿Qué pasó, señor Núñez? Él dijo que sí, más o menos, aunque nadie le creyó del todo.";
+                m.string = format!("ES{index} {long} {kept}").trim_end().to_string();
+            }
+            let file = format!("{}.po", text::script_key(name));
+            std::fs::write(root.join("text").join(file), catalog.write()).unwrap();
+        }
+    }
+
+    /// A translation mod replaces the text, the speaker and the hero's
+    /// default names, keeps the voices, and can be turned off in the
+    /// middle of a game (needs `ADV2_GAME_DIR`).
+    #[test]
+    fn plays_a_translation() {
+        let Some(mut game) = open(Some("PRO1")) else {
+            eprintln!("ADV2_GAME_DIR not set or no font, skipping");
+            return;
+        };
+        let mods = data_dir("mods");
+        write_spanish_mod(&mods);
+        let data = data_dir("mods-data");
+        game.set_data_dir(Some(data.clone()));
+        game.set_mods_dir(Some(mods.clone()));
+        let field = game.options(Language::Spanish).pop().unwrap();
+        assert_eq!(field.id, TRANSLATION_OPTION);
+        assert_eq!(field.value, "");
+        assert_eq!(field.choices.len(), 2);
+        assert_eq!(field.choices[1], ("es".into(), "Español 0.1".into()));
+        assert!(game.set_option(TRANSLATION_OPTION, "nope").is_err());
+        game.set_option(TRANSLATION_OPTION, "es").unwrap();
+        assert_eq!(game.engine.options.names.given, "Kei");
+        // The choice is kept.
+        assert_eq!(GameOptions::load(&data).translation.as_deref(), Some("es"));
+
+        game.start(Start::NewGame).unwrap();
+        let mixer = Mixer::new(CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        let (x, y, ..) = choice_rect(0, 1, 30.0);
+        let click = [click_at(x + 5, y + 5)];
+        let japanese = |t: &str| t.chars().any(|c| ('\u{3040}'..='\u{9fff}').contains(&c));
+        let mut spoken = None;
+        let mut number = 0;
+        let mut play_until =
+            |game: &mut Game, canvas: &mut Canvas, done: &dyn Fn(&Engine) -> bool| {
+                for _ in 0..40_000 {
+                    number += 1;
+                    let input: &[InputEvent] = if number % 20 == 19 { &click } else { &[] };
+                    step(game, &mixer, canvas, number, input);
+                    if done(&game.engine) {
+                        return;
+                    }
+                }
+                panic!("not reached");
+            };
+        let spoken_message = |e: &Engine| match &e.mode {
+            Mode::Message {
+                text,
+                speaker: Some(_),
+                shown,
+                ..
+            } => *shown >= text.chars().count(),
+            _ => false,
+        };
+        play_until(&mut game, &mut canvas, &spoken_message);
+        shoot(&canvas, "translated");
+        if let Mode::Message { text, speaker, .. } = &game.engine.mode {
+            assert!(text.starts_with("ES") && !japanese(text), "{text}");
+            let speaker = speaker.as_deref().unwrap();
+            assert!(!japanese(speaker), "{speaker}");
+            spoken = Some(text.clone());
+        }
+        assert!(game.history().iter().any(|e| e.voice.is_some()));
+
+        // Back to the original from the next message on.
+        game.set_option(TRANSLATION_OPTION, "").unwrap();
+        assert_eq!(game.engine.options.names.given, "圭");
+        let other_message = |e: &Engine| match &e.mode {
+            Mode::Message { text, shown, .. } => {
+                *shown >= text.chars().count() && Some(text) != spoken.as_ref()
+            }
+            _ => false,
+        };
+        play_until(&mut game, &mut canvas, &other_message);
+        if let Mode::Message { text, .. } = &game.engine.mode {
+            assert!(japanese(text), "{text}");
+        }
+        let _ = std::fs::remove_dir_all(&mods);
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     /// The history has the chat lines and named messages (needs

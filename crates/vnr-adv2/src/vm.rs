@@ -176,6 +176,13 @@ impl Machine {
         id
     }
 
+    /// The loaded scripts, by id, to change their texts (a translation).
+    pub fn scripts_mut(&mut self) -> impl Iterator<Item = (u16, &mut Script)> {
+        self.scripts
+            .iter_mut()
+            .map(|(&id, script)| (id, Rc::make_mut(script)))
+    }
+
     /// Loads a script for its functions only (`pmail.obj`).
     pub fn load_library(&mut self, script: Script) {
         self.register(script);
@@ -325,9 +332,11 @@ impl Machine {
         std::mem::take(&mut self.log)
     }
 
-    /// Pool entry `index` of script `script`.
+    /// Pool entry `index` of script `script` as the game ships it, even
+    /// under a translation (voice file names are looked up next to
+    /// texts).
     pub fn pool_text(&self, script: u16, index: u16) -> Option<String> {
-        self.scripts.get(&script)?.text(index)
+        self.scripts.get(&script)?.original_text(index)
     }
 
     /// The `@` operand of expressions (`0x402740`): MSVC-style `rand()`.

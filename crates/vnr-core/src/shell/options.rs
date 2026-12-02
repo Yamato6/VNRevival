@@ -1,11 +1,12 @@
-//! The game's own options (the hero's name, for example): text fields
-//! typed with the keyboard or an input method (IME).
+//! The game's own options: text fields typed with the keyboard or an
+//! input method (IME), like the hero's name, and values picked from a
+//! list, like the translation.
 //!
 //! The screen is the "Game" tab of the settings, or, when a new game
 //! asks for them ([`SessionEvent::AskOptions`](crate::SessionEvent)), a
 //! screen of its own with a button to start.
 
-use super::{Action, Screen, Shell, setting_control, setting_row};
+use super::{Action, Screen, Shell};
 use crate::app::{InputEvent, Key, MouseButton};
 use crate::session::GameOption;
 use crate::ui::{self, Rect, State, theme};
@@ -27,8 +28,15 @@ pub(super) struct OptionsScreen {
     pub(super) asked: bool,
 }
 
+/// Row `i`: a little tighter than the other tabs' rows, so six fit
+/// above the note and the buttons.
+fn option_row(i: usize) -> Rect {
+    Rect::new(220, 204 + i as i32 * 56, 840, 50)
+}
+
 pub(super) fn field_rect(i: usize) -> Rect {
-    setting_control(i)
+    let row = option_row(i);
+    Rect::new(row.x + 400, row.y + 5, 420, 40)
 }
 
 pub(super) fn defaults_rect() -> Rect {
@@ -42,7 +50,12 @@ pub(super) fn start_rect() -> Rect {
 impl OptionsScreen {
     /// Typing goes into a field.
     pub(super) fn editing(&self) -> Option<usize> {
-        self.focus
+        self.focus.filter(|&i| !self.is_choice(i))
+    }
+
+    /// Field `i` is picked from a list rather than typed.
+    fn is_choice(&self, i: usize) -> bool {
+        self.fields.get(i).is_some_and(|f| !f.choices.is_empty())
     }
 }
 
@@ -83,6 +96,39 @@ impl Shell {
         }
     }
 
+    /// Moves field `i`, picked from a list, to the next (`forward`) or
+    /// previous value, then reads every field again: a value can change
+    /// the others' defaults (a translation brings its own names).
+    fn cycle(&mut self, o: &mut OptionsScreen, i: usize, forward: bool) {
+        let choices = &o.fields[i].choices;
+        let n = choices.len();
+        if n == 0 {
+            return;
+        }
+        let at = choices
+            .iter()
+            .position(|(v, _)| *v == o.values[i])
+            .unwrap_or(0);
+        let next = if forward {
+            (at + 1) % n
+        } else {
+            (at + n - 1) % n
+        };
+        o.values[i].clone_from(&choices[next].0);
+        if self.commit(o, i) {
+            self.reload(o);
+        }
+    }
+
+    /// Reads the fields from the game again, keeping the focus.
+    fn reload(&mut self, o: &mut OptionsScreen) {
+        o.fields = self.session.options(self.settings.language);
+        o.values = o.fields.iter().map(|f| f.value.clone()).collect();
+        if o.focus.is_some_and(|i| i >= o.fields.len()) {
+            o.focus = None;
+        }
+    }
+
     /// Keeps the field being typed into, if any.
     fn commit_focus(&mut self, o: &mut OptionsScreen) -> bool {
         o.composition.clear();
@@ -108,7 +154,7 @@ impl Shell {
             let composing = !o.composition.is_empty();
             match event {
                 InputEvent::Text(text) => {
-                    if let Some(i) = o.focus {
+                    if let Some(i) = o.editing() {
                         let max = o.fields[i].max_chars;
                         let value = &mut o.values[i];
                         for c in text.chars().filter(|c| !c.is_control()) {
@@ -120,12 +166,12 @@ impl Shell {
                     o.composition.clear();
                 }
                 InputEvent::Composition(text) => {
-                    if o.focus.is_some() {
+                    if o.editing().is_some() {
                         o.composition.clone_from(text);
                     }
                 }
                 InputEvent::KeyDown(Key::Backspace) if !composing && !typed => {
-                    if let Some(i) = o.focus {
+                    if let Some(i) = o.editing() {
                         o.values[i].pop();
                     }
                 }
@@ -157,6 +203,11 @@ impl Shell {
                         });
                     }
                 }
+                InputEvent::KeyDown(key @ (Key::Left | Key::Right)) if !composing => {
+                    if let Some(i) = o.focus.filter(|&i| o.is_choice(i)) {
+                        self.cycle(o, i, *key == Key::Right);
+                    }
+                }
                 InputEvent::KeyDown(key @ (Key::PageUp | Key::PageDown)) if !o.asked => {
                     if self.commit_focus(o) {
                         let tab = if *key == Key::PageUp { GAME_TAB - 1 } else { 0 };
@@ -172,15 +223,32 @@ impl Shell {
                         continue;
                     }
                     let tab = (0..self.tab_count()).find(|&t| super::tab_rect(t).contains((x, y)));
-                    if let Some(i) = (0..n).find(|&i| setting_row(i).contains((x, y))) {
+                    if let Some(i) = (0..n).find(|&i| option_row(i).contains((x, y))) {
                         o.focus = Some(i);
+                        if o.is_choice(i) {
+                            let control = field_rect(i);
+                            let back = x < control.x + control.w as i32 / 3;
+                            self.cycle(o, i, !back);
+                        }
                     } else if o.asked && start_rect().contains((x, y)) {
                         actions.push(Action::Close);
                     } else if defaults_rect().contains((x, y)) {
-                        for i in 0..n {
+                        // Lists first: they may change the others' defaults.
+                        let lists: Vec<usize> = (0..n).filter(|&i| o.is_choice(i)).collect();
+                        let mut ok = true;
+                        for &i in &lists {
                             o.values[i].clone_from(&o.fields[i].default);
-                            if !self.commit(o, i) {
-                                break;
+                            ok = ok && self.commit(o, i);
+                        }
+                        if ok {
+                            self.reload(o);
+                            let texts: Vec<usize> =
+                                (0..o.fields.len()).filter(|&i| !o.is_choice(i)).collect();
+                            for i in texts {
+                                o.values[i].clone_from(&o.fields[i].default);
+                                if !self.commit(o, i) {
+                                    break;
+                                }
                             }
                         }
                     } else if let Some(tab) = tab.filter(|&t| !o.asked && t != GAME_TAB) {
@@ -220,7 +288,7 @@ impl Shell {
             self.draw_tabs(canvas, GAME_TAB);
         }
         for (i, field) in o.fields.iter().enumerate() {
-            let row = setting_row(i);
+            let row = option_row(i);
             let editing = o.focus == Some(i);
             ui::item(
                 canvas,
@@ -235,12 +303,31 @@ impl Shell {
                 canvas,
                 &mut self.font,
                 row.x + 20,
-                row.y + 14,
+                row.y + 12,
                 &field.label,
                 ui::TEXT_SIZE,
                 theme::TEXT,
             );
             let r = field_rect(i);
+            if !field.choices.is_empty() {
+                let value = (field.choices.iter())
+                    .find(|(v, _)| *v == o.values[i])
+                    .map_or(o.values[i].as_str(), |(_, label)| label.as_str());
+                let f = &mut self.font;
+                let y = row.y + 12;
+                ui::label(canvas, f, r.x, y, "◀", ui::TEXT_SIZE, theme::MUTED);
+                ui::label_centered(canvas, f, r, value, ui::TEXT_SIZE, theme::ACCENT);
+                ui::label(
+                    canvas,
+                    f,
+                    r.right() - 24,
+                    y,
+                    "▶",
+                    ui::TEXT_SIZE,
+                    theme::MUTED,
+                );
+                continue;
+            }
             canvas.fill_rect(r.x, r.y, r.w, r.h, crate::gfx::Color::rgba(0, 0, 0, 120));
             ui::frame(
                 canvas,
@@ -253,7 +340,7 @@ impl Shell {
             );
             // Game texts are Japanese: the game text font draws them.
             let size = ui::TEXT_SIZE + 2.0;
-            let (x, y) = (r.x + 12, r.y + 7);
+            let (x, y) = (r.x + 12, r.y + 6);
             let value = &o.values[i];
             ui::label(canvas, self.text_font(), x, y, value, size, theme::TEXT);
             let mut end = x + self.text_font().measure(value, size).ceil() as i32;
@@ -268,7 +355,7 @@ impl Shell {
                 canvas.fill_rect(end + 1, r.y + 8, 2, r.h - 16, theme::TEXT);
             }
         }
-        let below = setting_row(o.fields.len().max(1) - 1).bottom() + 16;
+        let below = option_row(o.fields.len().max(1) - 1).bottom() + 12;
         let note = match (&o.error, o.focus) {
             (Some(error), _) => Some((error.clone(), theme::ERROR)),
             (None, Some(i)) => o.fields[i].hint.clone().map(|h| (h, theme::MUTED)),
@@ -279,7 +366,7 @@ impl Shell {
             for (n, line) in f
                 .wrap(&text, ui::SMALL_SIZE, 840.0)
                 .iter()
-                .take(3)
+                .take(2)
                 .enumerate()
             {
                 ui::label(

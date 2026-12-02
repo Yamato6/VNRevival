@@ -11,6 +11,7 @@ Supported today: **Pure Mail** (Overflow, 2001), the DVD edition.
 * [The main menu](#the-main-menu)
 * [Playing](#playing)
 * [The hero's name](#the-heros-name)
+* [Translations](#translations)
 * [Saving and loading](#saving-and-loading)
 * [The history](#the-history)
 * [Extras](#extras)
@@ -131,6 +132,86 @@ it, as in the original game.
 You can change the names later in *Settings → Game*. The change applies
 from the next new game; a saved game keeps the names it was played with.
 
+## Translations
+
+VNRevival can show a game's text in another language from a
+**translation mod**: a folder with the translated text, made with
+[VNTools-rs](https://github.com/Yamato6/VNTools-rs). The game's files
+are never changed, and the voices, pictures and music stay the same.
+
+**Installing one.** Put the mod's folder in the game's mods folder:
+`mods/<game>/` inside the folder where VNRevival keeps your files (see
+[below](#where-vnrevival-keeps-your-files)); for Pure Mail that is
+`mods/adv2-pure-mail/`. *Settings → Game* shows the exact path under the
+*Translation* row.
+
+**Choosing it.** In *Settings → Game* (or on the screen that asks for the
+hero's name at a new game), click *Translation*, or use the left and
+right arrow keys, to go through the installed translations and
+*Original (Japanese)*. The change shows from the next line of text, and
+is kept for the next time you play.
+
+Text the translation does not cover yet is shown in Japanese. Text
+already on screen, and the history of a saved game, stay in the language
+they were shown in until the game moves on.
+
+A translation can also give the hero's default names in its language
+(for example Ogata Kei instead of 緒方 圭). If you never changed the
+names, choosing it renames the hero; names you typed yourself are kept.
+The readings are always the Japanese ones, because the voices say them.
+
+**Making one.** A mod is a folder with a `mod.json` and the PO files:
+
+```
+mods/adv2-pure-mail/my-translation/
+  mod.json
+  text/          (or the .po files next to mod.json)
+    start.po
+    pmail.po
+    …
+```
+
+`mod.json` describes it; only `name` is required:
+
+```json
+{
+  "name": "Español",
+  "language": "es",
+  "author": "Your name",
+  "version": "1.0",
+  "description": "Spanish translation.",
+  "names": {
+    "surname": "Ogata",
+    "given": "Kei",
+    "handle": "A,W",
+    "cousin": "Ayumu",
+    "chat_users": ["Alice", "NEM", "Kitsune", "Inamoto", "Yen2",
+                   "Tsukasa", "Izumi", "GON", "Mocchi", "Patra",
+                   "Kaze", "Metal"]
+  }
+}
+```
+
+`names` is optional, and each name in it too: `surname`, `given` and
+`handle` are the hero's default names, `cousin` is EVE's cousin (歩), and
+`chat_users` are the other chat handles in this order: ありす, ＮＥＭ,
+キツネ, 稲本店長, ￥２, ツカサ, 和泉, ＧＯＮ, もっちー, ぱとら, 風, めたる (an
+empty string keeps the original).
+
+The PO files come from VNTools-rs:
+
+```
+vntools adv2 text export "<game>/PACK/SCRIPT.DAT" --output text --lang es
+```
+
+Translate them with any PO editor (Poedit, Lokalize, Weblate…), and
+check them with `vntools adv2 text check "<game>/PACK/SCRIPT.DAT" text`.
+The rules (placeholders such as `$N0`, line breaks) are in
+[VNTools-rs's guide](https://github.com/Yamato6/VNTools-rs/tree/main/overflow-adv2#translating).
+Problems found while playing (a file that cannot be read, a text made
+for another version of the game) are printed in the terminal; start
+VNRevival from one to see them. Text with spaces wraps between words.
+
 ## Saving and loading
 
 Each game has **10 slots**. You can save whenever the game is waiting
@@ -242,8 +323,10 @@ In that folder:
 * `settings.json`: your settings.
 * `library.json` and `covers/`: the library.
 * `saves/<game>/`: the saves of each game, plus what belongs to that game:
-  the names (`options.json`), what you have read (`read.json`), the music
+  the names and the translation in use (`options.json`), what you have read (`read.json`), the music
   heard (`music.json`) and the records the extras use (`system.sav`).
+* `mods/<game>/`: the game's translations, one folder each (see
+  [Translations](#translations)).
 * `lang/<code>.json` (optional): your own wording for an interface
   language (`en`, `es` or `ja`), as `{"key": "text"}` pairs.
 

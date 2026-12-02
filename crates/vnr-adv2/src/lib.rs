@@ -12,6 +12,7 @@ pub mod character;
 mod deblock;
 pub mod game;
 pub mod ini;
+pub mod mods;
 pub mod movie;
 pub mod names;
 pub mod options;
@@ -100,6 +101,7 @@ impl Backend for Adv2 {
             options.font.clone(),
         )?;
         running.set_data_dir(options.saves.clone().or_else(|| vnr_core::save_dir(game)));
+        running.set_mods_dir(options.mods.clone().or_else(|| vnr_core::mods_dir(game)));
         Ok(Box::new(running))
     }
 }

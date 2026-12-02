@@ -1,7 +1,8 @@
 //! Options of Pure Mail itself, kept as `options.json` in the game's data
 //! folder: the hero's names for new games (the original asks for them
 //! in a dialog at `sys 17`; so does VNRevival, through the interface),
-//! and the title screen style picked on the original title menu.
+//! the title screen style picked on the original title menu, and the
+//! translation in use (see [`crate::mods`]).
 
 use std::fs;
 use std::io;
@@ -60,6 +61,9 @@ pub struct GameOptions {
     /// Title screen style (0–6) the player picked; `None` follows the
     /// game (the last ending seen).
     pub title_style: Option<i32>,
+    /// The mod whose translation is used (its folder name); `None` shows
+    /// the original text.
+    pub translation: Option<String>,
 }
 
 impl GameOptions {
@@ -88,7 +92,7 @@ impl GameOptions {
     /// The options as the interface shows them.
     pub fn fields(&self, language: Language) -> Vec<GameOption> {
         let mut names = self.names.clone();
-        let mut defaults = Names::default();
+        let mut defaults = Names::new(self.names.defaults().clone());
         FIELDS
             .iter()
             .map(|&(id, max_chars, en, es, ja)| GameOption {
@@ -106,6 +110,7 @@ impl GameOptions {
                 max_chars,
                 hint: matches!(id, "surname_reading" | "given_reading" | "handle")
                     .then(|| voice_hint(language).to_string()),
+                choices: Vec::new(),
             })
             .collect()
     }
@@ -156,12 +161,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(GameOptions::load(&dir).names.given, "優");
+        let mut names = Names::default();
+        names.handle = "ツカサ".into();
         let options = GameOptions {
-            names: Names {
-                handle: "ツカサ".into(),
-                ..Names::default()
-            },
+            names,
             title_style: Some(3),
+            translation: Some("es".into()),
         };
         options.store(&dir).unwrap();
         assert_eq!(GameOptions::load(&dir), options);
