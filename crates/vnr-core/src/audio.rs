@@ -26,7 +26,7 @@ impl Clip {
     /// From interleaved stereo samples.
     pub fn stereo(samples: Vec<i16>) -> Self {
         assert!(
-            samples.len() % 2 == 0,
+            samples.len().is_multiple_of(2),
             "stereo clip with an odd sample count"
         );
         Self {

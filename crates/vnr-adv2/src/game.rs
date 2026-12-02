@@ -747,7 +747,7 @@ impl Engine {
     /// Every [`MOUTH_PERIOD`] frames, moves the mouth of the character
     /// whose voice plays (`0x4093d0`).
     fn move_mouths(&mut self) {
-        if self.frame % MOUTH_PERIOD != 0 || self.shown.characters.is_empty() {
+        if !self.frame.is_multiple_of(MOUTH_PERIOD) || self.shown.characters.is_empty() {
             return;
         }
         let peak = (self.mixer.as_ref())
@@ -2774,8 +2774,7 @@ mod tests {
     /// an earlier playthrough (needs `ADV2_GAME_DIR`).
     #[test]
     fn skipping_stops_at_unread_text() {
-        let dir = std::env::temp_dir().join(format!("vnr-adv2-read-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = data_dir("read");
         let play = |ctrl_from: u64, frames: u64, skip_unread: bool| -> Option<(Game, usize)> {
             let mut game = open(Some("PRO1"))?;
             game.set_data_dir(Some(dir.clone()));
@@ -2875,8 +2874,7 @@ mod tests {
 
         // From the original title, which offers "Load" once there is a
         // save: it asks for the load screen.
-        let dir = std::env::temp_dir().join(format!("vnr-adv2-load-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = data_dir("load");
         Slots::new(dir.clone()).write(0, &data).unwrap();
         let mut booted = open(None).unwrap();
         booted.set_data_dir(Some(dir.clone()));
@@ -2917,9 +2915,14 @@ mod tests {
     }
 
     /// A scratch data folder for a test.
+    /// A fresh data folder for `tag`, as a new player's: clear system
+    /// flags, not the ones the original game left in the install's
+    /// `SAVE` folder (which a new folder would otherwise import).
     fn data_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("vnr-adv2-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("system.sav"), vec![0u8; crate::system::FLAGS * 4]).unwrap();
         dir
     }
 
