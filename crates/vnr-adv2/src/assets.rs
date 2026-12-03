@@ -176,11 +176,11 @@ impl Assets {
             let mut frames = Vec::with_capacity(anim.frames.len());
             for frame in &anim.frames {
                 let bytes = data.get(frame.offset..frame.offset + frame.size)?;
-                // Sequence frames are `.char` sprites; their rows end with
-                // an explicit marker, so the real size decodes them.
                 let image = match frame.encoding {
-                    FrameEncoding::Char => image::decode_char(bytes, width, height)
-                        .or_else(|_| anim.decode_frame(&data, frame)),
+                    FrameEncoding::Char => match char_frame(bytes, width, height) {
+                        Some(image) => Ok(image),
+                        None => anim.decode_frame(&data, frame),
+                    },
                     FrameEncoding::Bgr => anim.decode_frame(&data, frame),
                 }
                 .ok()?;
@@ -262,6 +262,33 @@ impl Assets {
 }
 
 /// A decoded image as a sprite; grey masks become white with alpha.
+/// The screen every sequence `.char` frame covers (`800 × 600`); the
+/// picture of a pop-up is its top-left part, the size in the table.
+const SEQUENCE_SCREEN: (u32, u32) = (800, 600);
+
+/// Decodes one sequence frame at the screen size and keeps its top-left
+/// `width` × `height`. Decoding at the picture's own size reads the
+/// frame's leading transparent rows as the whole picture, so it came out
+/// empty. `None` if the frame does not decode or the cut is off screen.
+fn char_frame(bytes: &[u8], width: u32, height: u32) -> Option<Image> {
+    let (screen_w, screen_h) = SEQUENCE_SCREEN;
+    if width > screen_w || height > screen_h {
+        return None;
+    }
+    let full = image::decode_char(bytes, screen_w, screen_h).ok()?;
+    let row = screen_w as usize * 4;
+    let cut = width as usize * 4;
+    let pixels = (0..height as usize)
+        .flat_map(|y| full.pixels[y * row..y * row + cut].iter().copied())
+        .collect();
+    Some(Image {
+        width,
+        height,
+        format: PixelFormat::Rgba8,
+        pixels,
+    })
+}
+
 fn to_sprite(image: Image) -> Sprite {
     match image.format {
         PixelFormat::Rgb8 => Sprite::from_rgb(image.width, image.height, &image.pixels),

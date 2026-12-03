@@ -799,12 +799,17 @@ impl Shell {
         self.screens = vec![Screen::MainMenu { focus: None }];
     }
 
-    /// Back to the scene list after a replayed scene.
+    /// Back to the scene list after a replayed scene, or to the game's
+    /// own title when that is the start screen.
     fn end_replay(&mut self) {
         self.replaying = false;
         self.set_auto(false);
         self.in_game = false;
         self.session.silence();
+        if self.settings.start == StartScreen::Original {
+            self.start(Start::OriginalTitle);
+            return;
+        }
         let list = self.extras_screen(false, extras::SCENES);
         self.screens = vec![Screen::MainMenu { focus: None }, list];
     }
@@ -2861,5 +2866,23 @@ mod tests {
             panic!("not back at the scene list");
         };
         assert_eq!(ex.tab(), extras::SCENES);
+
+        // With the game's own title at start, the end of a replay goes
+        // back to that title, not to VNRevival's menu.
+        let scene = ex.items()[0].1;
+        let mut settings = shell.settings().clone();
+        settings.start = StartScreen::Original;
+        shell.set_settings(settings);
+        step(
+            &mut shell,
+            &mixer,
+            &mut canvas,
+            &[click(scene.x + 5, scene.y + 5)],
+        );
+        assert!(shell.in_game());
+        log.borrow_mut().next = Some(SessionEvent::ToMenu);
+        step(&mut shell, &mixer, &mut canvas, &[]);
+        assert_eq!(log.borrow().started.last(), Some(&Start::OriginalTitle));
+        assert!(shell.in_game(), "{} screens", shell.screens.len());
     }
 }

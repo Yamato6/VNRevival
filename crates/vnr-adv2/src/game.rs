@@ -3931,6 +3931,11 @@ mod tests {
                 frames.iter().all(|f| (f.width, f.height) == (w, h)),
                 "{name}"
             );
+            // A frame with no visible pixel is a blank pop-up.
+            let shown = frames
+                .iter()
+                .any(|f| f.pixels.chunks_exact(4).any(|p| p[3] > 0));
+            assert!(shown, "{name} shows nothing");
         }
     }
 
