@@ -355,7 +355,7 @@ dependencies = [
 [[package]]
 name = "indeo"
 version = "0.1.0"
-source = "git+https://github.com/Yamato6/VNTools-rs#d0886880509c4fb75d28cccb07d2259cc186ae20"
+source = "git+https://github.com/Yamato6/VNTools-rs#e33bb6802a3a278005667f6ac36fcf85c4813655"
 dependencies = [
  "thiserror",
 ]
@@ -455,7 +455,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 [[package]]
 name = "overflow-adv2"
 version = "0.1.0"
-source = "git+https://github.com/Yamato6/VNTools-rs#d0886880509c4fb75d28cccb07d2259cc186ae20"
+source = "git+https://github.com/Yamato6/VNTools-rs#e33bb6802a3a278005667f6ac36fcf85c4813655"
 dependencies = [
  "encoding_rs",
  "thiserror",
@@ -465,7 +465,7 @@ dependencies = [
 [[package]]
 name = "overflow-lpp"
 version = "0.1.0"
-source = "git+https://github.com/Yamato6/VNTools-rs#d0886880509c4fb75d28cccb07d2259cc186ae20"
+source = "git+https://github.com/Yamato6/VNTools-rs#e33bb6802a3a278005667f6ac36fcf85c4813655"
 dependencies = [
  "encoding_rs",
  "overflow-adv2",
@@ -814,7 +814,7 @@ dependencies = [
 [[package]]
 name = "vntools-po"
 version = "0.1.0"
-source = "git+https://github.com/Yamato6/VNTools-rs#d0886880509c4fb75d28cccb07d2259cc186ae20"
+source = "git+https://github.com/Yamato6/VNTools-rs#e33bb6802a3a278005667f6ac36fcf85c4813655"
 dependencies = [
  "thiserror",
 ]

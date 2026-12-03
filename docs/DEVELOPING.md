@@ -150,7 +150,10 @@ right, tinted for the time of day, moving their mouth while they speak),
 colour fills, transitions with the original timings (cross-fade, the
 patterned rule wipes most scene changes use, the logo's light-ray wipe
 and the "morning light" wipe), waits, music, sound effects and voices
-with their fade-outs, the calendar's voices, the in-game PC (the chat
+with their fade-outs, sound effects that loop until stopped (kept by a
+save, as the original does), music and sound effects at half volume
+while a voice plays and for about 8 s after (`BgmWithVoiceVol50p` in
+`OF_ADV2.INI`, on by default), the calendar's voices, the in-game PC (the chat
 client, the mailer, letters, text labels, the taskbar clock, pop-up
 animations), the opening movie (Indeo 5, decoded by VNTools-rs) and
 each ending's staff roll with the heroine's memories.

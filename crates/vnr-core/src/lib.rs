@@ -30,7 +30,7 @@ pub mod ui;
 pub mod upscale;
 
 pub use app::{App, FPS, Flow, Frame, InputEvent, Key, MouseButton, run_headless};
-pub use audio::{Clip, FULL_VOLUME, Mixer, Stream};
+pub use audio::{Clip, Ducking, FULL_VOLUME, Mixer, Stream};
 pub use gfx::{Canvas, Color, Sprite};
 pub use lang::Language;
 pub use session::{

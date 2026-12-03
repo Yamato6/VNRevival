@@ -17,7 +17,8 @@
 //!   the whole mix for a moment instead of clipping each sample.
 //!
 //! [`Mixer::set_clean`] adds an optional filter for lossy clips (see
-//! [`Clip::lossy`]): see [`Dehiss`].
+//! [`Clip::lossy`]): see [`Dehiss`]. [`Mixer::set_ducking`] lowers the
+//! other channels while one of them (the voices) plays: see [`Ducking`].
 //!
 //! Besides clips, a channel can play a [`Stream`], which makes its samples
 //! as they are needed (a MIDI synthesizer, for example).
@@ -47,6 +48,16 @@ pub trait Stream: Send {
     /// Fills `out` with the next samples. Returns `false` once the stream
     /// is over; the samples written in that call still play.
     fn fill(&mut self, out: &mut [i16]) -> bool;
+}
+
+/// Lowering every other channel to half while one channel plays (the
+/// voices, usually), and for a while after it stops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ducking {
+    /// The channel that lowers the others.
+    pub channel: usize,
+    /// Stereo frames the others stay lowered after it stops.
+    pub hold: usize,
 }
 
 /// What a channel plays.
@@ -313,12 +324,13 @@ impl Voice {
         self.fade.is_some_and(|(left, _)| left == 0)
     }
 
-    /// Adds the next frames to `acc`. Returns `false` once over.
-    fn render(&mut self, acc: &mut [i32], master: i32, clean: bool) -> bool {
+    /// Adds the next frames to `acc`, at half volume when `ducked`.
+    /// Returns `false` once over.
+    fn render(&mut self, acc: &mut [i32], master: i32, clean: bool, ducked: bool) -> bool {
         if self.paused {
             return true;
         }
-        let target = i32::from(self.volume) * master;
+        let target = i32::from(self.volume) * master / if ducked { 2 } else { 1 };
         let clip = match &mut self.source {
             Source::Clip(clip) => Arc::clone(clip),
             Source::Stream {
@@ -395,6 +407,9 @@ struct State {
     master: u16,
     clean: bool,
     limiter: Limiter,
+    ducking: Option<Ducking>,
+    /// Frames the other channels stay lowered.
+    duck_left: usize,
 }
 
 impl State {
@@ -424,6 +439,8 @@ impl Mixer {
                 master: FULL_VOLUME,
                 clean: false,
                 limiter: Limiter { gain: 1.0 },
+                ducking: None,
+                duck_left: 0,
             })),
         }
     }
@@ -547,6 +564,14 @@ impl Mixer {
         self.lock().clean = clean;
     }
 
+    /// Lowers the other channels while `ducking.channel` plays (see
+    /// [`Ducking`]); `None` turns it off.
+    pub fn set_ducking(&self, ducking: Option<Ducking>) {
+        let mut state = self.lock();
+        state.ducking = ducking;
+        state.duck_left = 0;
+    }
+
     /// Fills `out` (interleaved stereo) with the next samples.
     pub fn mix(&self, out: &mut [i16]) {
         let mut state = self.lock();
@@ -556,17 +581,35 @@ impl Mixer {
             master,
             clean,
             limiter,
+            ducking,
+            duck_left,
         } = &mut *state;
         let (master, clean) = (i32::from(*master), *clean);
+        // The hold counts from the end of the last block the voice played
+        // in.
+        let speaking = ducking.is_some_and(|ducking| {
+            channels
+                .get(ducking.channel)
+                .and_then(Option::as_ref)
+                .is_some_and(|voice| !voice.paused)
+        });
+        let ducker = ducking
+            .filter(|_| speaking || *duck_left > 0)
+            .map(|ducking| ducking.channel);
+        *duck_left = match ducking {
+            Some(ducking) if speaking => ducking.hold,
+            _ => duck_left.saturating_sub(out.len() / 2),
+        };
         let mut acc = vec![0i32; out.len()];
-        for slot in channels.iter_mut() {
+        for (i, slot) in channels.iter_mut().enumerate() {
+            let ducked = ducker.is_some_and(|channel| channel != i);
             if let Some(voice) = slot
-                && !voice.render(&mut acc, master, clean)
+                && !voice.render(&mut acc, master, clean, ducked)
             {
                 *slot = None;
             }
         }
-        tails.retain_mut(|voice| voice.render(&mut acc, master, clean));
+        tails.retain_mut(|voice| voice.render(&mut acc, master, clean, false));
         limiter.apply(&acc, out);
     }
 }
@@ -602,6 +645,36 @@ mod tests {
         assert!(mixer.is_playing(0));
         mixer.stop(0);
         assert!(!mixer.is_playing(0));
+    }
+
+    #[test]
+    fn ducks_the_other_channels_while_the_voice_plays_and_after() {
+        let mixer = Mixer::new(2);
+        let level = |mixer: &Mixer, frames: usize| {
+            let mut out = vec![0i16; frames * 2];
+            mixer.mix(&mut out);
+            out[out.len() - 2]
+        };
+        let music = Clip::mono(&[10_000; 64]).looping_from(0);
+        mixer.play(0, Arc::new(music), FULL_VOLUME);
+        mixer.set_ducking(Some(Ducking {
+            channel: 1,
+            hold: 1000,
+        }));
+        assert_eq!(level(&mixer, 500), 10_000);
+        // A silent voice of 1000 frames: the music slides down to half.
+        mixer.play(1, Arc::new(Clip::mono(&[0; 1000])), FULL_VOLUME);
+        assert_eq!(level(&mixer, 500), 5_000);
+        assert_eq!(level(&mixer, 500), 5_000);
+        assert!(!mixer.is_playing(1));
+        // Held for 1000 frames after the voice, then back up.
+        assert_eq!(level(&mixer, 500), 5_000);
+        assert_eq!(level(&mixer, 500), 5_000);
+        assert_eq!(level(&mixer, 500), 10_000);
+        // Turned off, nothing is lowered.
+        mixer.play(1, Arc::new(Clip::mono(&[0; 1000])), FULL_VOLUME);
+        mixer.set_ducking(None);
+        assert_eq!(level(&mixer, 500), 10_000);
     }
 
     #[test]

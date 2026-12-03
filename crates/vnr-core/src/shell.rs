@@ -584,6 +584,10 @@ impl Shell {
         self.frozen = false;
         self.auto = false;
         self.thumbs.clear();
+        // A game that lowers its music under voices turns it on again.
+        if let Some(mixer) = &self.mixer {
+            mixer.set_ducking(None);
+        }
         self.apply_settings();
     }
 

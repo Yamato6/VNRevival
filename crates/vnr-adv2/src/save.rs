@@ -37,6 +37,10 @@ pub struct EngineState {
     pub scene: SceneState,
     /// Music track playing (`MM%03d`).
     pub music: Option<i32>,
+    /// Sound effect looping (`sys 60` with its loop flag), started again
+    /// on load (missing in older saves).
+    #[serde(default)]
+    pub sound: Option<String>,
     pub chapter: String,
     pub speaker: (usize, String),
     pub window_visible: bool,
@@ -103,6 +107,7 @@ mod tests {
             engine: EngineState {
                 scene: SceneState::default(),
                 music: Some(3),
+                sound: Some("SE08".into()),
                 chapter: "プロローグ".into(),
                 speaker: (2, String::new()),
                 window_visible: true,

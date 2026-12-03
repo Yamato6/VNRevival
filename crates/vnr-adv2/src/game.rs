@@ -21,8 +21,8 @@
 //! | `31` | character sprite: position, id, tint, mouth | handler `0x423740`; see [`crate::character`] |
 //! | `40` | show the staged scene through a transition and wait for it | handler `0x423d40`; see [`crate::transition`] |
 //! | `45` | fill the scene with a colour | data, provisional |
-//! | `60` | sound effect | data |
-//! | `70`, `73` | music track `MM%03d`, stop music | data, provisional |
+//! | `60` | sound effect; a second number other than 0 loops it until `63` or `64` | `0x423e60`, `0x427080`; the mixer restarts it at its end (`0x4202c0`) |
+//! | `70`, `73` | music track `MM%03d` (its second number is the loop flag; `pmail.obj` always passes one that loops), stop music | `0x424680`, `0x407460`, `0x4246e0` |
 //! | `80` | voice | data (`usr 113`) |
 //! | `d5` | title menu; 1-based choice into the variable. With VNRevival's menu, a new game answers 1 at once and otherwise the game returns to that menu | `0x422a10`, `0x42c890`; see [`TitleMenu`] |
 //! | `e1` | load screen (title); closing it without loading resumes the script | `start.obj` |
@@ -64,7 +64,7 @@ use vnr_core::saves::Slots;
 use vnr_core::settings::StartScreen;
 use vnr_core::ui::Surface;
 use vnr_core::{
-    BackendError, Canvas, Clip, Color, Font, FontChoice, FontFamily, Frame, GalleryEntry,
+    BackendError, Canvas, Clip, Color, Ducking, Font, FontChoice, FontFamily, Frame, GalleryEntry,
     GameOption, HistoryEntry, InputEvent, Key, Language, Mixer, MouseButton, Outline, ReplayScene,
     SaveData, Session, SessionEvent, Settings as PlayerSettings, Sprite, Start, TextStyle, Track,
 };
@@ -96,6 +96,13 @@ pub const CHANNEL_SOUND: usize = 1;
 pub const CHANNEL_VOICE: usize = 2;
 pub const CHANNEL_MOVIE: usize = 3;
 pub const CHANNELS: usize = 4;
+
+/// How long the music and sound effects stay at half volume after a
+/// voice (`BgmWithVoiceVol50p`): the original's mixer (`0x4216a0`) holds
+/// them lowered for 30 of its blocks after the voice channel stops, and
+/// a block is `0xc0f0` bytes of 44.1 kHz 16-bit stereo (`0x421970`,
+/// `0x4202c0`), about 8.4 s in all.
+pub const DUCK_HOLD_FRAMES: usize = 30 * (0xc0f0 / 4);
 
 /// Fade speed when a picture change is shown without `sys 40`
 /// (240 ms).
@@ -303,6 +310,9 @@ pub struct Engine {
     script_names: BTreeMap<u16, String>,
     /// Music track playing.
     music: Option<i32>,
+    /// The sound effect last started with its loop flag (`sys 60`); a
+    /// save keeps it while it still plays, as the original's does.
+    looped_sound: Option<String>,
     /// What the interface should do after this frame.
     event: Option<SessionEvent>,
     /// Running the start-up at full speed, unseen, until the title,
@@ -465,6 +475,25 @@ impl Engine {
         }
     }
 
+    /// `sys 60`: starts a sound effect, looping it when `looping`.
+    fn play_sound(&mut self, name: &str, looping: bool) {
+        let clip = self.assets.sound(name).map(|clip| {
+            if looping && !clip.is_looping() {
+                Arc::new((*clip).clone().looping_from(0))
+            } else {
+                clip
+            }
+        });
+        self.looped_sound = looping.then(|| name.to_string());
+        self.play(CHANNEL_SOUND, clip);
+    }
+
+    /// The looping sound effect, if it still plays.
+    fn playing_loop(&self) -> Option<String> {
+        let playing = (self.mixer.as_ref()).is_some_and(|m| m.is_playing(CHANNEL_SOUND));
+        self.looped_sound.clone().filter(|_| playing)
+    }
+
     /// `ASABASE` and `ASAFLASH`, loaded on first use.
     fn morning_pictures(&mut self) -> Option<Arc<MorningPictures>> {
         if self.morning.is_none() {
@@ -511,6 +540,7 @@ impl Engine {
         self.letter.clear();
         self.popups.clear();
         self.music = None;
+        self.looped_sound = None;
         self.event = None;
         self.fast_start = false;
         self.replay = false;
@@ -1195,8 +1225,7 @@ impl Host for Engine {
                 let (who, day) = (num(vm, self, 0), num(vm, self, 1));
                 let speaks = calendar_voice(who, day).filter(|_| !self.skipping);
                 if let Some(voice) = speaks {
-                    let clip = self.assets.sound(&voice);
-                    self.play(CHANNEL_SOUND, clip);
+                    self.play_sound(&voice, false);
                 }
             }
             0x33 => {
@@ -1310,8 +1339,8 @@ impl Host for Engine {
                 self.stage_pc(|pc| pc.letter = page);
             }
             0x60 => {
-                let clip = self.assets.sound(&text(0));
-                self.play(CHANNEL_SOUND, clip);
+                let looping = num(vm, self, 1) != 0;
+                self.play_sound(&text(0), looping);
             }
             0x70 => {
                 let track = num(vm, self, 0);
@@ -1570,6 +1599,7 @@ impl Game {
             popups: Vec::new(),
             script_names: BTreeMap::new(),
             music: None,
+            looped_sound: None,
             event: None,
             fast_start: false,
             history: History::default(),
@@ -1790,6 +1820,7 @@ impl Game {
                     pc: scene.pc.clone(),
                 },
                 music: e.music,
+                sound: e.playing_loop(),
                 chapter: e.chapter.clone(),
                 speaker: e.speaker.clone(),
                 window_visible: e.window_visible,
@@ -1853,6 +1884,10 @@ impl Game {
         e.popups.clear();
         e.stop(CHANNEL_VOICE);
         e.stop(CHANNEL_SOUND);
+        e.looped_sound = None;
+        if let Some(name) = &state.sound {
+            e.play_sound(name, true);
+        }
         e.play_music(state.music);
         e.chapter = state.chapter;
         e.speaker = state.speaker;
@@ -2306,9 +2341,18 @@ impl Session for Game {
         if self.engine.mixer.is_none() {
             self.engine.mixer = Some(frame.mixer.clone());
             self.engine.apply_volumes();
+            // `BgmWithVoiceVol50p` (on unless the INI turns it off).
+            let ducking = self.engine.settings.int("BgmWithVoiceVol50p") != Some(0);
+            frame.mixer.set_ducking(ducking.then_some(Ducking {
+                channel: CHANNEL_VOICE,
+                hold: DUCK_HOLD_FRAMES,
+            }));
             // A save loaded before the first frame had no mixer yet.
             if let Some(track) = self.engine.music {
                 self.engine.play_music(Some(track));
+            }
+            if let Some(name) = self.engine.looped_sound.clone() {
+                self.engine.play_sound(&name, true);
             }
         }
         self.input(frame);
@@ -2800,6 +2844,45 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `sys 60` with its loop flag: the effect repeats until another
+    /// one replaces it (a save keeps it while it plays). The game
+    /// lowers its music under voices (needs `ADV2_GAME_DIR`).
+    #[test]
+    fn looped_sound_effects_repeat_and_voices_lower_the_music() {
+        let Some(mut game) = open(None) else {
+            eprintln!("ADV2_GAME_DIR not set or no font, skipping");
+            return;
+        };
+        let mixer = Mixer::new(CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        step(&mut game, &mixer, &mut canvas, 0, &[]);
+        let e = &mut game.engine;
+        // `pmail.obj` asks for SE08 (its sound 8) with the loop flag.
+        let clip = e.assets.sound("SE08").unwrap();
+        assert!(!clip.is_looping());
+        let mut out = vec![0i16; (clip.frames() + 1000) * 2];
+        e.play_sound("SE08", true);
+        mixer.mix(&mut out);
+        assert!(mixer.is_playing(CHANNEL_SOUND));
+        assert_eq!(e.playing_loop().as_deref(), Some("SE08"));
+        e.play_sound("SE08", false);
+        mixer.mix(&mut out);
+        assert!(!mixer.is_playing(CHANNEL_SOUND));
+        assert_eq!(e.playing_loop(), None);
+
+        // The music halves while a voice plays.
+        let music = Clip::mono(&[10_000; 64]).looping_from(0);
+        mixer.play(CHANNEL_MUSIC, Arc::new(music), vnr_core::FULL_VOLUME);
+        mixer.play(
+            CHANNEL_VOICE,
+            Arc::new(Clip::mono(&[0; 4000])),
+            vnr_core::FULL_VOLUME,
+        );
+        let mut out = vec![0i16; 2000];
+        mixer.mix(&mut out);
+        assert_eq!(out[out.len() - 2], 5_000);
     }
 
     /// Larger text, an outline and high contrast: the box grows to fit
