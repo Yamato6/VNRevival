@@ -126,6 +126,12 @@ pub trait Session {
     /// Window title.
     fn title(&self) -> String;
 
+    /// What the window title shows after the game's title, in brackets
+    /// (a chapter), if anything.
+    fn caption(&self) -> Option<String> {
+        None
+    }
+
     /// Size of the game's own screen.
     fn resolution(&self) -> (u32, u32);
 

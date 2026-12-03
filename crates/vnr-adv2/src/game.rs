@@ -15,7 +15,7 @@
 //! | `05` | speaker style and name | data |
 //! | `07` | choice between the logged strings; 1-based answer into the variable | handler `0x422b80` |
 //! | `10` | continue in another script | handler `0x423440` |
-//! | `12` | chapter title | data |
+//! | `12` | chapter title, shown in the window title | `0x4224b0`, `0x42b400` |
 //! | `21`, `22` | wait (milliseconds) | data |
 //! | `30` | background, clears characters | handler `0x4247b0` |
 //! | `31` | character sprite: position, id, tint, mouth | handler `0x423740`; see [`crate::character`] |
@@ -2120,17 +2120,6 @@ impl Game {
         if e.roll.is_some() {
             return;
         }
-        if !e.chapter.is_empty() {
-            let style = TextStyle {
-                size: 18.0,
-                color: Color::WHITE,
-                shadow: Some(Color::BLACK),
-                outline: false,
-                bold: false,
-            };
-            let chapter = e.names.expand(&e.chapter);
-            canvas.text(e.fonts.get(FontFamily::Gothic), 12.0, 8.0, &chapter, style);
-        }
         if e.hidden || !e.window_visible {
             return;
         }
@@ -2306,6 +2295,13 @@ fn move_hover(mode: &mut Mode, delta: i32) {
 impl Session for Game {
     fn title(&self) -> String {
         self.title.clone()
+    }
+
+    /// `sys 12`'s chapter, which the original shows only in its window
+    /// title (`0x42b400`, `"%s - [%s]"`).
+    fn caption(&self) -> Option<String> {
+        let e = &self.engine;
+        (!e.chapter.is_empty()).then(|| e.names.expand(&e.chapter))
     }
 
     fn resolution(&self) -> (u32, u32) {
@@ -3703,6 +3699,7 @@ mod tests {
             game.engine.mode
         );
         assert_eq!(game.engine.chapter, "プロローグ");
+        assert_eq!(game.caption().as_deref(), Some("プロローグ"));
         let lit = canvas.rgba().chunks_exact(4).filter(|p| p[0] > 128).count();
         assert!(lit > 500, "only {lit} bright pixels");
     }

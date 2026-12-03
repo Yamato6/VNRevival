@@ -1839,7 +1839,11 @@ fn history_last_page(rows: &[HistoryRow], row_height: i32) -> usize {
 
 impl App for Shell {
     fn title(&self) -> String {
-        self.session.title()
+        let title = self.session.title();
+        match self.session.caption() {
+            Some(caption) => format!("{title} - [{caption}]"),
+            None => title,
+        }
     }
 
     fn resolution(&self) -> (u32, u32) {

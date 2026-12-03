@@ -198,8 +198,9 @@ pub fn run(app: &mut Shell, mixer: &Mixer, scale: u32) -> Result<(), String> {
     text_input.stop();
     let mut typing: Option<Rect> = None;
 
+    let mut title = app.title();
     let mut window = video
-        .window(&app.title(), width * scale, height * scale)
+        .window(&title, width * scale, height * scale)
         .position_centered()
         .resizable()
         .allow_highdpi()
@@ -296,6 +297,12 @@ pub fn run(app: &mut Shell, mixer: &Mixer, scale: u32) -> Result<(), String> {
             };
             if app.update(&mut frame) == Flow::Quit {
                 break 'main;
+            }
+            let wanted = app.title();
+            if wanted != title {
+                // A title with a NUL byte is left as it was.
+                let _ = screen.window_mut().set_title(&wanted);
+                title = wanted;
             }
             drawn = true;
             number += 1;
