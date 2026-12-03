@@ -11,23 +11,23 @@
 //! | `sys` | Implemented as | Basis |
 //! |---|---|---|
 //! | `01` | show the logged text; its voice is the pool entry after it | handler reads the log; data |
-//! | `03` | hide the message window | data (always before scene changes) |
-//! | `05` | speaker style and name | data |
+//! | `03` | hide the message window at once | handler `0x4232f0`, `0x40d990` mode 2 |
+//! | `05` | speaker style and name | handler `0x422440` |
 //! | `07` | choice between the logged strings; 1-based answer into the variable; the option picked is recorded across playthroughs | handler `0x422b80`, drawn by `0x419f70` |
 //! | `10` | continue in another script | handler `0x423440` |
 //! | `12` | chapter title, shown in the window title | `0x4224b0`, `0x42b400` |
-//! | `21`, `22` | wait (milliseconds) | data |
+//! | `21`, `22` | wait (milliseconds); any input ends it. `22` is scaled by `MessageWait`/80, 1:1 with the INI default | `0x423320`, `0x4233a0` |
 //! | `30` | background, clears characters | handler `0x4247b0` |
 //! | `31` | character sprite: position, id, tint, mouth | handler `0x423740`; see [`crate::character`] |
 //! | `40` | show the staged scene through a transition and wait for it | handler `0x423d40`; see [`crate::transition`] |
-//! | `45` | fill the scene with a colour | data, provisional |
+//! | `45` | fill the scene with a colour (r, g, b), clearing the background and characters; shown by the next `40` or `41` | handler `0x423de0`, `FillRGB` of `LOCPU.DLL` |
 //! | `60` | sound effect; a second number other than 0 loops it until `63` or `64` | `0x423e60`, `0x427080`; the mixer restarts it at its end (`0x4202c0`) |
 //! | `70`, `73` | music track `MM%03d` (its second number is the loop flag; `pmail.obj` always passes one that loops), stop music | `0x424680`, `0x407460`, `0x4246e0` |
-//! | `80` | voice | data (`usr 113`) |
+//! | `80` | voice (style, plain file, file saying the hero's name); skipping stops the voice instead | handler `0x424090` |
 //! | `d5` | title menu; 1-based choice into the variable. With VNRevival's menu, a new game answers 1 at once and otherwise the game returns to that menu | `0x422a10`, `0x42c890`; see [`TitleMenu`] |
 //! | `e1` | load screen (title); closing it without loading resumes the script | `start.obj` |
 //! | `04` | history entry only (the text is in pictures or windows) | handler `0x422d80` |
-//! | `20` | wait for a click | data (always before `83`) |
+//! | `20` | wait for a click, as after a message | handler `0x4232b0`, `0x41ab10` |
 //! | `63`, `83` | stop the sound effect, the voice | `0x426e00`, `0x424590` |
 //! | `65`, `85` | wait until the sound effect, the voice ends | `0x424000`, `0x4245c0` |
 //! | `a0`–`c3`, `33`, `34`, `50` | the in-game PC | see [`crate::pc`] |
@@ -120,6 +120,8 @@ const EXTRAS_FLAG: usize = 0x100;
 const TITLE_STYLE_FLAG: usize = 0x106;
 /// Title styles (`TITL00a`–`TITL00g`).
 const TITLE_STYLES: i32 = 7;
+/// Frames (100 ms) the original waits before a message's text appears.
+const MESSAGE_PAUSE: u64 = 6;
 /// The title menu appears through patterned wipe `0x215` at speed 2,
 /// then waits 500 ms (`0x42ca39`), when `sys d5` is given 0; otherwise
 /// through a cross-fade at speed 1.
@@ -253,6 +255,8 @@ enum Mode {
         speaker: Option<String>,
         style: usize,
         shown: usize,
+        /// Frames left before the text starts to appear.
+        pause: u64,
     },
     /// A choice; the answer goes into `variable`. `refs` are the pool
     /// entries of the options' texts, which record the options picked.
@@ -1251,7 +1255,8 @@ impl Engine {
                 |offset: u16| vm.pool_text(value.script(), value.low().wrapping_add(offset));
             voice = self.names.pick_voice(entry(1), entry(2)).or(voice);
         }
-        if let Some(voice) = &voice {
+        // Skipping plays no voice (`0x422777`); the one playing goes on.
+        if let Some(voice) = voice.as_ref().filter(|_| !self.skipping) {
             let clip = self.assets.voice(voice);
             self.play(CHANNEL_VOICE, clip);
         }
@@ -1282,6 +1287,9 @@ impl Engine {
             speaker: (!speaker.is_empty()).then_some(speaker),
             style: self.speaker.0,
             shown: 0,
+            // The original waits 100 ms before the text unless skipping
+            // (`0x4227af`, `0x422807`).
+            pause: if self.skipping { 0 } else { MESSAGE_PAUSE },
         };
         Control::Yield
     }
@@ -1716,6 +1724,8 @@ impl Host for Engine {
                 self.mode = Mode::Paused;
                 return Control::Yield;
             }
+            // Skipping stops the voice instead (`0x424170`).
+            0x80 if self.skipping => self.stop(CHANNEL_VOICE),
             0x80 => {
                 if let Some(voice) = self.names.pick_voice(Some(text(1)), Some(text(2))) {
                     let clip = self.assets.voice(&voice);
@@ -2518,6 +2528,7 @@ impl Game {
                 text,
                 speaker,
                 style,
+                pause: 0,
             },
             SavedMode::Choice {
                 options,
@@ -2598,9 +2609,13 @@ impl Game {
         let mut answer: Option<(Option<u16>, i32)> = None;
         let mut roll = false;
         match &mut e.mode {
-            Mode::Message { text, shown, .. } => {
+            Mode::Message {
+                text, shown, pause, ..
+            } => {
                 let total = text.chars().count();
-                if *shown < total && !(advance || skip) {
+                if *pause > 0 && !(advance || skip) {
+                    *pause -= 1;
+                } else if *shown < total && !(advance || skip) {
                     *shown = (*shown + step).min(total);
                 } else if *shown < total {
                     *shown = total;
@@ -2776,6 +2791,7 @@ impl Game {
                 speaker,
                 style: n,
                 shown,
+                ..
             } => {
                 let cs = e.settings.char_style(*n);
                 let ts = style(cs.color, cs.shadow, cs.bold);
