@@ -248,6 +248,17 @@ with who said them. Scroll with the wheel, the arrow keys or Page Up and
 Page Down; scrolling down past the end closes it. Lines with a voice
 have a small mark: click them to hear the voice again.
 
+Pure Mail shows its own history, as the original does: the scene
+darkened, the current message in the middle and the others around it
+at half brightness, and a bar on the right. The bar's buttons go back a
+page, back one message, forward one message, forward a page, and close
+it. Click a message to bring it to the middle, and once more to hear
+its voice again (Enter does the same for the message in the middle).
+Hold the middle button and move the mouse up or down to scroll: the
+further from where you pressed, the faster. Right click, Escape,
+Backspace or Space close it. With high contrast on, the history is
+VNRevival's.
+
 ## Extras
 
 * **Gallery**: the pictures you have seen. Click one to see it full

@@ -70,7 +70,7 @@ use vnr_core::{
 };
 
 use crate::assets::Assets;
-use crate::backlog::{Entry, History};
+use crate::backlog::{self, Button, Drag, Entry, History, Pull, View};
 use crate::character::{
     self, Cast, Character, CharacterState, MOUTH_PERIOD, MOUTH_WINDOW, Mouth, NO_TINT,
 };
@@ -157,6 +157,26 @@ const CHOICE_MARGIN: f32 = 12.0;
 /// Fill of a hovered option already picked in some playthrough (the
 /// third tint of `SELH`, `0x416124`).
 const CHOSEN_FILL: Color = Color::rgb(0, 150, 0);
+/// The original's history (`0x4066a0`, `0x405bc0`): where names and
+/// text start, the text as far from the right edge as from the left.
+const HISTORY_NAME_X: f32 = 56.0;
+const HISTORY_TEXT_X: f32 = 84.0;
+/// The scene shows behind the history at a quarter of its brightness
+/// (`HalfTone25P`): black at this opacity over it.
+const HISTORY_SHADE: u8 = 191;
+/// Frames between two steps while the history is dragged away from
+/// the grip.
+const DRAG_REPEAT: u64 = 6;
+/// Where the grip's picture goes from the point the drag started.
+const GRIP_OFFSET: (i32, i32) = (-15, -16);
+/// Frames of the marks of a message waiting for a click, and game
+/// frames each shows (`0x41ab10` moves on every tenth 17 ms wait).
+const WAIT_FRAMES: usize = 4;
+const WAIT_STEP: u64 = 10;
+/// The order of the frames of the mark without auto mode, which goes
+/// back and forth; the auto mode one goes round.
+const WAIT_ORDER: [usize; 6] = [0, 1, 2, 3, 2, 1];
+
 /// Text colour of options already picked (style 28, `0x41c150`).
 const CHOSEN_TEXT: Color = Color::rgb(184, 248, 255);
 /// Background picture formats: `.crgb`, and one `.dib` (`hiro17`).
@@ -378,6 +398,8 @@ pub struct Engine {
     choice_framed: bool,
     /// Options picked at a choice in any playthrough.
     chosen: ChosenOptions,
+    /// The original's history screen, while it is open.
+    history_view: Option<View>,
     /// Frame when the message on screen was fully shown.
     message_done: Option<u64>,
     /// Characters to read at the current click wait (for auto mode).
@@ -582,11 +604,271 @@ impl Engine {
         self.fast_start = false;
         self.replay = false;
         self.history = History::default();
+        self.history_view = None;
         self.names = self.options.names.clone();
         self.reveal = 0.0;
         self.movie = None;
         self.memories.clear();
         self.roll = None;
+    }
+
+    /// The rows of history entry `index` in the original's history:
+    /// the name, if any, then the text wrapped.
+    fn history_rows(&mut self, index: usize) -> Vec<HistoryRow> {
+        let Some(entry) = self.history.get(index) else {
+            return Vec::new();
+        };
+        let (speaker, text, style) = (entry.speaker.clone(), entry.text.clone(), entry.style);
+        let size = self.player.text_px();
+        let width = WIDTH as f32 - 2.0 * HISTORY_TEXT_X;
+        let mut rows: Vec<_> = speaker
+            .map(|name| (HISTORY_NAME_X, name, true))
+            .into_iter()
+            .collect();
+        let font = self.fonts.get(self.settings.char_style(style).family);
+        for paragraph in text.split('\n') {
+            for line in font.wrap(paragraph, size, width) {
+                rows.push((HISTORY_TEXT_X, line, false));
+            }
+        }
+        rows
+    }
+
+    /// The entries of the original's history on screen, as `(entry,
+    /// top, rows)` (see [`backlog::layout`]).
+    fn history_placed(&mut self, view: &View) -> Vec<(usize, i32, Vec<HistoryRow>)> {
+        let line = self.player.line_height(self.player.text_px());
+        let mut rows = BTreeMap::new();
+        let placed = backlog::layout(self.history.len(), view.current, HEIGHT as i32, |i| {
+            let entry = self.history_rows(i);
+            let height = (entry.len() as f32 * line).ceil() as i32;
+            rows.insert(i, entry);
+            height
+        });
+        placed
+            .into_iter()
+            .map(|(i, top)| (i, top, rows.remove(&i).unwrap_or_default()))
+            .collect()
+    }
+
+    /// The history entry at `(x, y)`, if any.
+    fn history_entry_at(&mut self, view: &View, x: i32, y: i32) -> Option<usize> {
+        let line = self.player.line_height(self.player.text_px());
+        let (left, right) = (
+            HISTORY_NAME_X as i32,
+            (WIDTH as f32 - HISTORY_TEXT_X) as i32,
+        );
+        self.history_placed(view)
+            .into_iter()
+            .find(|(_, top, rows)| {
+                let bottom = *top + (rows.len() as f32 * line).ceil() as i32;
+                (left..right).contains(&x) && (*top..bottom).contains(&y)
+            })
+            .map(|(i, _, _)| i)
+    }
+
+    /// Replays the voice of history entry `index`, if it has one.
+    fn replay_history_voice(&mut self, index: usize) {
+        if let Some(voice) = self.history.get(index).and_then(|e| e.voice.clone()) {
+            let clip = self.assets.voice(&voice);
+            self.play(CHANNEL_VOICE, clip);
+        }
+    }
+
+    /// The original's history (`0x4066a0`): the scene darkened, the
+    /// entry in the middle at full brightness and the others at half,
+    /// and the bar on the right.
+    fn draw_history(&mut self, canvas: &mut Surface) {
+        let Some(view) = self.history_view.clone() else {
+            return;
+        };
+        canvas.fill_rect(0, 0, WIDTH, HEIGHT, Color::rgba(0, 0, 0, HISTORY_SHADE));
+        let size = self.player.text_px();
+        let line = self.player.line_height(size);
+        let (contrast, outline) = (self.player.high_contrast, self.player.outline);
+        for (i, top, rows) in self.history_placed(&view) {
+            let style = self.history.get(i).map_or(1, |e| e.style);
+            for (n, (x, text, name)) in rows.iter().enumerate() {
+                // Names in the first style, as in the message window.
+                let cs = self.settings.char_style(if *name { 0 } else { style });
+                let color = if i == view.current {
+                    cs.color
+                } else {
+                    half(cs.color)
+                };
+                let ts = text_style(size, contrast, outline, color, cs.shadow, cs.bold);
+                let y = top as f32 + n as f32 * line;
+                canvas.text(self.fonts.get(cs.family), *x, y, text, ts);
+            }
+        }
+        let Some(art) = (self.window_art.as_ref())
+            .and_then(Option::as_ref)
+            .and_then(|art| art.history.as_ref())
+        else {
+            return;
+        };
+        art.bar.draw(canvas);
+        if view.dimmed {
+            art.dark.draw(canvas);
+        }
+        match (view.drag, &art.grip) {
+            (Some(drag), Some(grip)) => {
+                let (dx, dy) = (drag.x + GRIP_OFFSET.0, drag.y + GRIP_OFFSET.1);
+                grip[0].draw_at(canvas, dx, dy);
+                let mark = match drag.pull {
+                    None => None,
+                    Some(Pull::Still) => Some(&grip[1]),
+                    Some(Pull::Back) => Some(&grip[2]),
+                    Some(Pull::Forward) => Some(&grip[3]),
+                };
+                if let Some(mark) = mark {
+                    mark.draw_at(canvas, dx, dy);
+                }
+            }
+            (Some(_), None) => {}
+            (None, _) => {
+                if let Some(button) = view.hover {
+                    art.lit[button.index()].draw(canvas);
+                }
+            }
+        }
+    }
+
+    /// The button of the history's bar at `(x, y)`, if any.
+    fn history_button(&self, x: i32, y: i32) -> Option<Button> {
+        (self.window_art.as_ref())
+            .and_then(Option::as_ref)
+            .and_then(|art| art.history.as_ref())?
+            .button(x, y)
+    }
+
+    /// Input while the original's history is open (`0x4066a0`): the
+    /// bar's buttons, the arrows and the wheel move through the entries,
+    /// a click on an entry puts it in the middle or, if it already is,
+    /// plays its voice again, and the middle button drags. One step
+    /// forward at the last entry closes it, as do the right button,
+    /// Escape, Backspace, Space and the bar's last button.
+    fn history_input(&mut self, input: &[InputEvent], frame: u64) {
+        let Some(mut view) = self.history_view.take() else {
+            return;
+        };
+        let len = self.history.len();
+        let mut open = true;
+        for event in input {
+            // Anything else ends a drag, and then does what it does.
+            if view.drag.is_some()
+                && !matches!(
+                    event,
+                    InputEvent::MouseMove { .. }
+                        | InputEvent::KeyUp(_)
+                        | InputEvent::MouseUp { .. }
+                )
+            {
+                view.drag = None;
+            }
+            let steps = match *event {
+                InputEvent::MouseMove { x, y } => {
+                    view.pointer = (x, y);
+                    let hover = self.history_button(x, y);
+                    if hover != view.hover {
+                        view.hover = hover;
+                        view.dimmed = true;
+                    }
+                    None
+                }
+                InputEvent::MouseDown {
+                    button: MouseButton::Left,
+                    x,
+                    y,
+                } => {
+                    view.pointer = (x, y);
+                    match self.history_button(x, y) {
+                        Some(Button::PageBack) => Some(-(backlog::PAGE as i32)),
+                        Some(Button::Back) => Some(-1),
+                        Some(Button::Forward) => Some(1),
+                        Some(Button::PageForward) => Some(backlog::PAGE as i32),
+                        Some(Button::Close) => {
+                            open = false;
+                            None
+                        }
+                        None => {
+                            match self.history_entry_at(&view, x, y) {
+                                Some(i) if i != view.current => view.centre(i),
+                                _ => self.replay_history_voice(view.current),
+                            }
+                            None
+                        }
+                    }
+                }
+                InputEvent::MouseDown {
+                    button: MouseButton::Middle,
+                    x,
+                    y,
+                } => {
+                    view.drag = Some(Drag {
+                        x,
+                        y,
+                        pull: None,
+                        next: frame,
+                    });
+                    None
+                }
+                InputEvent::MouseUp {
+                    button: MouseButton::Middle,
+                    ..
+                } => {
+                    view.drag = None;
+                    None
+                }
+                InputEvent::MouseDown {
+                    button: MouseButton::Right,
+                    ..
+                }
+                | InputEvent::KeyDown(Key::Escape | Key::Backspace | Key::Space) => {
+                    open = false;
+                    None
+                }
+                InputEvent::KeyDown(Key::Enter) => {
+                    self.replay_history_voice(view.current);
+                    None
+                }
+                InputEvent::Wheel(n) if n > 0 => Some(-1),
+                InputEvent::Wheel(n) if n < 0 => Some(1),
+                InputEvent::KeyDown(Key::Up) => Some(-1),
+                InputEvent::KeyDown(Key::Down) => Some(1),
+                InputEvent::KeyDown(Key::PageUp) => Some(-(backlog::PAGE as i32)),
+                InputEvent::KeyDown(Key::PageDown) => Some(backlog::PAGE as i32),
+                InputEvent::KeyUp(Key::Control) => {
+                    self.skipping = false;
+                    None
+                }
+                _ => None,
+            };
+            if let Some(steps) = steps
+                && !view.step(steps, len)
+            {
+                open = false;
+            }
+            if !open {
+                return;
+            }
+        }
+        // Away from the grip, the history moves on by itself.
+        if let Some(drag) = &mut view.drag {
+            let steps = Drag::steps(view.pointer.1 - drag.y);
+            if steps == 0 {
+                if drag.pull.is_some() {
+                    drag.pull = Some(Pull::Still);
+                }
+            } else if frame >= drag.next {
+                drag.pull = Some(if steps < 0 { Pull::Back } else { Pull::Forward });
+                drag.next = frame + DRAG_REPEAT;
+                if !view.step(steps, len) {
+                    return;
+                }
+            }
+        }
+        self.history_view = Some(view);
     }
 
     /// `sys d3`: starts the staff roll of `heroine` with music `track`.
@@ -890,6 +1172,7 @@ impl Engine {
             speaker: None,
             text: line.text.clone(),
             voice,
+            style: line.style.max(0) as usize,
         });
         self.chat_log.push(line);
         let tail = self.chat_tail();
@@ -963,6 +1246,7 @@ impl Engine {
             speaker: (!speaker.is_empty()).then(|| speaker.clone()),
             text: text.clone(),
             voice,
+            style: self.speaker.0,
         });
         self.mode = Mode::Message {
             text,
@@ -1223,10 +1507,13 @@ impl Host for Engine {
             0x04 => {
                 let voice = self.names.pick_voice(Some(text(2)), Some(text(3)));
                 let line = self.names.expand(&text(1));
+                // The number before the text (`0x422d80`).
+                let style = num(vm, self, 0).max(0) as usize;
                 self.history.push(Entry {
                     speaker: None,
                     text: line,
                     voice,
+                    style,
                 });
             }
             0x20 => {
@@ -1592,6 +1879,37 @@ fn choice_hit_rect(framed: bool, i: usize, count: usize, line: f32) -> (i32, i32
     }
 }
 
+/// The game's colour and shadow, then the player's text settings.
+fn text_style(
+    size: f32,
+    contrast: bool,
+    outline: Outline,
+    color: Color,
+    shadow: bool,
+    bold: bool,
+) -> TextStyle {
+    TextStyle {
+        size,
+        color: if contrast { Color::WHITE } else { color },
+        shadow: match outline {
+            Outline::Off => None,
+            Outline::Shadow => shadow.then_some(Color::BLACK),
+            Outline::Outline => Some(Color::BLACK),
+        },
+        outline: outline == Outline::Outline,
+        bold,
+    }
+}
+
+/// A row of the original's history: where it starts, its text, and
+/// whether it is a name.
+type HistoryRow = (f32, String, bool);
+
+/// `color` at half brightness, the original's second colour of a style.
+fn half(color: Color) -> Color {
+    Color::rgb(color.r / 2, color.g / 2, color.b / 2)
+}
+
 /// The message window button at `(x, y)`, if any.
 fn window_button(x: i32, y: i32) -> Option<usize> {
     WINDOW_BUTTONS.iter().position(|&rect| hit(rect, x, y))
@@ -1642,8 +1960,19 @@ impl Piece {
 
     /// Draws it `dy` pixels lower.
     fn draw_moved(&self, canvas: &mut Surface, dy: i32) {
+        self.draw_at(canvas, 0, dy);
+    }
+
+    /// Draws it moved by `(dx, dy)`.
+    fn draw_at(&self, canvas: &mut Surface, dx: i32, dy: i32) {
         let sprite = &self.sprite;
-        canvas.blend_sprite_scaled(sprite, self.x, self.y + dy, sprite.width, sprite.height);
+        canvas.blend_sprite_scaled(
+            sprite,
+            self.x + dx,
+            self.y + dy,
+            sprite.width,
+            sprite.height,
+        );
     }
 
     /// Its place and size.
@@ -1664,6 +1993,60 @@ struct WindowArt {
     /// covers (`SELH`, which the original tints), as the pictures place
     /// them; `None` if they are missing.
     choice: Option<(Piece, (i32, i32, u32, u32))>,
+    /// The history's bar; `None` if its pictures are missing.
+    history: Option<HistoryArt>,
+    /// The mark of a message waiting for a click (`CURSOR01`), and the
+    /// one in auto mode (`CURSOR02`), four frames each; empty if missing.
+    waiting: [Vec<Piece>; 2],
+}
+
+/// The bar of the original's history (loaded at `0x4163a2`, drawn by
+/// `0x4066a0`): the bar with its buttons, the buttons dark, each button
+/// lit, the map of where they are, and the grip of a drag with the
+/// middle button with its marks for still, back and forward.
+struct HistoryArt {
+    bar: Piece,
+    dark: Piece,
+    lit: [Piece; 5],
+    /// `RIRE.MAP`: `(width, values)` of the screen, a button where a
+    /// value is `0xfa`–`0xfe`.
+    map: (u32, Vec<u8>),
+    /// `guri`, `guri00`, `guri01`, `guri02`, if they are all there.
+    grip: Option<[Piece; 4]>,
+}
+
+impl HistoryArt {
+    fn load(assets: &mut Assets) -> Option<Self> {
+        let mut pieces = |names: &[&str]| -> Option<Vec<Piece>> {
+            names
+                .iter()
+                .map(|name| Piece::cut(&*assets.picture(name, &["char"])?))
+                .collect()
+        };
+        let [bar, dark] = <[Piece; 2]>::try_from(pieces(&["RIRE", "RIREA"])?).ok()?;
+        let lit = pieces(&["RIREB1", "RIREB2", "RIREB3", "RIREB4", "RIREB5"])?
+            .try_into()
+            .ok()?;
+        let grip = pieces(&["guri", "guri00", "guri01", "guri02"]).and_then(|p| p.try_into().ok());
+        let (width, _, values) = assets.gray("RIRE.MAP")?;
+        Some(Self {
+            bar,
+            dark,
+            lit,
+            map: (width, values),
+            grip,
+        })
+    }
+
+    /// The button at `(x, y)`, if any.
+    fn button(&self, x: i32, y: i32) -> Option<Button> {
+        let (width, values) = &self.map;
+        if x < 0 || y < 0 || x >= *width as i32 {
+            return None;
+        }
+        let value = values.get(y as usize * *width as usize + x as usize)?;
+        Button::from_map(*value)
+    }
 }
 
 impl WindowArt {
@@ -1681,6 +2064,12 @@ impl WindowArt {
             hover: [hide, auto],
             auto_on,
             choice,
+            history: HistoryArt::load(assets),
+            waiting: ["CURSOR01", "CURSOR02"].map(|name| {
+                (assets.screen_frames(name, WAIT_FRAMES))
+                    .and_then(|frames| frames.iter().map(Piece::cut).collect())
+                    .unwrap_or_default()
+            }),
         })
     }
 }
@@ -1769,6 +2158,7 @@ impl Game {
             window_hover: None,
             choice_framed: false,
             chosen: ChosenOptions::default(),
+            history_view: None,
             message_done: None,
             click_chars: 0,
             asking_names: false,
@@ -2068,6 +2458,7 @@ impl Game {
         e.mail_lines = state.mail_lines;
         e.letter = state.letter;
         e.history = state.history;
+        e.history_view = None;
         e.names = state.names;
         e.names.set_defaults(e.options.names.defaults().clone());
         e.memories = state.memories;
@@ -2103,6 +2494,10 @@ impl Game {
 
     fn input(&mut self, frame: &Frame<'_>) {
         let e = &mut self.engine;
+        if e.history_view.is_some() {
+            e.history_input(frame.input, frame.number);
+            return;
+        }
         let mut advance = false;
         let mut pointer = None;
         let mut click = None;
@@ -2305,6 +2700,10 @@ impl Game {
         // The staff roll draws over the whole screen.
         e.framed = false;
         e.choice_framed = false;
+        if e.history_view.is_some() {
+            e.draw_history(canvas);
+            return;
+        }
         if e.roll.is_some() {
             return;
         }
@@ -2324,18 +2723,10 @@ impl Game {
                 .message_window()
                 .with_opacity(e.player.window_alpha())
         };
-        let outline = e.player.outline;
-        // The game's colour and shadow, then the player's text settings.
-        let style = |color: Color, shadow: bool, bold: bool| TextStyle {
-            size,
-            color: if contrast { Color::WHITE } else { color },
-            shadow: match outline {
-                Outline::Off => None,
-                Outline::Shadow => shadow.then_some(Color::BLACK),
-                Outline::Outline => Some(Color::BLACK),
-            },
-            outline: outline == Outline::Outline,
-            bold,
+        let player = &e.player;
+        let (contrast_on, outline) = (player.high_contrast, player.outline);
+        let style = |color: Color, shadow: bool, bold: bool| {
+            text_style(size, contrast_on, outline, color, shadow, bold)
         };
         match &e.mode {
             Mode::Message {
@@ -2372,6 +2763,21 @@ impl Game {
                     }
                     if let Some(i) = e.window_hover {
                         art.hover[i].draw(canvas);
+                    }
+                    // Once the message is all shown, the mark that it
+                    // waits for a click, from the tenth step on.
+                    let marks = &art.waiting[usize::from(e.auto)];
+                    let steps = (e.message_done)
+                        .filter(|_| *shown >= text.chars().count())
+                        .map_or(0, |done| e.frame.saturating_sub(done) / WAIT_STEP);
+                    if steps > 0 && !marks.is_empty() {
+                        let n = (steps - 1) as usize;
+                        let frame = if e.auto {
+                            n % marks.len()
+                        } else {
+                            WAIT_ORDER[n % WAIT_ORDER.len()].min(marks.len() - 1)
+                        };
+                        marks[frame].draw(canvas);
                     }
                     (
                         x as f32 + WINDOW_MARGIN.0,
@@ -2457,11 +2863,7 @@ impl Game {
                         );
                         frame.draw_moved(canvas, dy);
                         let color = if chosen { CHOSEN_TEXT } else { cs.color };
-                        let color = if hovered {
-                            color
-                        } else {
-                            Color::rgb(color.r / 2, color.g / 2, color.b / 2)
-                        };
+                        let color = if hovered { color } else { half(color) };
                         let ts = style(color, cs.shadow, cs.bold);
                         let width = font.measure(option, size);
                         canvas.text(
@@ -2685,10 +3087,11 @@ impl Session for Game {
     }
 
     fn can_save(&self) -> bool {
-        matches!(
-            self.engine.mode,
-            Mode::Message { .. } | Mode::Choice { .. } | Mode::Click
-        )
+        self.engine.history_view.is_none()
+            && matches!(
+                self.engine.mode,
+                Mode::Message { .. } | Mode::Choice { .. } | Mode::Click
+            )
     }
 
     fn save(&self) -> Result<SaveData, String> {
@@ -2768,6 +3171,32 @@ impl Session for Game {
     fn play_voice(&mut self, voice: &str) {
         let clip = self.engine.assets.voice(voice);
         self.engine.play(CHANNEL_VOICE, clip);
+    }
+
+    /// The original's history, unless high contrast is on or its
+    /// pictures are missing.
+    fn open_history(&mut self) -> bool {
+        if !self.can_save() || self.engine.history.is_empty() {
+            return false;
+        }
+        let e = &mut self.engine;
+        if e.player.high_contrast {
+            return false;
+        }
+        if e.window_art.is_none() {
+            e.window_art = Some(WindowArt::load(&mut e.assets));
+        }
+        let art = (e.window_art.as_ref())
+            .and_then(Option::as_ref)
+            .is_some_and(|art| art.history.is_some());
+        if art {
+            e.history_view = Some(View::new(e.history.len()));
+        }
+        art
+    }
+
+    fn own_screen(&self) -> bool {
+        self.engine.history_view.is_some()
     }
 
     fn apply(&mut self, settings: &PlayerSettings) {
@@ -4003,8 +4432,9 @@ mod tests {
     }
 
     /// A message that fits is shown in the original's window, whose
-    /// buttons hide it and toggle auto mode; high contrast (or text too
-    /// large for it) uses VNRevival's box (needs `ADV2_GAME_DIR`).
+    /// buttons hide it and toggle auto mode, with the mark that it waits
+    /// for a click once all shown; high contrast (or text too large for
+    /// it) uses VNRevival's box (needs `ADV2_GAME_DIR`).
     #[test]
     fn messages_use_the_original_window_while_they_fit() {
         let Some(mut game) = play_prologue_until("window", 3000, |e| {
@@ -4014,9 +4444,40 @@ mod tests {
             eprintln!("ADV2_GAME_DIR not set or no font, skipping");
             return;
         };
+        // The marks of a message waiting for a click, at the window's
+        // bottom right corner.
+        let art = game.engine.window_art.as_ref().unwrap().as_ref().unwrap();
+        for marks in &art.waiting {
+            assert_eq!(marks.len(), WAIT_FRAMES);
+            for mark in marks {
+                let (x, y, w, h) = mark.rect();
+                assert!(
+                    x >= 700 && y >= 540 && w <= 40 && h <= 40,
+                    "{:?}",
+                    mark.rect()
+                );
+            }
+        }
         let mixer = Mixer::new(CHANNELS);
         let mut canvas = Canvas::new(WIDTH, HEIGHT);
-        let mut number = 10_000;
+        let corner = |canvas: &Canvas| {
+            let mut pixels = Vec::new();
+            for y in 560..588 {
+                for x in 722..750 {
+                    pixels.push(canvas.pixel(x, y));
+                }
+            }
+            pixels
+        };
+        // Not at once, then after a few steps.
+        game.engine.message_done = Some(10_001);
+        step(&mut game, &mixer, &mut canvas, 10_001, &[]);
+        let before = corner(&canvas);
+        step(&mut game, &mixer, &mut canvas, 10_001 + 2 * WAIT_STEP, &[]);
+        shoot(&canvas, "window_wait");
+        assert_ne!(corner(&canvas), before, "no mark");
+
+        let mut number = 10_100;
         let mut frame = |game: &mut Game, input: &[InputEvent]| {
             number += 1;
             step(game, &mixer, &mut canvas, number, input)
@@ -4096,6 +4557,125 @@ mod tests {
         frame(&mut game, &mut canvas, &[click_at(cx, cy)]);
         assert!(!matches!(game.engine.mode, Mode::Choice { .. }));
         assert!(game.engine.chosen.contains(first));
+    }
+
+    /// The history opens in the original's screen: its bar's buttons,
+    /// the wheel, the arrows, a click on an entry and a drag with the
+    /// middle button move through it, one step past the last entry
+    /// closes it, and the game waits meanwhile (needs `ADV2_GAME_DIR`).
+    #[test]
+    fn history_uses_the_original_bar() {
+        let Some(mut game) = play_prologue_until("history-before", 30_000, |e| {
+            matches!(e.mode, Mode::Message { .. }) && e.history.len() >= 8
+        }) else {
+            eprintln!("ADV2_GAME_DIR not set or no font, skipping");
+            return;
+        };
+        let mode = game.engine.mode.clone();
+        let len = game.engine.history.len();
+        assert!(game.open_history());
+        assert!(game.own_screen());
+        assert!(!game.can_save(), "no saving over the history");
+        let mixer = Mixer::new(CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        let mut number = 40_000;
+        let mut frame = |game: &mut Game, canvas: &mut Canvas, input: &[InputEvent]| {
+            number += 1;
+            step(game, &mixer, canvas, number, input)
+        };
+        let view = |game: &Game| game.engine.history_view.clone().expect("history open");
+        frame(&mut game, &mut canvas, &[]);
+        shoot(&canvas, "history");
+        assert_eq!(view(&game).current, len - 1);
+        // The middle of each button, from the bar's map.
+        let centre = |game: &Game, button: Button| {
+            let art = game.engine.window_art.as_ref().unwrap().as_ref().unwrap();
+            let (width, values) = &art.history.as_ref().unwrap().map;
+            let width = *width as usize;
+            let points: Vec<(usize, usize)> = (values.iter().enumerate())
+                .filter(|&(_, &v)| Button::from_map(v) == Some(button))
+                .map(|(i, _)| (i % width, i / width))
+                .collect();
+            assert!(!points.is_empty(), "{button:?} not on the map");
+            let n = points.len();
+            let x = points.iter().map(|p| p.0).sum::<usize>() / n;
+            let y = points.iter().map(|p| p.1).sum::<usize>() / n;
+            (x as i32, y as i32)
+        };
+        for button in Button::ALL {
+            let (x, y) = centre(&game, button);
+            assert!(x > 700, "{button:?} at {x}");
+            assert_eq!(game.engine.history_button(x, y), Some(button));
+        }
+
+        let (x, y) = centre(&game, Button::Back);
+        frame(&mut game, &mut canvas, &[InputEvent::MouseMove { x, y }]);
+        assert_eq!(view(&game).hover, Some(Button::Back));
+        assert!(view(&game).dimmed);
+        shoot(&canvas, "history_hover");
+        frame(&mut game, &mut canvas, &[click_at(x, y)]);
+        assert_eq!(view(&game).current, len - 2);
+        frame(&mut game, &mut canvas, &[InputEvent::Wheel(1)]);
+        assert_eq!(view(&game).current, len - 3);
+        frame(&mut game, &mut canvas, &[InputEvent::KeyDown(Key::Down)]);
+        assert_eq!(view(&game).current, len - 2);
+        let (x, y) = centre(&game, Button::PageBack);
+        frame(&mut game, &mut canvas, &[click_at(x, y)]);
+        assert_eq!(view(&game).current, len - 2 - backlog::PAGE);
+
+        // A click on another entry puts it in the middle.
+        let current = view(&game).current;
+        let placed = game.engine.history_placed(&view(&game));
+        let &(other, top, _) = placed.iter().find(|p| p.0 != current).unwrap();
+        frame(&mut game, &mut canvas, &[click_at(200, top + 4)]);
+        assert_eq!(view(&game).current, other);
+
+        // Dragged down with the middle button, it moves forward.
+        let before = view(&game).current;
+        frame(
+            &mut game,
+            &mut canvas,
+            &[
+                InputEvent::MouseDown {
+                    button: MouseButton::Middle,
+                    x: 400,
+                    y: 300,
+                },
+                InputEvent::MouseMove { x: 400, y: 350 },
+            ],
+        );
+        let drag = view(&game).drag.expect("dragging");
+        assert_eq!(drag.pull, Some(Pull::Forward));
+        assert_eq!(view(&game).current, before + 1);
+        shoot(&canvas, "history_drag");
+        frame(
+            &mut game,
+            &mut canvas,
+            &[InputEvent::MouseUp {
+                button: MouseButton::Middle,
+                x: 400,
+                y: 350,
+            }],
+        );
+        assert!(view(&game).drag.is_none());
+
+        // Forward past the last entry closes it; the game has waited.
+        for _ in 0..len {
+            frame(&mut game, &mut canvas, &[InputEvent::KeyDown(Key::Down)]);
+            if !game.own_screen() {
+                break;
+            }
+        }
+        assert!(!game.own_screen());
+        assert_eq!(game.engine.mode, mode);
+        assert!(game.can_save());
+
+        assert!(game.open_history());
+        frame(&mut game, &mut canvas, &[InputEvent::KeyDown(Key::Escape)]);
+        assert!(!game.own_screen());
+        // With high contrast, the interface's history.
+        game.engine.player.high_contrast = true;
+        assert!(!game.open_history());
     }
 
     /// The extras: every scene and gallery entry has a thumbnail, the

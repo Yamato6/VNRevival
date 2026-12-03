@@ -192,6 +192,30 @@ impl Assets {
         frames
     }
 
+    /// The first `count` frames of sequence animation `stem.anim` as
+    /// full-screen pictures, each where the engine draws it (not cached).
+    /// `None` if missing, shorter or undecodable.
+    pub fn screen_frames(&mut self, stem: &str, count: usize) -> Option<Vec<Sprite>> {
+        let entry = self.graphic.find(&format!("{stem}.anim"))?.clone();
+        let data = self.graphic.read(&entry).ok()?;
+        let anim = Anim::parse(&data).ok()?;
+        let frames = anim.frames.get(..count)?;
+        frames
+            .iter()
+            .map(|frame| {
+                let bytes = data.get(frame.offset..frame.offset + frame.size)?;
+                let image = match frame.encoding {
+                    FrameEncoding::Char => {
+                        image::decode_char(bytes, image::SCREEN_WIDTH, image::SCREEN_HEIGHT)
+                    }
+                    FrameEncoding::Bgr => anim.decode_frame(&data, frame),
+                }
+                .ok()?;
+                Some(to_sprite(image))
+            })
+            .collect()
+    }
+
     /// The mouth of character sprite `stem` (`stem.anim`), if it has one.
     /// The engine takes the first three frames of the first track, each
     /// a full-screen `.char`, whatever their size suggests.

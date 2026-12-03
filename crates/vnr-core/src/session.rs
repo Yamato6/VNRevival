@@ -176,6 +176,19 @@ pub trait Session {
     /// Plays a voice from the history.
     fn play_voice(&mut self, _voice: &str) {}
 
+    /// Shows the game's own history screen in place of the interface's,
+    /// if it has one it can show now; `false` lets the interface show
+    /// its own.
+    fn open_history(&mut self) -> bool {
+        false
+    }
+
+    /// Whether a screen of the game's own (its history) is open. It takes
+    /// every input meanwhile, so the interface's shortcuts wait.
+    fn own_screen(&self) -> bool {
+        false
+    }
+
     /// Applies the player's settings (text speed, volumes, window).
     fn apply(&mut self, _settings: &Settings) {}
 

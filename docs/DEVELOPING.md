@@ -145,9 +145,12 @@ machine: variables, expressions, calls into the shared functions of
 covers the whole game without a machine error).
 
 Implemented on the engine side: messages with speaker colours and
-voices in the original's message window (its frame, `MesWin_*` fill
-and the hide and auto buttons; VNRevival's growing window when the
-player's text does not fit it, or with high contrast), the chapter
+voices in the original's message window (its frame, `MesWin_*` fill,
+the hide and auto buttons and the mark of a message waiting for a click,
+`CURSOR01` and `CURSOR02`; VNRevival's growing window when the
+player's text does not fit it, or with high contrast), the original's
+history (the `RIRE` bar and its map, the drag grip `guri`; the game
+shows it through `Session::open_history`), the chapter
 title in the window title, choices in the original's frames (`SEL`
 and `SELH`, with the options picked in any playthrough recorded, as in
 `SAVESW99.SAV`, and drawn in their own colour), backgrounds, character sprites (placed left, centre or

@@ -467,7 +467,6 @@ mod tests {
         for (name, open) in [
             ("pause", key(Key::Escape)),
             ("settings", key(Key::F(4))),
-            ("history", InputEvent::Wheel(1)),
             ("save", key(Key::F(2))),
         ] {
             let canvas = vnr_core::run_headless(&mut shell, &mixer, 2, &[(0, open)]);
@@ -476,6 +475,14 @@ mod tests {
             vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::Escape))]);
             assert!(shell.in_game(), "{name} did not close");
         }
+        // The history is the original's, a screen of the game.
+        let wheel = InputEvent::Wheel(1);
+        let canvas = vnr_core::run_headless(&mut shell, &mixer, 2, &[(0, wheel)]);
+        shoot(&canvas, "history");
+        assert!(shell.session().own_screen(), "history did not open");
+        vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::Escape))]);
+        assert!(!shell.session().own_screen(), "history did not close");
+        assert!(shell.in_game());
 
         // The text and reading settings.
         vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::F(4)))]);

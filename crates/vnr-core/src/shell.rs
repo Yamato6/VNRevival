@@ -975,6 +975,9 @@ impl Shell {
                 InputEvent::Wheel(1..) | InputEvent::KeyDown(Key::PageUp)
                     if self.session.can_save() =>
                 {
+                    if self.session.open_history() {
+                        return true;
+                    }
                     self.history_screen()
                 }
                 InputEvent::KeyDown(Key::Char('a')) => {
@@ -1118,6 +1121,7 @@ impl Shell {
                             "pause.resume" => Action::Close,
                             "pause.save" => Action::Push(self.slots_screen(true, false)),
                             "pause.load" => Action::Push(self.slots_screen(false, false)),
+                            "pause.history" if self.session.open_history() => Action::Close,
                             "pause.history" => match self.history_screen() {
                                 Some(screen) => Action::Push(screen),
                                 None => continue,
@@ -1893,7 +1897,7 @@ impl App for Shell {
             for action in actions {
                 self.act(action);
             }
-        } else if self.in_game && !self.game_shortcuts(frame.input) {
+        } else if self.in_game && (self.session.own_screen() || !self.game_shortcuts(frame.input)) {
             self.run_game(frame.input, frame.mixer);
             ran = true;
         }
@@ -1941,6 +1945,11 @@ mod tests {
         next: Option<SessionEvent>,
         /// Text drawn as an overlay (a white box at the bottom).
         overlay: bool,
+        /// The game has a history screen of its own, and it is open.
+        own_history: bool,
+        history_open: bool,
+        /// Escape presses received.
+        escapes: usize,
     }
 
     /// A game that records what it is told.
@@ -1969,6 +1978,10 @@ mod tests {
                     InputEvent::MouseDown { x, y, .. } => log.clicks.push((x, y)),
                     InputEvent::KeyDown(Key::Control) => log.ctrl.push(true),
                     InputEvent::KeyUp(Key::Control) => log.ctrl.push(false),
+                    InputEvent::KeyDown(Key::Escape) => {
+                        log.escapes += 1;
+                        log.history_open = false;
+                    }
                     _ => {}
                 }
             }
@@ -2021,6 +2034,16 @@ mod tests {
                 text: "line".into(),
                 voice: None,
             }]
+        }
+
+        fn open_history(&mut self) -> bool {
+            let mut log = self.0.borrow_mut();
+            log.history_open = log.own_history;
+            log.own_history
+        }
+
+        fn own_screen(&self) -> bool {
+            self.0.borrow().history_open
         }
 
         fn gallery(&mut self) -> Vec<crate::session::GalleryEntry> {
@@ -2456,6 +2479,74 @@ mod tests {
         step(&mut shell, &mixer, &mut canvas, &[escape]);
         step(&mut shell, &mixer, &mut canvas, &[]);
         assert_eq!(log.borrow().ctrl, [true, false, true]);
+    }
+
+    /// A game's own history opens in place of the interface's, from the
+    /// wheel and from the pause menu, and gets the keys meanwhile.
+    #[test]
+    fn a_games_own_history_takes_the_input() {
+        let Some(font) = font() else {
+            eprintln!("no font, skipping");
+            return;
+        };
+        let game = Counter::default();
+        let log = game.0.clone();
+        log.borrow_mut().own_history = true;
+        let mut shell = Shell::new(Box::new(game), font, ShellOptions::default());
+        let mixer = Mixer::new(1);
+        let mut canvas = Canvas::new(ui::WIDTH, ui::HEIGHT);
+        step(&mut shell, &mixer, &mut canvas, &[]);
+        let start = menu_rects()[0];
+        step(
+            &mut shell,
+            &mixer,
+            &mut canvas,
+            &[click(start.x + 5, start.y + 5)],
+        );
+        assert!(shell.in_game());
+
+        step(&mut shell, &mixer, &mut canvas, &[InputEvent::Wheel(1)]);
+        assert!(log.borrow().history_open);
+        assert!(shell.in_game(), "no screen of the interface");
+        // Escape reaches the game, which closes its history.
+        let escape = InputEvent::KeyDown(Key::Escape);
+        step(
+            &mut shell,
+            &mixer,
+            &mut canvas,
+            std::slice::from_ref(&escape),
+        );
+        assert_eq!(log.borrow().escapes, 1);
+        assert!(!log.borrow().history_open);
+        assert!(shell.in_game());
+
+        // Now Escape pauses; the pause's history opens the game's.
+        step(
+            &mut shell,
+            &mixer,
+            &mut canvas,
+            std::slice::from_ref(&escape),
+        );
+        assert!(!shell.in_game());
+        let i = PAUSE_ITEMS
+            .iter()
+            .position(|&k| k == "pause.history")
+            .unwrap();
+        let item = pause_rects()[i];
+        step(
+            &mut shell,
+            &mixer,
+            &mut canvas,
+            &[click(item.x + 5, item.y + 5)],
+        );
+        assert!(log.borrow().history_open);
+        assert!(shell.in_game(), "the pause closed");
+
+        // Without one, the interface's.
+        log.borrow_mut().history_open = false;
+        log.borrow_mut().own_history = false;
+        step(&mut shell, &mixer, &mut canvas, &[InputEvent::Wheel(1)]);
+        assert!(matches!(shell.screens.last(), Some(Screen::History { .. })));
     }
 
     #[test]
