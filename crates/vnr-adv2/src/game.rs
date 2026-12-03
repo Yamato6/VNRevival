@@ -5,8 +5,8 @@
 //! the bytecode; [`Engine`] implements the engine functions (`sys`) on top
 //! of the runtime.
 //!
-//! Engine functions are being reverse-engineered one by one. The ones
-//! implemented here, and how sure each one is:
+//! Every engine function the scripts call is implemented here, each
+//! checked against its handler in `PMAIL.EXE`:
 //!
 //! | `sys` | Implemented as | Basis |
 //! |---|---|---|
@@ -53,8 +53,8 @@
 //! them from the engine's state, and the game keeps them with the save.
 //!
 //! `d0`–`d2` and `d4` belong to the original's extras menu
-//! (`extra.obj`), which VNRevival replaces. Everything else is ignored for
-//! now and reported once on stderr.
+//! (`extra.obj`), which VNRevival replaces. Any other number is ignored
+//! and reported once on stderr; the game's scripts use none.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

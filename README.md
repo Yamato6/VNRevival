@@ -138,7 +138,7 @@ one and how to make your own.
 
 | Engine | Games | Status |
 |---|---|---|
-| OverflowADV2 | Pure Mail (Overflow, 2001), DVD edition | Playable from start to finish on its original scripts, including the opening movie, the in-game PC (chat, mail, letters) and the endings' staff roll. Fonts and colours inside the in-game PC are approximations. |
+| OverflowADV2 | Pure Mail (Overflow, 2001), DVD edition | Playable from start to finish on its original scripts, including the opening movie, the in-game PC (chat, mail, letters) and the endings' staff roll. Every engine function is implemented and checked against the original program, so it plays as close to the original as it can; what differs is VNRevival's own menus (saves, extras, options) in place of the original's. |
 | Overflow `MAIN.EXE` | Large PonPon (Overflow, 1999) | Playable on its original scripts, with the title, the map, the heart menu, every transition, animated mouths and the staff roll. Its MIDI music plays through the bundled SoundFont, so it sounds close to, not exactly like, the original's synthesizer. Automated tests play two published walkthroughs to twelve endings (every heroine's, with and without a child where there is one, メルチナ's and all five together), with their epilogues and staff roll; さつき's and the head nurse's endings are not yet checked. |
 
 More engines are planned. If you would like a game supported, open a
@@ -195,7 +195,7 @@ Contributions are welcome. Please read
 1. ✅ OverflowADV2 formats in VNTools-rs: images, audio, script bytecode, Indeo 5 video.
 2. ✅ Runtime core: window, rendering, input, Japanese text, audio
    mixing, and headless runs for tests.
-3. 🚧 Pure Mail complete: the remaining engine functions and effects.
+3. ✅ Pure Mail complete: every engine function and effect, checked against the original program.
 4. ✅ Universal interface: library, menus, saves, history, settings,
    extras, accessibility, interface languages.
 5. ✅ Translation mods (text). 🚧 Replacing pictures and sounds.

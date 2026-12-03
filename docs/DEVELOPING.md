@@ -183,8 +183,29 @@ the extras show. Progress made with the original counts; music heard
 is VNRevival's own record (`music.json`). Saves are VNRevival's own
 JSON format: saves made with the original game are not read.
 
-Every engine function the scripts call is implemented except the
-original's extras menu, which VNRevival's replaces. The PC follows the
+Every engine function the scripts call is implemented, and each one
+has been checked against its handler in `PMAIL.EXE` (the addresses are
+in the table at the top of `crates/vnr-adv2/src/game.rs`); none rests
+on guesses from the scripts alone. The only ones left out are the
+original's extras menu (`sys d0`–`d2` and `d4`), which VNRevival's
+replaces. Pure Mail is as close to the original as VNRevival makes it;
+the known differences are deliberate or invisible:
+
+- VNRevival's own load, save, extras and options screens, and its own
+  save format.
+- `OF_ADV2.INI` is read with its defaults in mind: `MessageWait`
+  (which scales `sys 22`) and the per-character voice switches
+  (`Char*_Voice`) are not applied, and with the default file they
+  change nothing.
+- The fill colour of `sys 45` is not kept under later backgrounds,
+  which cover the whole screen anyway.
+- Line breaking follows VNRevival's rules, not the original's.
+
+The behaviour comes from reading the program, not from traces of the
+original running; a difference found by playing both side by side is
+a bug.
+
+The PC follows the
 engine's handlers: the chat in ＭＳ ゴシック at 10 pixels drawn twice as
 large with scanlines, labels, mails and letters in black ＭＳ Ｐゴシック
 with wrapped rows spread to the width, letters on a white page with
