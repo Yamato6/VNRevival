@@ -799,8 +799,8 @@ impl Shell {
         self.screens = vec![Screen::MainMenu { focus: None }];
     }
 
-    /// Back to the scene list after a replayed scene, or to the game's
-    /// own title when that is the start screen.
+    /// Back to the scene list after a replayed scene. With the game's own
+    /// title as the start screen, the list opens over that title.
     fn end_replay(&mut self) {
         self.replaying = false;
         self.set_auto(false);
@@ -808,6 +808,10 @@ impl Shell {
         self.session.silence();
         if self.settings.start == StartScreen::Original {
             self.start(Start::OriginalTitle);
+            if self.in_game {
+                let list = self.extras_screen(false, extras::SCENES);
+                self.screens.push(list);
+            }
             return;
         }
         let list = self.extras_screen(false, extras::SCENES);
@@ -2883,6 +2887,10 @@ mod tests {
         log.borrow_mut().next = Some(SessionEvent::ToMenu);
         step(&mut shell, &mixer, &mut canvas, &[]);
         assert_eq!(log.borrow().started.last(), Some(&Start::OriginalTitle));
-        assert!(shell.in_game(), "{} screens", shell.screens.len());
+        let Some(Screen::Extras(ex)) = shell.screens.last() else {
+            panic!("not over the title at the scene list");
+        };
+        assert_eq!(ex.tab(), extras::SCENES);
+        assert!(!shell.in_game());
     }
 }
