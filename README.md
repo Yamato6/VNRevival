@@ -139,7 +139,7 @@ one and how to make your own.
 | Engine | Games | Status |
 |---|---|---|
 | OverflowADV2 | Pure Mail (Overflow, 2001), DVD edition | Playable from start to finish on its original scripts, including the opening movie, the in-game PC (chat, mail, letters) and the endings' staff roll. Fonts and colours inside the in-game PC are approximations. |
-| Overflow `MAIN.EXE` | Large PonPon (Overflow, 1999) | Playable on its original scripts, with the title, the map, the heart menu, every transition, animated mouths and the staff roll. Its MIDI music plays through the bundled SoundFont, so it sounds close to, not exactly like, the original's synthesizer. Not yet played through every route. |
+| Overflow `MAIN.EXE` | Large PonPon (Overflow, 1999) | Playable on its original scripts, with the title, the map, the heart menu, every transition, animated mouths and the staff roll. Its MIDI music plays through the bundled SoundFont, so it sounds close to, not exactly like, the original's synthesizer. Played to its five-heroine ending (every epilogue and the staff roll) by an automated test that follows a published walkthrough; the other endings are not yet checked. |
 
 More engines are planned. If you would like a game supported, open a
 [game request](https://github.com/Yamato6/VNRevival/issues/new/choose).

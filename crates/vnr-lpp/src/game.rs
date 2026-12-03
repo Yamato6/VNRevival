@@ -2498,4 +2498,294 @@ mod tests {
         }
         assert!(game.engine.roll_skipped);
     }
+
+    /// Where to go on the map each half hour, from the five-heroine chart
+    /// of a walkthrough (A.S.D.S, "ら～じPonPon 攻略"): per day from
+    /// 11/27, `(time, place)` on the game's 12-hour clock (0:00 is noon).
+    const CHART: [&[(&str, &str)]; 7] = [
+        &[
+            ("10:30", "るり香"),
+            ("11:00", "るり香"),
+            ("11:30", "ナース"),
+            ("0:00", "桃里"),
+            ("0:30", "入口"),
+            ("1:00", "駅"),
+            ("1:30", "入口"),
+            ("2:00", "ナース"),
+            ("2:30", "ナース"),
+            ("3:00", "ナース"),
+            ("3:30", "駅"),
+            ("4:30", "入口"),
+            ("5:00", "駅"),
+            ("5:30", "入口"),
+            ("6:00", "るり香"),
+            ("6:30", "るり香"),
+            ("7:00", "るり香"),
+            ("7:30", "るり香"),
+        ],
+        &[
+            ("10:00", "入口"),
+            ("10:30", "るり香"),
+            ("11:00", "ナース"),
+            ("11:30", "ナース"),
+            ("0:00", "ナース"),
+            ("0:30", "診察室"),
+            ("1:00", "屋上"),
+            ("1:30", "桃里"),
+            ("2:00", "休憩室"),
+            ("2:30", "ナース"),
+            ("3:00", "受付"),
+            ("3:30", "駅"),
+            ("4:30", "桃里"),
+            ("5:30", "るり香"),
+            ("6:00", "るり香"),
+            ("6:30", "るり香"),
+            ("7:00", "ナース"),
+            ("7:30", "桃里"),
+        ],
+        &[
+            ("5:00", "駅"),
+            ("5:30", "駅"),
+            ("6:00", "駅"),
+            ("6:30", "るり香"),
+            ("7:30", "休憩室"),
+        ],
+        &[
+            ("5:00", "駅"),
+            ("5:30", "駅"),
+            ("6:00", "駅"),
+            ("6:30", "診察室"),
+            ("7:30", "るり香"),
+        ],
+        &[
+            ("10:00", "るり香"),
+            ("11:00", "るり香"),
+            ("11:30", "ナース"),
+            ("0:00", "屋上"),
+            ("0:30", "ナース"),
+            ("1:00", "ナース"),
+            ("1:30", "ナース"),
+            ("2:00", "るり香"),
+            ("2:30", "診察室"),
+            ("3:00", "屋上"),
+            ("3:30", "るり香"),
+            ("4:00", "ナース"),
+            ("4:30", "ナース"),
+            ("5:00", "診察室"),
+            ("5:30", "診察室"),
+            ("6:00", "るり香"),
+            ("6:30", "屋上"),
+            ("7:00", "自宅"),
+        ],
+        &[
+            ("10:00", "るり香"),
+            ("11:00", "ナース"),
+            ("11:30", "ナース"),
+            ("0:00", "屋上"),
+            ("0:30", "るり香"),
+            ("1:00", "ナース"),
+            ("1:30", "ナース"),
+            ("2:00", "診察室"),
+            ("2:30", "受付"),
+            ("3:00", "入口"),
+            ("3:30", "駅"),
+            ("4:30", "自宅"),
+            ("5:00", "駅"),
+            ("5:30", "自宅"),
+            ("6:00", "自宅"),
+            ("6:30", "自宅"),
+            ("7:00", "休憩室"),
+        ],
+        &[
+            ("10:00", "自宅"),
+            ("0:30", "ナース"),
+            ("1:30", "ナース"),
+            ("2:00", "るり香"),
+            ("2:30", "診察室"),
+            ("3:00", "桃里"),
+            ("3:30", "ナース"),
+            ("6:00", "るり香"),
+            ("6:30", "るり香"),
+            ("7:00", "るり香"),
+            ("7:30", "るり香"),
+        ],
+    ];
+
+    /// The chart's answers, in order (some cut short as the chart has
+    /// them).
+    const ANSWERS: [&str; 30] = [
+        "目覚まし時計を止める",
+        "本当のことを説明する",
+        "そう",
+        "するつもり",
+        "好き",
+        "美咲ちゃんが来るだろうから待つ",
+        "ハダカで寝て待つ",
+        "役不足なんかじゃないと思う",
+        "えっちだった",
+        "俺がやった",
+        "助ける",
+        "飲む",
+        "仕事に行く",
+        "親身になって話を聞く",
+        "じっと待とう",
+        "毒？",
+        "いいよ",
+        "愛してる",
+        "会社へ行く",
+        "いや、お風呂に入ろう",
+        "今日は休む",
+        "こっそり近づいていたずらする",
+        "ゆかりの乳を揉みつづけたい",
+        // "愛してい" in the chart.
+        "愛してる",
+        "愛人にしてやろう",
+        "今日は休む",
+        "いいよ",
+        "なってきた",
+        "わかった",
+        "今日は休む",
+    ];
+    const LAST_ANSWERS: [&str; 5] = [
+        "いいよ",
+        "このままで調べる",
+        "説得する",
+        "るり香に仕事を辞めて欲しい",
+        "好き",
+    ];
+
+    /// The map place a chart name stands for.
+    fn chart_place(name: &str) -> i32 {
+        match name {
+            "自宅" => 0,
+            "駅" => 1,
+            "入口" => 10,
+            "受付" => 20,
+            "休憩室" => 21,
+            "ナース" => 22,
+            "るり香" => 23,
+            "桃里" => 24,
+            "診察室" => 25,
+            "屋上" => 26,
+            _ => panic!("unknown place {name}"),
+        }
+    }
+
+    /// Plays the walkthrough's five-heroine chart to its ending: every
+    /// heroine's epilogue, then the staff roll.
+    #[test]
+    fn follows_the_guide() {
+        let Some(mut game) = open() else {
+            eprintln!("LPP_GAME_DIR not set or no font, skipping");
+            return;
+        };
+        let mixer = Mixer::new(3);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        game.start(Start::NewGame).unwrap();
+        game.engine.player.skip_unread = true;
+        let mut answers: std::collections::VecDeque<&str> =
+            ANSWERS.iter().chain(&LAST_ANSWERS).copied().collect();
+        let mut saturday = None;
+        let mut keys = std::collections::VecDeque::new();
+        let mut ending = None;
+        let (mut current, mut since) = (None::<String>, 0u64);
+        let mut ended = false;
+        for number in 0..200_000u64 {
+            let kind = match &game.engine.mode {
+                Mode::Screen { kind, .. } => Some(format!("{kind:?}")),
+                Mode::Choice { .. } => Some("Choice".to_string()),
+                Mode::Ended(why) => panic!("ended: {why}"),
+                _ => None,
+            };
+            if kind != current {
+                current = kind.clone();
+                since = 0;
+            }
+            since += 1;
+            assert!(
+                since < 2000,
+                "stuck on {current:?} at {:?}",
+                game.vm.position()
+            );
+            let mut input = Vec::new();
+            if !game.engine.skipping && !game.engine.fast_start {
+                input.push(InputEvent::KeyDown(Key::Control));
+            }
+            if since == 8 {
+                match &game.engine.mode {
+                    Mode::Screen {
+                        menu,
+                        kind: ScreenKind::Map,
+                    } => {
+                        let vars = &game.vm.vars;
+                        let week = vars.word(131);
+                        let day = (week - *saturday.get_or_insert(week)).rem_euclid(7) as usize;
+                        let half = vars.word(128);
+                        let time = format!("{}:{:02}", (half / 2) % 12, (half % 2) * 30);
+                        let Some(&(_, place)) = CHART[day].iter().find(|(t, _)| *t == time) else {
+                            panic!("the chart has no place for day {day} at {time}");
+                        };
+                        eprintln!("11/27+{day} {time}: {place}");
+                        let value = chart_place(place);
+                        let item = menu.items.iter().find(|i| i.value == value).unwrap();
+                        let (x, y, w, h) = item.hit;
+                        input.push(click_at(x + w as i32 / 2, y + h as i32 / 2));
+                    }
+                    Mode::Choice { items, .. } => {
+                        let texts: Vec<&str> = items.iter().map(|i| i.text.as_str()).collect();
+                        // The chart's next answer, or the first choice
+                        // where the chart leaves it to the player.
+                        let picked = answers
+                            .front()
+                            .and_then(|a| texts.iter().position(|t| t.contains(a)));
+                        if picked.is_some() {
+                            answers.pop_front();
+                        }
+                        let at = picked.unwrap_or(0);
+                        eprintln!("choice {texts:?} -> {}", texts[at]);
+                        // One key a frame: the game takes one direction
+                        // a frame.
+                        keys = std::iter::repeat_n(Key::Down, at)
+                            .chain([Key::Enter])
+                            .collect();
+                        if let Mode::Choice { hover, .. } = &mut game.engine.mode {
+                            *hover = Some(0);
+                        }
+                    }
+                    Mode::Screen { .. } => input.push(InputEvent::KeyDown(Key::Enter)),
+                    _ => {}
+                }
+            }
+            if since > 8
+                && let Some(key) = keys.pop_front()
+            {
+                input.push(InputEvent::KeyDown(key));
+            }
+            let event = step(&mut game, &mixer, &mut canvas, number, &input);
+            if game.vm.vars.script_name() == "ENDING" && ending.is_none() {
+                let flags: Vec<usize> = (470..=483)
+                    .chain(560..=565)
+                    .chain([10])
+                    .filter(|&f| game.vm.vars.flag(f))
+                    .collect();
+                ending = Some(flags);
+            }
+            if event == SessionEvent::ToMenu {
+                ended = true;
+                break;
+            }
+        }
+        assert!(ended, "the chart did not end");
+        assert!(answers.is_empty(), "answers left: {answers:?}");
+        // `ENDING.OBJ` plays one block per heroine whose flag pair is
+        // set, then the staff roll.
+        let ending = ending.expect("no ending");
+        for pair in [[471, 472], [473, 474], [476, 476], [480, 481], [482, 483]] {
+            assert!(
+                pair.iter().any(|f| ending.contains(f)),
+                "no epilogue {pair:?}: {ending:?}"
+            );
+        }
+        assert!(game.engine.roll_start.is_some(), "no staff roll");
+    }
 }

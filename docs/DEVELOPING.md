@@ -76,7 +76,8 @@ points at the install: `ADV2_GAME_DIR` for Pure Mail, `LPP_GAME_DIR` for
 Large PonPon. With `VNR_SHOT_DIR` set, some of them also save screenshots
 there (`interface_tour` and `lpp_interface_tour` go through the
 interface with each game; `walks_a_route` plays a Large PonPon route
-through its choices, map and heart menu):
+through its choices, map and heart menu, and `follows_the_guide` plays it
+to its five-heroine ending):
 
 ```sh
 ADV2_GAME_DIR="/path/to/PMAILDVD" LPP_GAME_DIR="/path/to/LPONPON" cargo test
@@ -230,7 +231,12 @@ music room and scene list are read from the original's extras scripts
 kept across playthroughs in `global.json`, imported the first time from
 the original's `SAVEDATA` folder. Saves are VNRevival's own format.
 
-Not yet verified: every route to its end.
+`follows_the_guide` plays the five-heroine chart of a published
+walkthrough from the title to its ending: every heroine's epilogue and
+the staff roll. The other endings (one heroine at a time, and the bad
+ending's own lines) are not checked yet. Some voices the scripts ask for
+are not in `SOUND.DAT` (gaps in the numbering, as in the original's
+files); they are skipped with a warning.
 
 ## Working on VNTools-rs at the same time
 
