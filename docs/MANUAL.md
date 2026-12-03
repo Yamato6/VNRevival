@@ -260,7 +260,8 @@ have a small mark: click them to hear the voice again.
 What you have not seen yet shows as "？". *System → Unlock all extras*
 opens everything. Progress made with the original program counts too:
 VNRevival reads its records the first time (for Pure Mail
-`SAVE\SAVEFL99.SAV`, for Large PonPon the `SAVEDATA` folder). Large
+`SAVE\SAVEFL99.SAV`, and the options picked at choices from
+`SAVE\SAVESW99.SAV`; for Large PonPon the `SAVEDATA` folder). Large
 PonPon's own copy of that folder already has everything unlocked, so its
 extras are all open from the start.
 
@@ -309,7 +310,10 @@ limited instead of distorting.
 * *Text size*: from 18 to 30 pixels (22 is the original size). The
   message window grows when larger text needs more room. In Pure Mail
   a message shows in the game's own frame while it fits there, and in
-  a plain window otherwise (and with high contrast).
+  a plain window otherwise (and with high contrast). The same goes for
+  choices: each option in its own frame while it fits on one line.
+  As in the original, an option you have picked in any playthrough
+  shows in light blue, and lights up green under the pointer.
 * *Line spacing*.
 * *Text edge*: none, a shadow (as the original) or a full outline.
 * *High contrast*: white text on an opaque black window.

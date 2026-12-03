@@ -148,7 +148,9 @@ Implemented on the engine side: messages with speaker colours and
 voices in the original's message window (its frame, `MesWin_*` fill
 and the hide and auto buttons; VNRevival's growing window when the
 player's text does not fit it, or with high contrast), the chapter
-title in the window title, choices, backgrounds, character sprites (placed left, centre or
+title in the window title, choices in the original's frames (`SEL`
+and `SELH`, with the options picked in any playthrough recorded, as in
+`SAVESW99.SAV`, and drawn in their own colour), backgrounds, character sprites (placed left, centre or
 right, tinted for the time of day, moving their mouth while they speak),
 colour fills, transitions with the original timings (cross-fade, the
 patterned rule wipes most scene changes use, the logo's light-ray wipe

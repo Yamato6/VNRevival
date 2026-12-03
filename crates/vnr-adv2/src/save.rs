@@ -82,6 +82,9 @@ pub enum SavedMode {
     },
     Choice {
         options: Vec<String>,
+        /// Pool entries of the options' texts (none in older saves).
+        #[serde(default)]
+        refs: Vec<(u16, u16)>,
         variable: Option<u16>,
     },
     Click,

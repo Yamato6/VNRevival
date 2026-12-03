@@ -479,6 +479,69 @@ impl Drop for ReadMessages {
     }
 }
 
+/// Options picked at a choice in any playthrough, which the choice
+/// shows in another colour. Each is the pool entry of its text: (script
+/// id, index). The original records them when one is picked (`sys 07`,
+/// `0x4064e0`) and keeps up to 1000 in `SAVE/SAVESW99.SAV`, 7 bytes
+/// each: script and index (little-endian 16-bit), 1, and a counter.
+/// VNRevival keeps them in `chosen.json`, imported from the original's
+/// file the first time.
+#[derive(Debug, Default)]
+pub struct ChosenOptions {
+    chosen: BTreeSet<(u16, u16)>,
+    path: Option<PathBuf>,
+}
+
+impl ChosenOptions {
+    /// Reads `path`; if it is missing, the original's file at `import`.
+    /// Empty if neither can be read.
+    pub fn open(path: PathBuf, import: Option<&Path>) -> Self {
+        let chosen = match fs::read(&path) {
+            Ok(data) => serde_json::from_slice(&data).unwrap_or_default(),
+            Err(_) => import
+                .and_then(|p| fs::read(p).ok())
+                .map(|data| parse_chosen(&data))
+                .unwrap_or_default(),
+        };
+        Self {
+            chosen,
+            path: Some(path),
+        }
+    }
+
+    pub fn contains(&self, option: (u16, u16)) -> bool {
+        self.chosen.contains(&option)
+    }
+
+    /// Records an option; written at once when it is new.
+    pub fn choose(&mut self, option: (u16, u16)) -> io::Result<()> {
+        if !self.chosen.insert(option) {
+            return Ok(());
+        }
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let json = serde_json::to_vec(&self.chosen).map_err(io::Error::other)?;
+        fs::write(path, json)
+    }
+}
+
+/// The entries of `SAVESW99.SAV`.
+fn parse_chosen(bytes: &[u8]) -> BTreeSet<(u16, u16)> {
+    bytes
+        .chunks_exact(7)
+        .map(|e| {
+            (
+                u16::from_le_bytes([e[0], e[1]]),
+                u16::from_le_bytes([e[2], e[3]]),
+            )
+        })
+        .collect()
+}
+
 /// Music tracks heard (`MM%03d` numbers), kept as a JSON list.
 #[derive(Debug, Clone, Default)]
 pub struct HeardTracks {
@@ -587,6 +650,32 @@ mod tests {
         assert!(data.see_picture("rinn02"));
         assert!(data.variant_seen(114, 2));
         assert!(!data.see_picture("BG001"));
+    }
+
+    #[test]
+    fn chosen_options_import_and_persist() {
+        let dir = temp("chosen");
+        fs::create_dir_all(&dir).unwrap();
+        let original = dir.join("SAVESW99.SAV");
+        // The two entries of a real file.
+        fs::write(
+            &original,
+            [
+                0xea, 0x01, 0x5f, 0x01, 0x01, 0x6d, 0x01, 0xea, 0x01, 0xad, 0x04, 0x01, 0xc3, 0x02,
+            ],
+        )
+        .unwrap();
+        let path = dir.join("chosen.json");
+        let mut chosen = ChosenOptions::open(path.clone(), Some(&original));
+        assert!(chosen.contains((0x1ea, 0x15f)));
+        assert!(chosen.contains((0x1ea, 0x4ad)));
+        assert!(!chosen.contains((0x1ea, 0x160)));
+        chosen.choose((7, 3)).unwrap();
+        // Our own file wins over the original's from now on.
+        fs::remove_file(&original).unwrap();
+        let again = ChosenOptions::open(path, Some(&original));
+        assert!(again.contains((7, 3)) && again.contains((0x1ea, 0x15f)));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

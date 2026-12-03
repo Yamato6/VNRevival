@@ -13,7 +13,7 @@
 //! | `01` | show the logged text; its voice is the pool entry after it | handler reads the log; data |
 //! | `03` | hide the message window | data (always before scene changes) |
 //! | `05` | speaker style and name | data |
-//! | `07` | choice between the logged strings; 1-based answer into the variable | handler `0x422b80` |
+//! | `07` | choice between the logged strings; 1-based answer into the variable; the option picked is recorded across playthroughs | handler `0x422b80`, drawn by `0x419f70` |
 //! | `10` | continue in another script | handler `0x423440` |
 //! | `12` | chapter title, shown in the window title | `0x4224b0`, `0x42b400` |
 //! | `21`, `22` | wait (milliseconds) | data |
@@ -82,7 +82,7 @@ use crate::options::GameOptions;
 use crate::pc::{self, Label, Line, Mail, PcView, Popup};
 use crate::roll::{self, Cue, Memories, Page};
 use crate::save::{self, EngineState, SaveFile, SavedMode, SceneState};
-use crate::system::{self, HeardTracks, ReadMessages, SystemData};
+use crate::system::{self, ChosenOptions, HeardTracks, ReadMessages, SystemData};
 use crate::transition::{self, Effect, MorningPictures, Transition};
 use crate::vm::{Control, Host, Machine, Status, Value};
 
@@ -146,6 +146,19 @@ const WINDOW_INSIDE: (i32, i32, u32, u32) = (50, 451, 700, 137);
 const WINDOW_MARGIN: (f32, f32) = (16.0, 8.0);
 /// The window's buttons (`BOT.MSK`): hide the window, auto mode.
 const WINDOW_BUTTONS: [(i32, i32, u32, u32); 2] = [(751, 546, 16, 16), (751, 563, 16, 16)];
+/// A choice's options in the original (`0x419f70`): slots this wide and
+/// tall, this far apart, centred on the screen.
+const CHOICE_SLOT: (u32, u32, i32) = (512, 52, 68);
+/// Row of the choice pictures (`SEL`, `SELH`) at a slot's top: `0x40cf50`
+/// draws them this far up.
+const CHOICE_ART_TOP: i32 = 206;
+/// Space between an option's fill (`SELH`) and its text, across.
+const CHOICE_MARGIN: f32 = 12.0;
+/// Fill of a hovered option already picked in some playthrough (the
+/// third tint of `SELH`, `0x416124`).
+const CHOSEN_FILL: Color = Color::rgb(0, 150, 0);
+/// Text colour of options already picked (style 28, `0x41c150`).
+const CHOSEN_TEXT: Color = Color::rgb(184, 248, 255);
 /// Background picture formats: `.crgb`, and one `.dib` (`hiro17`).
 const BACKGROUND: &[&str] = &["crgb", "dib"];
 
@@ -199,9 +212,11 @@ enum Mode {
         style: usize,
         shown: usize,
     },
-    /// A choice; the answer goes into `variable`.
+    /// A choice; the answer goes into `variable`. `refs` are the pool
+    /// entries of the options' texts, which record the options picked.
     Choice {
         options: Vec<String>,
+        refs: Vec<(u16, u16)>,
         variable: Option<u16>,
         hover: Option<usize>,
     },
@@ -358,6 +373,11 @@ pub struct Engine {
     framed: bool,
     /// The window button under the pointer.
     window_hover: Option<usize>,
+    /// Whether the choice on screen is drawn in the original's frames
+    /// (every option fits on one line and high contrast is off).
+    choice_framed: bool,
+    /// Options picked at a choice in any playthrough.
+    chosen: ChosenOptions,
     /// Frame when the message on screen was fully shown.
     message_done: Option<u64>,
     /// Characters to read at the current click wait (for auto mode).
@@ -1084,13 +1104,17 @@ impl Host for Engine {
                 self.speaker = (style, text(1));
             }
             0x07 => {
-                let options: Vec<String> =
-                    vm.take_log().iter().map(|t| self.names.expand(t)).collect();
+                let (options, refs) = vm
+                    .take_log_values()
+                    .into_iter()
+                    .filter_map(|v| Some((self.names.expand(&vm.text(v)?), (v.script(), v.low()))))
+                    .unzip();
                 let variable = args.iter().find_map(|&v| vm.variable_ref(v));
                 self.present_if_changed();
                 self.window_visible = true;
                 self.mode = Mode::Choice {
                     options,
+                    refs,
                     variable,
                     hover: None,
                 };
@@ -1552,6 +1576,22 @@ fn hit(rect: (i32, i32, u32, u32), x: i32, y: i32) -> bool {
     x >= rect.0 && y >= rect.1 && x < rect.0 + rect.2 as i32 && y < rect.1 + rect.3 as i32
 }
 
+/// Slot of option `i` of `count` in the original's choice.
+fn choice_slot(i: usize, count: usize) -> (i32, i32, u32, u32) {
+    let (w, h, step) = CHOICE_SLOT;
+    let top = (HEIGHT as i32 - count as i32 * step) / 2;
+    ((WIDTH - w) as i32 / 2, top + i as i32 * step, w, h)
+}
+
+/// Where option `i` of `count` takes clicks.
+fn choice_hit_rect(framed: bool, i: usize, count: usize, line: f32) -> (i32, i32, u32, u32) {
+    if framed {
+        choice_slot(i, count)
+    } else {
+        choice_rect(i, count, line)
+    }
+}
+
 /// The message window button at `(x, y)`, if any.
 fn window_button(x: i32, y: i32) -> Option<usize> {
     WINDOW_BUTTONS.iter().position(|&rect| hit(rect, x, y))
@@ -1597,8 +1637,18 @@ impl Piece {
     }
 
     fn draw(&self, canvas: &mut Surface) {
+        self.draw_moved(canvas, 0);
+    }
+
+    /// Draws it `dy` pixels lower.
+    fn draw_moved(&self, canvas: &mut Surface, dy: i32) {
         let sprite = &self.sprite;
-        canvas.blend_sprite_scaled(sprite, self.x, self.y, sprite.width, sprite.height);
+        canvas.blend_sprite_scaled(sprite, self.x, self.y + dy, sprite.width, sprite.height);
+    }
+
+    /// Its place and size.
+    fn rect(&self) -> (i32, i32, u32, u32) {
+        (self.x, self.y, self.sprite.width, self.sprite.height)
     }
 }
 
@@ -1610,6 +1660,10 @@ struct WindowArt {
     buttons: Piece,
     hover: [Piece; 2],
     auto_on: Piece,
+    /// The frame of a choice's option (`SEL`) and the part its fill
+    /// covers (`SELH`, which the original tints), as the pictures place
+    /// them; `None` if they are missing.
+    choice: Option<(Piece, (i32, i32, u32, u32))>,
 }
 
 impl WindowArt {
@@ -1619,11 +1673,14 @@ impl WindowArt {
             .map(|name| Piece::cut(&*assets.picture(name, &["char"])?))
             .collect();
         let [frame, buttons, hide, auto, auto_on] = <[Piece; 5]>::try_from(pieces?).ok()?;
+        let mut piece = |name| Piece::cut(&*assets.picture(name, &["char"])?);
+        let choice = piece("SEL").zip(piece("SELH").map(|fill| fill.rect()));
         Some(Self {
             frame,
             buttons,
             hover: [hide, auto],
             auto_on,
+            choice,
         })
     }
 }
@@ -1710,6 +1767,8 @@ impl Game {
             window_art: None,
             framed: false,
             window_hover: None,
+            choice_framed: false,
+            chosen: ChosenOptions::default(),
             message_done: None,
             click_chars: 0,
             asking_names: false,
@@ -1833,6 +1892,8 @@ impl Game {
         self.engine.options = GameOptions::load(dir);
         self.engine.heard = HeardTracks::open(dir.join("music.json"));
         self.engine.read = ReadMessages::open(dir.join("read.json"));
+        let original = vnr_core::resolve_ci(&self.root, "SAVE/SAVESW99.SAV");
+        self.engine.chosen = ChosenOptions::open(dir.join("chosen.json"), original.as_deref());
         self.load_translation();
     }
 
@@ -1871,10 +1932,14 @@ impl Game {
                 text.clone(),
             ),
             Mode::Choice {
-                options, variable, ..
+                options,
+                refs,
+                variable,
+                ..
             } => (
                 SavedMode::Choice {
                     options: options.clone(),
+                    refs: refs.clone(),
                     variable: *variable,
                 },
                 options.join(" / "),
@@ -2021,8 +2086,13 @@ impl Game {
                 speaker,
                 style,
             },
-            SavedMode::Choice { options, variable } => Mode::Choice {
+            SavedMode::Choice {
                 options,
+                refs,
+                variable,
+            } => Mode::Choice {
+                options,
+                refs,
                 variable,
                 hover: None,
             },
@@ -2113,21 +2183,28 @@ impl Game {
             }
             Mode::Choice {
                 options,
+                refs,
                 variable,
                 hover,
             } => {
                 let count = options.len();
+                let framed = e.choice_framed;
+                let at =
+                    |x, y| (0..count).find(|&i| hit(choice_hit_rect(framed, i, count, line), x, y));
                 if let Some((x, y)) = pointer {
-                    *hover = (0..options.len()).find(|&i| hit(choice_rect(i, count, line), x, y));
+                    *hover = at(x, y);
                 }
                 let picked = match click {
-                    Some((x, y)) => {
-                        (0..options.len()).find(|&i| hit(choice_rect(i, count, line), x, y))
-                    }
+                    Some((x, y)) => at(x, y),
                     None if advance => *hover,
                     None => None,
                 };
                 if let Some(i) = picked {
+                    if let Some(&option) = refs.get(i)
+                        && let Err(err) = e.chosen.choose(option)
+                    {
+                        eprintln!("could not save the options picked: {err}");
+                    }
                     answer = Some((*variable, i as i32 + 1));
                 }
             }
@@ -2227,6 +2304,7 @@ impl Game {
         let e = &mut self.engine;
         // The staff roll draws over the whole screen.
         e.framed = false;
+        e.choice_framed = false;
         if e.roll.is_some() {
             return;
         }
@@ -2334,8 +2412,68 @@ impl Game {
                     }
                 }
             }
-            Mode::Choice { options, hover, .. } => {
+            Mode::Choice {
+                options,
+                refs,
+                hover,
+                ..
+            } => {
                 let count = options.len();
+                // The original's frames while every option fits on one
+                // line (`0x419f70`, `0x40cf50`).
+                let cs = e.settings.char_style(1);
+                let font = e.fonts.get(cs.family);
+                let art = (e.window_art.as_ref())
+                    .and_then(Option::as_ref)
+                    .and_then(|art| art.choice.as_ref())
+                    .filter(|_| !contrast)
+                    .filter(|_| count as i32 * CHOICE_SLOT.2 <= HEIGHT as i32)
+                    .filter(|(_, fill)| {
+                        let width = fill.2 as f32 - 2.0 * CHOICE_MARGIN;
+                        size <= fill.3 as f32
+                            && options.iter().all(|o| font.wrap(o, size, width).len() <= 1)
+                    });
+                if let Some((frame, fill)) = art {
+                    e.choice_framed = true;
+                    for (i, option) in options.iter().enumerate() {
+                        let slot = choice_slot(i, count);
+                        let dy = slot.1 - CHOICE_ART_TOP;
+                        let chosen = refs.get(i).is_some_and(|&r| e.chosen.contains(r));
+                        let hovered = *hover == Some(i);
+                        // Black under the options, the window's colour
+                        // (green if picked before) under the pointer;
+                        // the text at half brightness unless hovered.
+                        let tint = match (hovered, chosen) {
+                            (false, _) => Color::BLACK,
+                            (true, false) => e.settings.message_window(),
+                            (true, true) => CHOSEN_FILL,
+                        };
+                        canvas.fill_rect(
+                            fill.0,
+                            fill.1 + dy,
+                            fill.2,
+                            fill.3,
+                            tint.with_opacity(e.player.window_alpha()),
+                        );
+                        frame.draw_moved(canvas, dy);
+                        let color = if chosen { CHOSEN_TEXT } else { cs.color };
+                        let color = if hovered {
+                            color
+                        } else {
+                            Color::rgb(color.r / 2, color.g / 2, color.b / 2)
+                        };
+                        let ts = style(color, cs.shadow, cs.bold);
+                        let width = font.measure(option, size);
+                        canvas.text(
+                            font,
+                            fill.0 as f32 + (fill.2 as f32 - width) / 2.0,
+                            (fill.1 + dy) as f32 + (fill.3 as f32 - size) / 2.0,
+                            option,
+                            ts,
+                        );
+                    }
+                    return;
+                }
                 let (x, y, w, h) = message_box(count as f32 * line);
                 canvas.fill_rect(x, y, w, h, window);
                 let cs = e.settings.char_style(0);
@@ -2847,6 +2985,17 @@ mod tests {
         event
     }
 
+    /// A click on the first option of the choice on screen, or where it
+    /// would be (clicks also advance messages).
+    fn first_option(game: &Game) -> [InputEvent; 1] {
+        let e = &game.engine;
+        let (x, y, ..) = match &e.mode {
+            Mode::Choice { options, .. } if e.choice_framed => choice_slot(0, options.len()),
+            _ => choice_rect(0, 1, 30.0),
+        };
+        [click_at(x + 5, y + 5)]
+    }
+
     fn shoot(canvas: &Canvas, name: &str) {
         if let Some(out) = std::env::var_os("VNR_SHOT_DIR") {
             canvas
@@ -2863,9 +3012,8 @@ mod tests {
         game.start(Start::NewGame).unwrap();
         let mixer = Mixer::new(CHANNELS);
         let mut canvas = Canvas::new(WIDTH, HEIGHT);
-        let (x, y, ..) = choice_rect(0, 1, 30.0);
-        let click = [click_at(x + 5, y + 5)];
         for number in 0..limit {
+            let click = first_option(&game);
             let input: &[InputEvent] = if number % 20 == 19 { &click } else { &[] };
             step(&mut game, &mixer, &mut canvas, number, input);
             assert!(
@@ -3185,10 +3333,9 @@ mod tests {
             game.start(Start::NewGame).unwrap();
             let mixer = Mixer::new(CHANNELS);
             let mut canvas = Canvas::new(WIDTH, HEIGHT);
-            let (x, y, ..) = choice_rect(0, 1, 30.0);
-            let click = [click_at(x + 5, y + 5)];
             let ctrl = [InputEvent::KeyDown(Key::Control)];
             for number in 0..frames {
+                let click = first_option(&game);
                 let input: &[InputEvent] = if number == ctrl_from {
                     &ctrl
                 } else if number < ctrl_from && number % 20 == 19 {
@@ -3370,8 +3517,6 @@ mod tests {
         game.start(Start::NewGame).unwrap();
         let mixer = Mixer::new(CHANNELS);
         let mut canvas = Canvas::new(WIDTH, HEIGHT);
-        let (x, y, ..) = choice_rect(0, 1, 30.0);
-        let click = [click_at(x + 5, y + 5)];
         let japanese = |t: &str| t.chars().any(|c| ('\u{3040}'..='\u{9fff}').contains(&c));
         let mut spoken = None;
         let mut number = 0;
@@ -3379,6 +3524,7 @@ mod tests {
             |game: &mut Game, canvas: &mut Canvas, done: &dyn Fn(&Engine) -> bool| {
                 for _ in 0..40_000 {
                     number += 1;
+                    let click = first_option(game);
                     let input: &[InputEvent] = if number % 20 == 19 { &click } else { &[] };
                     step(game, &mixer, canvas, number, input);
                     if done(&game.engine) {
@@ -3892,6 +4038,61 @@ mod tests {
         );
     }
 
+    /// Choices use the original's frames: slots centred on the screen,
+    /// the hovered one in the window's colour; the option picked is
+    /// recorded, and drawn in its own colour from then on. High contrast
+    /// uses VNRevival's box (needs `ADV2_GAME_DIR`).
+    #[test]
+    fn choices_use_the_original_frames() {
+        let Some(mut game) = play_prologue_until("choice", 30_000, |e| {
+            matches!(e.mode, Mode::Choice { .. }) && e.choice_framed
+        }) else {
+            eprintln!("ADV2_GAME_DIR not set or no font, skipping");
+            return;
+        };
+        let Mode::Choice { options, refs, .. } = &game.engine.mode else {
+            unreachable!()
+        };
+        let (count, first) = (options.len(), refs[0]);
+        assert_eq!(refs.len(), count);
+        assert!(!game.engine.chosen.contains(first));
+        let mixer = Mixer::new(CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        let mut number = 10_000;
+        let mut frame = |game: &mut Game, canvas: &mut Canvas, input: &[InputEvent]| {
+            number += 1;
+            step(game, &mixer, canvas, number, input)
+        };
+        let (x, y, w, h) = choice_slot(0, count);
+        let (cx, cy) = (x + w as i32 / 2, y + h as i32 / 2);
+        frame(
+            &mut game,
+            &mut canvas,
+            &[InputEvent::MouseMove { x: cx, y: cy }],
+        );
+        assert!(matches!(
+            game.engine.mode,
+            Mode::Choice { hover: Some(0), .. }
+        ));
+        shoot(&canvas, "choice_hover");
+        // The window's colour under the hovered option, black (over
+        // the scene) under the others.
+        let window = game.engine.settings.message_window();
+        let fill = canvas.pixel((x + 30) as u32, cy as u32);
+        assert!(fill.b > fill.r, "{fill:?} for {window:?}");
+
+        game.engine.player.high_contrast = true;
+        frame(&mut game, &mut canvas, &[]);
+        assert!(!game.engine.choice_framed);
+        game.engine.player.high_contrast = false;
+        frame(&mut game, &mut canvas, &[]);
+        assert!(game.engine.choice_framed);
+
+        frame(&mut game, &mut canvas, &[click_at(cx, cy)]);
+        assert!(!matches!(game.engine.mode, Mode::Choice { .. }));
+        assert!(game.engine.chosen.contains(first));
+    }
+
     /// The extras: every scene and gallery entry has a thumbnail, the
     /// music decodes, and a replayed scene ends by asking for the menu
     /// (needs `ADV2_GAME_DIR`).
@@ -3920,9 +4121,8 @@ mod tests {
         let mixer = Mixer::new(CHANNELS);
         let mut canvas = Canvas::new(WIDTH, HEIGHT);
         let skip = [InputEvent::KeyDown(Key::Control)];
-        let (x, y, ..) = choice_rect(0, 1, 30.0);
-        let pick = [click_at(x + 5, y + 5)];
         for number in 0..20_000 {
+            let pick = first_option(&game);
             let input: &[InputEvent] = match number {
                 0 => &skip,
                 _ if number % 10 == 0 => &pick,
