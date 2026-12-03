@@ -261,17 +261,14 @@ impl Assets {
     }
 }
 
-/// A decoded image as a sprite; grey masks become white with alpha.
-/// The screen every sequence `.char` frame covers (`800 × 600`); the
-/// picture of a pop-up is its top-left part, the size in the table.
-const SEQUENCE_SCREEN: (u32, u32) = (800, 600);
-
 /// Decodes one sequence frame at the screen size and keeps its top-left
 /// `width` × `height`. Decoding at the picture's own size reads the
 /// frame's leading transparent rows as the whole picture, so it came out
 /// empty. `None` if the frame does not decode or the cut is off screen.
 fn char_frame(bytes: &[u8], width: u32, height: u32) -> Option<Image> {
-    let (screen_w, screen_h) = SEQUENCE_SCREEN;
+    // Every sequence frame covers the screen; the picture of a pop-up is
+    // its top-left part, the size in the table.
+    let (screen_w, screen_h) = (image::SCREEN_WIDTH, image::SCREEN_HEIGHT);
     if width > screen_w || height > screen_h {
         return None;
     }
@@ -289,6 +286,7 @@ fn char_frame(bytes: &[u8], width: u32, height: u32) -> Option<Image> {
     })
 }
 
+/// A decoded image as a sprite; grey masks become white with alpha.
 fn to_sprite(image: Image) -> Sprite {
     match image.format {
         PixelFormat::Rgb8 => Sprite::from_rgb(image.width, image.height, &image.pixels),
