@@ -30,8 +30,6 @@ jobs:
           # distributions with an older glibc.
           - system: linux
             os: ubuntu-22.04
-          - system: macos
-            os: macos-latest
     defaults:
       run:
         shell: bash
@@ -48,8 +46,6 @@ jobs:
           fi
 
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.system == 'macos' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: release
@@ -81,29 +77,79 @@ jobs:
           cargo build --release --locked -p vnrevival
           bash packaging/package.sh linux target/release/vnrevival
 
-      - name: Build (macOS, Intel and Apple Silicon)
-        if: matrix.system == 'macos'
-        env:
-          MACOSX_DEPLOYMENT_TARGET: "11.0"
-        run: |
-          for target in aarch64-apple-darwin x86_64-apple-darwin; do
-            cargo build --release --locked -p vnrevival --target "$target"
-          done
-          lipo -create -output target/vnrevival-universal \
-            target/aarch64-apple-darwin/release/vnrevival \
-            target/x86_64-apple-darwin/release/vnrevival
-          bash packaging/package.sh macos target/vnrevival-universal
-
       - uses: actions/upload-artifact@v4
         with:
           name: vnrevival-${{ matrix.system }}
           path: dist/*
           if-no-files-found: error
 
+  # The two macOS builds take longest, so each gets its own runner and a
+  # short job joins them into one universal app.
+  macos-binary:
+    name: build (${{ matrix.target }})
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag against Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "tag $GITHUB_REF_NAME does not match version $version in Cargo.toml" >&2
+            exit 1
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Build
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: cargo build --release --locked -p vnrevival --target ${{ matrix.target }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-binary-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/vnrevival
+          if-no-files-found: error
+
+  package-macos:
+    name: package (macos)
+    needs: macos-binary
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: macos-binary-*
+          path: target/macos
+      # Artifacts lose the executable bit.
+      - name: Package (Intel and Apple Silicon)
+        run: |
+          lipo -create -output target/vnrevival-universal \
+            target/macos/macos-binary-aarch64-apple-darwin/vnrevival \
+            target/macos/macos-binary-x86_64-apple-darwin/vnrevival
+          chmod +x target/vnrevival-universal
+          bash packaging/package.sh macos target/vnrevival-universal
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vnrevival-macos
+          path: dist/*
+          if-no-files-found: error
+
   release:
     name: draft release
     if: startsWith(github.ref, 'refs/tags/')
-    needs: package
+    needs: [package, package-macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
