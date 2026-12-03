@@ -7,6 +7,7 @@ releases are made. For playing, see the [user manual](MANUAL.md).
 * [Building and testing](#building-and-testing)
 * [Command line](#command-line)
 * [Pure Mail: what is implemented](#pure-mail-what-is-implemented)
+* [Large PonPon: what is implemented](#large-ponpon-what-is-implemented)
 * [Release packages](#release-packages)
 * [Working on VNTools-rs at the same time](#working-on-vntools-rs-at-the-same-time)
 
@@ -16,7 +17,8 @@ releases are made. For playing, see the [user manual](MANUAL.md).
 VNTools-rs (format crates)      VNRevival
 ┌──────────────────────┐        ┌───────────────────────────────────────┐
 │ overflow-adv2        │──────▶ │ vnr-adv2   backend: engine → Session   │
-│   packs, LZSS, ...   │        │ vnr-core   runtime, interface, Backend │
+│   packs, LZSS, ...   │        │ vnr-lpp    backend: engine → Session   │
+│ overflow-lpp         │──────▶ │ vnr-core   runtime, interface, Backend │
 │ indeo (video)        │        │ vnrevival  the executable              │
 └──────────────────────┘        └───────────────────────────────────────┘
 ```
@@ -70,12 +72,14 @@ cargo test
 ```
 
 Tests that need real game data are skipped unless an environment variable
-points at the install, e.g. `ADV2_GAME_DIR` for Pure Mail. With
-`VNR_SHOT_DIR` set, some of them also save screenshots there (the
-`interface_tour` test goes through every screen of the interface):
+points at the install: `ADV2_GAME_DIR` for Pure Mail, `LPP_GAME_DIR` for
+Large PonPon. With `VNR_SHOT_DIR` set, some of them also save screenshots
+there (`interface_tour` and `lpp_interface_tour` go through the
+interface with each game; `walks_a_route` plays a Large PonPon route
+through its choices, map and heart menu):
 
 ```sh
-ADV2_GAME_DIR="/path/to/PMAILDVD" cargo test
+ADV2_GAME_DIR="/path/to/PMAILDVD" LPP_GAME_DIR="/path/to/LPONPON" cargo test
 ```
 
 CI runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`
@@ -200,6 +204,34 @@ To pack by hand, build in release mode and run
 `packaging/package.sh windows|linux|macos <binary>` (Git Bash on
 Windows); the package goes to `dist/`.
 
+## Large PonPon: what is implemented
+
+Large PonPon runs on Overflow's earlier engine, `MAIN.EXE`, whose formats
+are read by VNTools-rs's `overflow-lpp` (its `FORMATS.md` documents them,
+with the engine's addresses). `vnr-lpp` boots it like the original
+(`DEFINE.OBJ`'s subroutines, then `TITLE`), at 800 × 600, and runs its
+compiled scripts on a reimplementation of the script machine.
+
+Implemented: messages with pauses, speaker names and the hero's names,
+voices with per-character switches and moving mouths, choices,
+backgrounds, CGs and two character slots with their animation patches,
+every transition code with the original timings (fades, mask wipes,
+the dithered wipes and fades to and from black or white), screen
+shakes, `.PCHR` animations, MIDI music (`SMFD`, played through the
+bundled SoundFont) and sound effects, waits, and the original's
+screens: the title, the map (with the stamina gauge), the heart menu
+and the staff roll. The original's option settings (`ConfigNN`: PonPon
+mode, per-heroine pictures, voices) are VNRevival's game options.
+
+"New game" answers the title at once; the original title can be chosen
+too, and its load and extras buttons open VNRevival's. The gallery,
+music room and scene list are read from the original's extras scripts
+(`CGMODE`, `BGMMODE`, `HMODE`). The global flags (`f1024` and up) are
+kept across playthroughs in `global.json`, imported the first time from
+the original's `SAVEDATA` folder. Saves are VNRevival's own format.
+
+Not yet verified: every route to its end.
+
 ## Working on VNTools-rs at the same time
 
 The format crates are a git dependency. To use a local checkout instead,
@@ -208,6 +240,7 @@ create `.cargo/config.toml` (ignored by git) with:
 ```toml
 [patch."https://github.com/Yamato6/VNTools-rs"]
 overflow-adv2 = { path = "../VNTools-rs/overflow-adv2" }
+overflow-lpp = { path = "../VNTools-rs/overflow-lpp" }
 indeo = { path = "../VNTools-rs/indeo" }
 ```
 

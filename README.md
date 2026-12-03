@@ -52,8 +52,8 @@ Downloads, the user manual and the developer notes are also on the
 
 ## Picture and sound
 
-Old visual novels were drawn for 640 × 480 screens and their sound was
-compressed for CD-ROMs. VNRevival keeps the original look by default and
+Old visual novels were drawn for 640 × 480 or 800 × 600 screens and
+their sound was compressed for CD-ROMs. VNRevival keeps the original look by default and
 offers a few **optional improvements**, all off until you turn them on in
 *Settings*:
 
@@ -90,8 +90,10 @@ Whatever the settings:
 * **Extras.** The CG gallery (with variants), the music room and scene
   replay fill in as you play. Progress made with the original program
   counts too, or *Unlock all extras* opens everything.
-* **Game options.** Pure Mail asks for the hero's name at a new game, as
-  the original did, with Japanese input through your system's IME.
+* **Game options.** Pure Mail and Large PonPon ask for the hero's name at
+  a new game, as the originals did, with Japanese input through your
+  system's IME. Large PonPon's own options (PonPon mode, per-heroine
+  pictures, which characters are voiced) are there too.
 
 | Action | Mouse | Keyboard |
 |---|---|---|
@@ -137,6 +139,7 @@ one and how to make your own.
 | Engine | Games | Status |
 |---|---|---|
 | OverflowADV2 | Pure Mail (Overflow, 2001), DVD edition | Playable from start to finish on its original scripts, including the opening movie, the in-game PC (chat, mail, letters) and the endings' staff roll. Fonts and colours inside the in-game PC are approximations. |
+| Overflow `MAIN.EXE` | Large PonPon (Overflow, 1999) | Playable on its original scripts, with the title, the map, the heart menu, every transition, animated mouths and the staff roll. Its MIDI music plays through the bundled SoundFont, so it sounds close to, not exactly like, the original's synthesizer. Not yet played through every route. |
 
 More engines are planned. If you would like a game supported, open a
 [game request](https://github.com/Yamato6/VNRevival/issues/new/choose).
@@ -149,7 +152,8 @@ More engines are planned. If you would like a game supported, open a
    Silicon), or an `.AppImage` or `.tar.gz` for Linux.
 2. Open VNRevival and click **Add game…**, then choose the folder where
    your game is installed (for Pure Mail, the one with `PMAIL.EXE` and
-   the `PACK` folder).
+   the `PACK` folder; for Large PonPon, the one with `MAIN.EXE`,
+   `MAINSYS.INI` and `PACK`).
 3. Click the game to play.
 
 The packages are not signed by Microsoft or notarised by Apple, so the
@@ -195,7 +199,8 @@ Contributions are welcome. Please read
 4. ✅ Universal interface: library, menus, saves, history, settings,
    extras, accessibility, interface languages.
 5. ✅ Translation mods (text). 🚧 Replacing pictures and sounds.
-6. More engines.
+6. 🚧 More engines: Large PonPon (Overflow `MAIN.EXE`) is playable;
+   others to follow.
 
 ## License
 

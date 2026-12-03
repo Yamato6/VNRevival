@@ -4,7 +4,8 @@ VNRevival plays old visual novels from the files of **your own copy** of
 the game, on today's Windows, Linux and macOS. It does not come with any
 game: you need the game installed (or copied) on your computer first.
 
-Supported today: **Pure Mail** (Overflow, 2001), the DVD edition.
+Supported today: **Pure Mail** (Overflow, 2001), the DVD edition, and
+**Large PonPon** (らーじPonPon, Overflow, 1999).
 
 * [Starting VNRevival](#starting-vnrevival)
 * [The library](#the-library)
@@ -59,7 +60,8 @@ with a picture from the game and when you last played it.
 
 * **Add game…** opens a folder browser. Go to the folder where the game
   is installed: for Pure Mail, the one with `PMAIL.EXE`, `OF_ADV2.INI`
-  and the `PACK` folder. When VNRevival recognises it, the game's name
+  and the `PACK` folder; for Large PonPon, the one with `MAIN.EXE`,
+  `MAINSYS.INI` and the `PACK` folder. When VNRevival recognises it, the game's name
   appears at the bottom; click **Use this folder**. The drives are listed
   on the left (Windows); `..` goes up one folder.
 * Click a game to play it.
@@ -134,6 +136,20 @@ it, as in the original game.
 
 You can change the names later in *Settings → Game*. The change applies
 from the next new game; a saved game keeps the names it was played with.
+
+**Large PonPon** asks for the family and given name (伊能 歩 by
+default) and their readings (いのう, あゆむ), and lists the original's
+other options under them:
+
+* *PonPon mode*: shows the PonPon versions of the event pictures, as the
+  original's option of the same name (on by default);
+* one picture option per heroine, as in the original;
+* *Voice*: one switch per voiced character, and one for the other women,
+  to hear only the voices you want.
+
+There are more options than fit at once: the mouse wheel scrolls the
+list, and the arrow keys move through it. They are in *Settings → Game*
+as well.
 
 ## Translations
 
@@ -242,9 +258,11 @@ have a small mark: click them to hear the voice again.
   to the list.
 
 What you have not seen yet shows as "？". *System → Unlock all extras*
-opens everything. For Pure Mail, progress made with the original program
-counts too: VNRevival reads its records (`SAVE\SAVEFL99.SAV`) the first
-time.
+opens everything. Progress made with the original program counts too:
+VNRevival reads its records the first time (for Pure Mail
+`SAVE\SAVEFL99.SAV`, for Large PonPon the `SAVEDATA` folder). Large
+PonPon's own copy of that folder already has everything unlocked, so its
+extras are all open from the start.
 
 ## Settings
 
@@ -297,7 +315,8 @@ limited instead of distorting.
 * *Skip unread text*.
 
 **Game** appears for games with options of their own: for Pure Mail,
-[the hero's name](#the-heros-name).
+[the hero's name](#the-heros-name); for Large PonPon, the names and the
+original's options (same section).
 
 ## Fonts
 
@@ -359,6 +378,7 @@ warnings VNRevival writes while it runs, start it from a terminal.
 **The folder browser does not recognise the game.** Make sure you are in
 the folder that holds the game's program and data, not one above or
 below it. For Pure Mail it must have `PMAIL.EXE`, `OF_ADV2.INI` and
+`PACK\SCRIPT.DAT`; for Large PonPon, `MAINSYS.INI` and
 `PACK\SCRIPT.DAT`.
 
 **There is no sound.** VNRevival still runs without a sound device. Check

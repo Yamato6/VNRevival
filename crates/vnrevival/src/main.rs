@@ -542,4 +542,113 @@ mod tests {
         shoot(&canvas, "picker");
         let _ = std::fs::remove_dir_all(scratch);
     }
+
+    /// Goes through the interface with Large PonPon: menu, a new game
+    /// with its names, the game's options and the extras (needs
+    /// `LPP_GAME_DIR`; screenshots go to `$VNR_SHOT_DIR` as `lpp-*.png`).
+    #[test]
+    fn lpp_interface_tour() {
+        let Some(dir) = std::env::var_os("LPP_GAME_DIR") else {
+            eprintln!("LPP_GAME_DIR not set, skipping");
+            return;
+        };
+        let scratch = std::env::temp_dir().join(format!("vnr-lpp-tour-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        let options = LaunchOptions {
+            saves: Some(scratch.join("saves")),
+            mods: Some(scratch.join("mods")),
+            ..LaunchOptions::default()
+        };
+        let (info, session) = open(Path::new(&dir), &options).unwrap();
+        assert_eq!(info.engine, "lpp");
+        std::fs::create_dir_all(scratch.join("data")).unwrap();
+        std::fs::write(
+            scratch.join("data/settings.json"),
+            r#"{"unlock_all": true}"#,
+        )
+        .unwrap();
+        let Ok(font) = vnr_core::shell::load_font(None) else {
+            eprintln!("no font, skipping");
+            return;
+        };
+        let mut shell = Shell::new(
+            session,
+            font,
+            ShellOptions {
+                data_dir: Some(scratch.join("data")),
+                saves: options.saves.clone(),
+                font_file: None,
+            },
+        );
+        let mixer = Mixer::new(MIXER_CHANNELS);
+        let shots = std::env::var_os("VNR_SHOT_DIR");
+        let shoot = |canvas: &Canvas, name: &str| {
+            if let Some(out) = &shots {
+                canvas
+                    .save_png(&Path::new(out).join(format!("lpp-{name}.png")))
+                    .unwrap();
+            }
+        };
+        let click = |x, y| InputEvent::MouseDown {
+            button: MouseButton::Left,
+            x,
+            y,
+        };
+        let key = InputEvent::KeyDown;
+
+        let canvas = vnr_core::run_headless(&mut shell, &mixer, 3, &[]);
+        shoot(&canvas, "menu");
+        vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, click(600, 260))]);
+        assert!(shell.in_game());
+        // A new game asks for the names first.
+        let mut frames = 0;
+        while shell.text_input().is_none() {
+            vnr_core::run_headless(&mut shell, &mixer, 1, &[]);
+            frames += 1;
+            assert!(frames < 2000, "the names were not asked");
+        }
+        let canvas = vnr_core::run_headless(&mut shell, &mixer, 1, &[]);
+        shoot(&canvas, "names");
+        // More options than fit: the wheel shows the rest.
+        let canvas = vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, InputEvent::Wheel(-20))]);
+        shoot(&canvas, "names-more");
+        vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::Escape))]);
+        assert!(shell.text_input().is_none() && shell.in_game());
+        // Enter goes on until a message can be saved; at the first
+        // choice, down picks "skip the prologue".
+        let mut frames = 0;
+        while !shell.session().can_save() {
+            let go = [(0, key(Key::Down)), (1, key(Key::Enter))];
+            vnr_core::run_headless(&mut shell, &mixer, 20, &go);
+            frames += 20;
+            assert!(frames < 6000, "no message to save");
+        }
+        let canvas = vnr_core::run_headless(&mut shell, &mixer, 60, &[]);
+        shoot(&canvas, "game");
+
+        // The game's own options: names, PonPon mode, voices.
+        vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::F(4)))]);
+        let canvas = vnr_core::run_headless(&mut shell, &mixer, 2, &[(0, click(980, 160))]);
+        shoot(&canvas, "settings-game");
+        vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::Escape))]);
+        assert!(shell.in_game());
+
+        // Main menu (pause, 7th item), then the extras.
+        vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::Escape))]);
+        vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, click(600, 530))]);
+        assert!(!shell.in_game());
+        for (name, x, y) in [("gallery", 600, 390), ("viewer", 150, 250)] {
+            let canvas = vnr_core::run_headless(&mut shell, &mixer, 2, &[(0, click(x, y))]);
+            shoot(&canvas, name);
+        }
+        vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::Escape))]);
+        for (name, x) in [("music", 500), ("scenes", 700)] {
+            let canvas = vnr_core::run_headless(&mut shell, &mixer, 2, &[(0, click(x, 160))]);
+            shoot(&canvas, name);
+        }
+        let canvas = vnr_core::run_headless(&mut shell, &mixer, 300, &[(0, click(150, 250))]);
+        assert!(shell.in_game());
+        shoot(&canvas, "replay");
+        let _ = std::fs::remove_dir_all(scratch);
+    }
 }

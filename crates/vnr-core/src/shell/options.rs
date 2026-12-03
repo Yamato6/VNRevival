@@ -26,10 +26,15 @@ pub(super) struct OptionsScreen {
     pub(super) error: Option<String>,
     /// Asked by a new game.
     pub(super) asked: bool,
+    /// The first field shown, when there are more than fit.
+    top: usize,
 }
 
-/// Row `i`: a little tighter than the other tabs' rows, so six fit
-/// above the note and the buttons.
+/// Rows shown at once; the wheel scrolls through the rest.
+const VISIBLE: usize = 6;
+
+/// Row `i` on screen: a little tighter than the other tabs' rows, so six
+/// fit above the note and the buttons.
 fn option_row(i: usize) -> Rect {
     Rect::new(220, 204 + i as i32 * 56, 840, 50)
 }
@@ -53,9 +58,38 @@ impl OptionsScreen {
         self.focus.filter(|&i| !self.is_choice(i))
     }
 
+    /// Where the field being typed into is, for the input method.
+    pub(super) fn editing_rect(&self) -> Option<Rect> {
+        self.editing()
+            .map(|i| field_rect(i.saturating_sub(self.top)))
+    }
+
     /// Field `i` is picked from a list rather than typed.
     fn is_choice(&self, i: usize) -> bool {
         self.fields.get(i).is_some_and(|f| !f.choices.is_empty())
+    }
+
+    /// The fields on screen, in order.
+    fn shown(&self) -> std::ops::Range<usize> {
+        self.top..self.fields.len().min(self.top + VISIBLE)
+    }
+
+    /// Scrolls `by` rows (negative: up), within the fields.
+    fn scroll(&mut self, by: i32) {
+        let last = self.fields.len().saturating_sub(VISIBLE) as i32;
+        self.top = (self.top as i32 + by).clamp(0, last) as usize;
+    }
+
+    /// Scrolls so that the focused field shows.
+    fn reveal(&mut self) {
+        if let Some(i) = self.focus {
+            if i < self.top {
+                self.top = i;
+            } else if i >= self.top + VISIBLE {
+                self.top = i + 1 - VISIBLE;
+            }
+        }
+        self.scroll(0);
     }
 }
 
@@ -69,6 +103,7 @@ impl Shell {
             composition: String::new(),
             error: None,
             asked,
+            top: 0,
         })
     }
 
@@ -150,6 +185,7 @@ impl Shell {
             .iter()
             .any(|e| matches!(e, InputEvent::Text(_) | InputEvent::Composition(_)));
         let n = o.fields.len();
+        let focus = o.focus;
         for event in input {
             let composing = !o.composition.is_empty();
             match event {
@@ -203,6 +239,8 @@ impl Shell {
                         });
                     }
                 }
+                // The wheel turns up (positive) or down.
+                &InputEvent::Wheel(by) if !composing => o.scroll(-by),
                 InputEvent::KeyDown(key @ (Key::Left | Key::Right)) if !composing => {
                     if let Some(i) = o.focus.filter(|&i| o.is_choice(i)) {
                         self.cycle(o, i, *key == Key::Right);
@@ -223,10 +261,11 @@ impl Shell {
                         continue;
                     }
                     let tab = (0..self.tab_count()).find(|&t| super::tab_rect(t).contains((x, y)));
-                    if let Some(i) = (0..n).find(|&i| option_row(i).contains((x, y))) {
+                    let top = o.top;
+                    if let Some(i) = o.shown().find(|&i| option_row(i - top).contains((x, y))) {
                         o.focus = Some(i);
                         if o.is_choice(i) {
-                            let control = field_rect(i);
+                            let control = field_rect(i - top);
                             let back = x < control.x + control.w as i32 / 3;
                             self.cycle(o, i, !back);
                         }
@@ -260,6 +299,9 @@ impl Shell {
                 _ => {}
             }
         }
+        if o.focus != focus {
+            o.reveal();
+        }
         actions
     }
 
@@ -287,8 +329,9 @@ impl Shell {
             ui::heading(canvas, &mut self.font, panel, &title);
             self.draw_tabs(canvas, GAME_TAB);
         }
-        for (i, field) in o.fields.iter().enumerate() {
-            let row = option_row(i);
+        for i in o.shown() {
+            let field = &o.fields[i];
+            let row = option_row(i - o.top);
             let editing = o.focus == Some(i);
             ui::item(
                 canvas,
@@ -308,7 +351,7 @@ impl Shell {
                 ui::TEXT_SIZE,
                 theme::TEXT,
             );
-            let r = field_rect(i);
+            let r = field_rect(i - o.top);
             if !field.choices.is_empty() {
                 let value = (field.choices.iter())
                     .find(|(v, _)| *v == o.values[i])
@@ -355,7 +398,33 @@ impl Shell {
                 canvas.fill_rect(end + 1, r.y + 8, 2, r.h - 16, theme::TEXT);
             }
         }
-        let below = option_row(o.fields.len().max(1) - 1).bottom() + 12;
+        // More fields above or below.
+        let shown = o.shown();
+        let (first, last) = (option_row(0), option_row(shown.len().max(1) - 1));
+        let x = first.right() + 8;
+        if shown.start > 0 {
+            ui::label(
+                canvas,
+                &mut self.font,
+                x,
+                first.y + 12,
+                "▲",
+                ui::TEXT_SIZE,
+                theme::MUTED,
+            );
+        }
+        if shown.end < o.fields.len() {
+            ui::label(
+                canvas,
+                &mut self.font,
+                x,
+                last.y + 12,
+                "▼",
+                ui::TEXT_SIZE,
+                theme::MUTED,
+            );
+        }
+        let below = last.bottom() + 12;
         let note = match (&o.error, o.focus) {
             (Some(error), _) => Some((error.clone(), theme::ERROR)),
             (None, Some(i)) => o.fields[i].hint.clone().map(|h| (h, theme::MUTED)),
@@ -383,5 +452,56 @@ impl Shell {
         let defaults = self.strings.get("options.defaults").to_string();
         let state = State::of(defaults_rect().contains(self.mouse), true);
         ui::button(canvas, &mut self.font, defaults_rect(), &defaults, state);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn screen(n: usize) -> OptionsScreen {
+        let fields: Vec<GameOption> = (0..n)
+            .map(|i| GameOption {
+                id: format!("f{i}"),
+                label: format!("Field {i}"),
+                value: String::new(),
+                default: String::new(),
+                max_chars: 4,
+                hint: None,
+                choices: Vec::new(),
+            })
+            .collect();
+        OptionsScreen {
+            values: vec![String::new(); n],
+            fields,
+            focus: None,
+            composition: String::new(),
+            error: None,
+            asked: true,
+            top: 0,
+        }
+    }
+
+    /// More fields than fit scroll, and the focused one always shows.
+    #[test]
+    fn long_lists_scroll() {
+        let mut o = screen(10);
+        assert_eq!(o.shown(), 0..VISIBLE);
+        o.scroll(-1);
+        assert_eq!(o.top, 0);
+        o.scroll(100);
+        assert_eq!(o.shown(), 4..10);
+        o.focus = Some(1);
+        o.reveal();
+        assert_eq!(o.shown(), 1..7);
+        o.focus = Some(9);
+        o.reveal();
+        assert_eq!(o.shown(), 4..10);
+        // The input method goes where the field is on screen.
+        assert_eq!(o.editing_rect(), Some(field_rect(5)));
+        // A short list does not move.
+        let mut short = screen(3);
+        short.scroll(5);
+        assert_eq!(short.shown(), 0..3);
     }
 }

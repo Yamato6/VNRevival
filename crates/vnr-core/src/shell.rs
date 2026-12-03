@@ -665,7 +665,7 @@ impl Shell {
     /// near it.
     pub fn text_input(&self) -> Option<Rect> {
         match self.screens.last() {
-            Some(Screen::Options(o)) => o.editing().map(options::field_rect),
+            Some(Screen::Options(o)) => o.editing_rect(),
             _ => None,
         }
     }

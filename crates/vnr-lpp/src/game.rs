@@ -1601,7 +1601,9 @@ impl Game {
 
     fn draw_text_box(&mut self, canvas: &mut Surface) {
         let e = &mut self.engine;
-        if e.hidden || !e.window {
+        // `choice_start` closes the message window, but the choices show.
+        let choice = matches!(e.mode, Mode::Choice { .. });
+        if e.hidden || !(e.window || choice) {
             return;
         }
         let size = e.player.text_px();
@@ -2102,13 +2104,21 @@ impl Session for Game {
 
     fn scenes(&mut self) -> Vec<ReplayScene> {
         let scenes = self.scene_items().to_vec();
+        // Numbered within each heroine, as the interface shows the group
+        // before the title.
+        let mut counts = std::collections::HashMap::new();
         scenes
             .iter()
-            .map(|s| ReplayScene {
-                id: extras::scene_script(s.value),
-                title: s.title.clone(),
-                group: extras::group(&s.title),
-                unlocked: self.engine.global.flag(extras::scene_flag(s.value)),
+            .map(|s| {
+                let group = extras::group(&s.title);
+                let n = counts.entry(group.clone()).or_insert(0);
+                *n += 1;
+                ReplayScene {
+                    id: extras::scene_script(s.value),
+                    title: format!("{n:02}"),
+                    group,
+                    unlocked: self.engine.global.flag(extras::scene_flag(s.value)),
+                }
             })
             .collect()
     }
@@ -2294,9 +2304,18 @@ mod tests {
         assert_eq!(tracks[0].title, "オープニング");
         let scenes = game.scenes();
         assert_eq!(scenes.len(), 16);
+        let first = &scenes[0];
         assert_eq!(
-            (scenes[0].id.as_str(), scenes[0].group.as_str()),
-            ("F4026", "るり香")
+            (
+                first.id.as_str(),
+                first.group.as_str(),
+                first.title.as_str()
+            ),
+            ("F4026", "るり香", "01")
+        );
+        assert_eq!(
+            (scenes[1].group.as_str(), scenes[1].title.as_str()),
+            ("るり香", "02")
         );
         assert!(game.scene_thumbnail(0).is_some());
 
@@ -2329,5 +2348,154 @@ mod tests {
             (400, 300),
             |_, event| event == SessionEvent::ToMenu,
         );
+    }
+
+    /// Plays a route skipping, answering choices and screens with the
+    /// keyboard, until its ending: the choices, the map and the heart
+    /// menu all come up on the way. Screenshots of each go to
+    /// `$VNR_SHOT_DIR`. The route met nobody, so it ends without the staff
+    /// roll (`ENDING.OBJ` goes back to the title before `SROLL`).
+    #[test]
+    fn walks_a_route() {
+        let Some(mut game) = open() else {
+            eprintln!("LPP_GAME_DIR not set or no font, skipping");
+            return;
+        };
+        let mixer = Mixer::new(3);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        game.start(Start::NewGame).unwrap();
+        game.engine.player.skip_unread = true;
+        let mut seen: Vec<String> = Vec::new();
+        // Screens answered so far, the one on now and how long it has
+        // been up, and the times the heroine list came up since the map.
+        let (mut screens, mut current, mut since) = (0usize, None::<String>, 0u64);
+        let (mut downs, mut lists) = (0usize, 0usize);
+        let mut ended = false;
+        let mut shot = None;
+        for number in 0..40_000u64 {
+            let kind = match &game.engine.mode {
+                Mode::Screen { kind, .. } => Some(format!("{kind:?}")),
+                Mode::Choice { .. } => Some("Choice".to_string()),
+                Mode::Ended(why) => panic!("ended: {why}"),
+                _ => None,
+            };
+            if kind != current {
+                if let Some(k) = &kind {
+                    if !seen.contains(k) {
+                        shot = Some(format!("lpp_walk_{}", k.to_lowercase()));
+                        seen.push(k.clone());
+                    }
+                    match k.as_str() {
+                        "Map" => {
+                            lists = 0;
+                            // Yukari's phone number (`f199`): without it
+                            // the heart only says he does not know it.
+                            game.vm.vars.set_flag(199, true);
+                        }
+                        "Heart" => lists += 1,
+                        _ => {}
+                    }
+                } else {
+                    screens += 1;
+                }
+                current = kind.clone();
+                since = 0;
+                downs = 0;
+            }
+            since += 1;
+            assert!(
+                since < 2000,
+                "stuck on {current:?} at {:?}",
+                game.vm.position()
+            );
+            let mut input = Vec::new();
+            if !game.engine.skipping && !game.engine.fast_start {
+                input.push(InputEvent::KeyDown(Key::Control));
+            }
+            if let Some(k) = &current
+                && since % 8 == 0
+            {
+                if k == "Map" && screens % 3 == 0 {
+                    // The heart, which lists the heroines.
+                    input.push(click_at(90, 410));
+                } else if k == "Heart" && lists > 1 {
+                    // After one call, back to the map.
+                    input.push(InputEvent::KeyDown(Key::Left));
+                    input.push(InputEvent::KeyDown(Key::Enter));
+                } else if downs < screens % 4 {
+                    // Each screen moves a different number of times
+                    // before confirming, to see more of the game.
+                    input.push(InputEvent::KeyDown(Key::Down));
+                    downs += 1;
+                } else {
+                    input.push(InputEvent::KeyDown(Key::Enter));
+                }
+            }
+            let event = step(&mut game, &mixer, &mut canvas, number, &input);
+            // Once the screen is drawn.
+            if let Some(name) = shot.take() {
+                shoot(&canvas, &name);
+                if name.ends_with("choice") {
+                    // The choices' box darkens the scene.
+                    let (x, y, w, h) = choice_rect(0, 2, 30.0);
+                    let (px, py) = ((x + w as i32 / 2) as u32, (y + h as i32 / 2) as u32);
+                    let scene = game.engine.shown.canvas.pixel(px, py);
+                    assert_ne!(canvas.pixel(px, py), scene, "the choices are not drawn");
+                }
+            }
+            if event == SessionEvent::ToMenu {
+                let (script, _) = game.vm.position().unwrap();
+                assert_eq!(script, "ENDING");
+                ended = true;
+                break;
+            }
+        }
+        eprintln!("seen: {seen:?}");
+        assert!(ended, "the route did not end");
+        for kind in ["Choice", "Map", "Heart"] {
+            assert!(seen.iter().any(|s| s == kind), "{kind} not reached");
+        }
+    }
+
+    /// The staff roll waits for each page's time; a click skips the rest.
+    #[test]
+    fn staff_roll_waits_and_skips() {
+        let Some(mut game) = open() else {
+            eprintln!("LPP_GAME_DIR not set or no font, skipping");
+            return;
+        };
+        let mixer = Mixer::new(3);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        game.boot("SROLL").unwrap();
+        let mut number = 0;
+        let mut frame = |game: &mut Game, canvas: &mut Canvas, input: &[InputEvent]| {
+            step(game, &mixer, canvas, number, input);
+            number += 1;
+            number
+        };
+        // Page 1 waits 0x33f4 ms after page 0.
+        while !matches!(game.engine.mode, Mode::Roll { .. }) {
+            assert!(frame(&mut game, &mut canvas, &[]) < 600, "no staff roll");
+        }
+        let Mode::Roll { until } = game.engine.mode else {
+            unreachable!()
+        };
+        let start = game.engine.roll_start.unwrap();
+        assert_eq!(until - start, frames_for(ROLL_PAGE_MS));
+        while game.engine.frame < start + 300 {
+            frame(&mut game, &mut canvas, &[]);
+        }
+        shoot(&canvas, "lpp_staff_roll");
+        assert!(matches!(game.engine.mode, Mode::Roll { .. }));
+        // A click: the other pages go by at once.
+        frame(&mut game, &mut canvas, &[click_at(400, 300)]);
+        while !matches!(game.engine.mode, Mode::Ended(_)) {
+            assert!(
+                frame(&mut game, &mut canvas, &[]) < start + 3000,
+                "the skipped roll did not end: {:?}",
+                game.engine.mode
+            );
+        }
+        assert!(game.engine.roll_skipped);
     }
 }

@@ -57,6 +57,12 @@ impl Backend for Adv2 {
             }
             return Ok(None);
         };
+        // Other Overflow engines (Large PonPon's MAIN.EXE) also keep a
+        // PACK/SCRIPT.DAT, in another format: without OF_ADV2.INI, one that
+        // is not an ADV2 pack belongs to another backend.
+        if !has_ini && Pack::open(&script).is_err() {
+            return Ok(None);
+        }
 
         let title = TITLES
             .iter()
@@ -144,5 +150,15 @@ mod tests {
         let info = Adv2.detect(Path::new(&dir)).unwrap().expect("not detected");
         assert_eq!(info.title, "Pure Mail");
         assert_eq!(info.details[0], ("SCRIPT.DAT".into(), "385 entries".into()));
+    }
+
+    /// Large PonPon also has a PACK/SCRIPT.DAT, in another format.
+    #[test]
+    fn leaves_large_ponpon_to_its_backend() {
+        let Some(dir) = std::env::var_os("LPP_GAME_DIR") else {
+            eprintln!("LPP_GAME_DIR not set, skipping");
+            return;
+        };
+        assert!(Adv2.detect(Path::new(&dir)).unwrap().is_none());
     }
 }
