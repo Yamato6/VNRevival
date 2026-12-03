@@ -76,8 +76,9 @@ points at the install: `ADV2_GAME_DIR` for Pure Mail, `LPP_GAME_DIR` for
 Large PonPon. With `VNR_SHOT_DIR` set, some of them also save screenshots
 there (`interface_tour` and `lpp_interface_tour` go through the
 interface with each game; `walks_a_route` plays a Large PonPon route
-through its choices, map and heart menu, and `follows_the_guide` plays it
-to its five-heroine ending):
+through its choices, map and heart menu, `follows_the_guide` plays it
+to its five-heroine ending, and `routes_of_the_walkthrough` plays every
+route of a second walkthrough to its ending):
 
 ```sh
 ADV2_GAME_DIR="/path/to/PMAILDVD" LPP_GAME_DIR="/path/to/LPONPON" cargo test
@@ -227,14 +228,21 @@ mode, per-heroine pictures, voices) are VNRevival's game options.
 "New game" answers the title at once; the original title can be chosen
 too, and its load and extras buttons open VNRevival's. The gallery,
 music room and scene list are read from the original's extras scripts
-(`CGMODE`, `BGMMODE`, `HMODE`). The global flags (`f1024` and up) are
-kept across playthroughs in `global.json`, imported the first time from
-the original's `SAVEDATA` folder. Saves are VNRevival's own format.
+(`CGMODE`, `BGMMODE`, `HMODE`). The global flags (`f1024` and up) and
+the count of playthroughs finished (`b21`, which キリシマ's events need)
+are kept across playthroughs in `global.json`, imported the first time
+from the original's `SAVEDATA` folder. Saves are VNRevival's own format.
 
 `follows_the_guide` plays the five-heroine chart of a published
 walkthrough from the title to its ending: every heroine's epilogue and
-the staff roll. The other endings (one heroine at a time, and the bad
-ending's own lines) are not checked yet. Some voices the scripts ask for
+the staff roll. `routes_of_the_walkthrough` plays the twelve routes of
+another walkthrough, kept in `crates/vnr-lpp/tests/data/routes.txt`
+with the ending each one reaches: るり香, 美咲, ゆかり, キリシマ and かおり
+with and without a child, 桃里, メルチナ and the five heroines. On the
+map it goes where the guide says once the time has come and rests at
+home until then; it takes the guide's answers as they come. The endings
+not checked are さつき's (four playthroughs in a row), the head nurse's
+(random meetings) and the bad ending. Some voices the scripts ask for
 are not in `SOUND.DAT` (gaps in the numbering, as in the original's
 files); they are skipped with a warning.
 

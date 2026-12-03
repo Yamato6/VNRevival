@@ -574,9 +574,10 @@ impl Engine {
         })
     }
 
-    /// Keeps the global flags of the machine.
+    /// Keeps the global flags and the playthroughs finished.
     fn keep_globals(&mut self, vm: &Machine) {
-        if self.global.merge_block(&vm.vars.flags)
+        let new = self.global.merge_block(&vm.vars.flags);
+        if (self.global.merge_plays(&vm.vars.bytes) || new)
             && let Err(e) = self.global.store()
         {
             eprintln!("could not save the global flags: {e}");
@@ -1309,6 +1310,7 @@ impl Game {
         let config = self.engine.machine_config();
         let mut vm = defined_machine(&mut self.engine.assets, &config)?;
         self.engine.global.apply(&mut vm.vars.flags);
+        self.engine.global.apply_plays(&mut vm.vars.bytes);
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(1, |d| d.as_millis() as u32);
@@ -1370,6 +1372,7 @@ impl Game {
         vm.restore(&save.machine, &mut self.engine)?;
         vm.vars.config = config;
         self.engine.global.apply(&mut vm.vars.flags);
+        self.engine.global.apply_plays(&mut vm.vars.bytes);
         self.vm = vm;
         let original_title = self.engine.original_title;
         let e = &mut self.engine;
@@ -2685,7 +2688,6 @@ mod tests {
         game.engine.player.skip_unread = true;
         let mut answers: std::collections::VecDeque<&str> =
             ANSWERS.iter().chain(&LAST_ANSWERS).copied().collect();
-        let mut saturday = None;
         let mut keys = std::collections::VecDeque::new();
         let mut ending = None;
         let (mut current, mut since) = (None::<String>, 0u64);
@@ -2718,8 +2720,8 @@ mod tests {
                         kind: ScreenKind::Map,
                     } => {
                         let vars = &game.vm.vars;
-                        let week = vars.word(131);
-                        let day = (week - *saturday.get_or_insert(week)).rem_euclid(7) as usize;
+                        // `w131` is the day of the week, 1 on Saturday 11/27.
+                        let day = (vars.word(131) - 1).clamp(0, 6) as usize;
                         let half = vars.word(128);
                         let time = format!("{}:{:02}", (half / 2) % 12, (half % 2) * 30);
                         let Some(&(_, place)) = CHART[day].iter().find(|(t, _)| *t == time) else {
@@ -2787,5 +2789,395 @@ mod tests {
             );
         }
         assert!(game.engine.roll_start.is_some(), "no staff roll");
+    }
+
+    /// A step of a route from `tests/data/routes.txt`.
+    #[derive(Debug, Clone)]
+    enum RouteStep {
+        Map(i32),
+        Answer(String),
+    }
+
+    /// The step, and when the guide has it: half hours from 11/27 0:00 for
+    /// places, the start of the day for answers.
+    #[derive(Debug, Clone)]
+    struct Step {
+        at: Option<i32>,
+        what: RouteStep,
+    }
+
+    /// A route of `tests/data/routes.txt`.
+    struct Route {
+        name: String,
+        /// The ending flags, or the script it ends in.
+        ending: String,
+        steps: Vec<Step>,
+    }
+
+    /// The routes of `tests/data/routes.txt`.
+    fn routes() -> Vec<Route> {
+        let mut routes: Vec<Route> = Vec::new();
+        let mut last = 0;
+        for line in include_str!("../tests/data/routes.txt").lines() {
+            if line.starts_with('#') || line.trim().is_empty() {
+                continue;
+            }
+            if let Some(name) = line.strip_prefix("route ") {
+                routes.push(Route {
+                    name: name.to_string(),
+                    ending: String::new(),
+                    steps: Vec::new(),
+                });
+                last = 0;
+                continue;
+            }
+            if let Some(ending) = line.strip_prefix("ending ") {
+                routes.last_mut().unwrap().ending = ending.to_string();
+                continue;
+            }
+            let mut parts = line.splitn(4, ' ');
+            let (kind, day, time, what) = (
+                parts.next().unwrap(),
+                parts.next().unwrap(),
+                parts.next().unwrap(),
+                parts.next().unwrap(),
+            );
+            let day = day.parse::<i32>().ok();
+            let step = match kind {
+                "M" => {
+                    // The guide's 12-hour clock: 10:00 to 7:30 (p.m.). Two
+                    // places at one time are a slip for consecutive ones.
+                    let at = day.zip(time.split_once(':')).map(|(d, (h, m))| {
+                        let h: i32 = h.parse().unwrap();
+                        let h = if h < 8 { h + 12 } else { h };
+                        (d * 48 + h * 2 + m.parse::<i32>().unwrap() / 30).max(last + 1)
+                    });
+                    last = at.unwrap_or(last);
+                    Step {
+                        at,
+                        what: RouteStep::Map(what.parse().unwrap()),
+                    }
+                }
+                _ => Step {
+                    at: Some(day.unwrap_or(0) * 48),
+                    what: RouteStep::Answer(what.to_string()),
+                },
+            };
+            routes.last_mut().unwrap().steps.push(step);
+        }
+        routes
+    }
+
+    /// Full-width letters and signs as ASCII, dots as `.`, without spaces,
+    /// to compare the guide's answers with the game's.
+    fn fold(text: &str) -> String {
+        text.chars()
+            .filter(|c| !c.is_whitespace())
+            .map(|c| match c {
+                '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap(),
+                '・' => '.',
+                c => c,
+            })
+            .collect::<String>()
+            .replace('…', "...")
+            .replace("こと", "事")
+    }
+
+    /// How much `answer` reads like `option`: 1 when it is part of it, 0
+    /// when their numbers differ, else the share of characters in common,
+    /// in order.
+    fn likeness(answer: &str, option: &str) -> f32 {
+        let (a, o) = (fold(answer), fold(option));
+        if o.contains(&a) {
+            return 1.0;
+        }
+        // "2時間" is not "1時間".
+        let digits = |t: &str| t.chars().filter(char::is_ascii_digit).collect::<String>();
+        if digits(&a) != digits(&o) {
+            return 0.0;
+        }
+        let (a, o): (Vec<char>, Vec<char>) = (a.chars().collect(), o.chars().collect());
+        let mut table = vec![vec![0usize; o.len() + 1]; a.len() + 1];
+        for i in 0..a.len() {
+            for j in 0..o.len() {
+                table[i + 1][j + 1] = if a[i] == o[j] {
+                    table[i][j] + 1
+                } else {
+                    table[i][j + 1].max(table[i + 1][j])
+                };
+            }
+        }
+        2.0 * table[a.len()][o.len()] as f32 / (a.len() + o.len()).max(1) as f32
+    }
+
+    /// How a route ended.
+    #[derive(Debug)]
+    struct Outcome {
+        /// The `ENDING.OBJ` flags set (see [`ENDING_FLAGS`]).
+        ending: Option<Vec<usize>>,
+        roll: bool,
+        /// Steps never used, and what the run did on its own.
+        left: usize,
+        log: Vec<String>,
+        /// The scripts the run went through, and the last lines it showed.
+        scripts: Vec<String>,
+        last: Vec<String>,
+    }
+
+    /// The flags `EPI1`, `EPI2` and `ENDING` choose their blocks by.
+    const ENDING_FLAGS: [usize; 27] = [
+        470, 471, 472, 473, 474, 475, 476, 477, 478, 479, 480, 481, 482, 483, 484, 485, 486, 487,
+        488, 489, 554, 561, 562, 563, 564, 565, 10,
+    ];
+
+    /// The rests at home, in half hours.
+    const RESTS: [(&str, i32); 4] = [("3時間", 6), ("2時間", 4), ("1時間", 2), ("30分", 1)];
+
+    /// Plays `steps` from a new game to the ending, with `finished`
+    /// playthroughs before it. On the map it goes
+    /// where the next place says once its time has come, resting at home
+    /// until then; at a choice it takes the first pending answer that fits.
+    fn play_route(steps: &[Step], finished: u8) -> Option<Outcome> {
+        let mut game = open()?;
+        let mut bytes = vec![0; 512];
+        bytes[crate::system::PLAYS_BYTE] = finished;
+        game.engine.global.merge_plays(&bytes);
+        let mixer = Mixer::new(3);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        game.start(Start::NewGame).unwrap();
+        game.engine.player.skip_unread = true;
+        let mut done = vec![false; steps.len()];
+        let mut log = Vec::new();
+        let mut keys = std::collections::VecDeque::new();
+        let mut ending = None;
+        let (mut current, mut since) = (None::<String>, 0u64);
+        let is_map = |i: usize| matches!(steps[i].what, RouteStep::Map(_));
+        let (mut scripts, mut last) = (Vec::<String>::new(), Vec::<String>::new());
+        for number in 0..400_000u64 {
+            let kind = match &game.engine.mode {
+                Mode::Screen { kind, .. } => Some(format!("{kind:?}")),
+                Mode::Choice { .. } => Some("Choice".to_string()),
+                Mode::Ended(why) => panic!("ended: {why}"),
+                _ => None,
+            };
+            if kind != current {
+                current = kind.clone();
+                since = 0;
+            }
+            since += 1;
+            assert!(
+                since < 2000,
+                "stuck on {current:?} at {:?}",
+                game.vm.position()
+            );
+            let mut input = Vec::new();
+            if !game.engine.skipping && !game.engine.fast_start {
+                input.push(InputEvent::KeyDown(Key::Control));
+            }
+            let vars = &game.vm.vars;
+            let now = (vars.word(131) - 1).clamp(0, 6) * 48 + vars.word(128);
+            // The next place to go, and the one after it.
+            let mut places = (0..steps.len()).filter(|&i| is_map(i) && !done[i]);
+            let (place, after) = (places.next(), places.next());
+            if since == 8 {
+                match &game.engine.mode {
+                    Mode::Screen {
+                        menu,
+                        kind: ScreenKind::Map,
+                    } => {
+                        // Answers of past days the game never asked for.
+                        for i in 0..steps.len() {
+                            if !done[i] && !is_map(i) && steps[i].at.unwrap() + 48 <= now {
+                                log.push(format!("{now}: not asked: {:?}", steps[i].what));
+                                done[i] = true;
+                            }
+                        }
+                        // Of the places whose time has come, the last.
+                        let due = |i: Option<usize>| {
+                            i.is_some_and(|i| steps[i].at.is_none_or(|at| at <= now))
+                        };
+                        let mut place = place;
+                        let pending: Vec<usize> = (0..steps.len())
+                            .filter(|&i| is_map(i) && !done[i])
+                            .collect();
+                        let mut rest = pending.into_iter().skip(1);
+                        while due(place) {
+                            let later = rest.next();
+                            if !due(later) || later.is_some_and(|i| steps[i].at.is_none()) {
+                                break;
+                            }
+                            let i = place.unwrap();
+                            log.push(format!("{now}: missed {:?}", steps[i]));
+                            done[i] = true;
+                            place = later;
+                        }
+                        let value = match place.filter(|&i| due(Some(i))) {
+                            Some(i) => {
+                                // Answers before this place are past.
+                                for j in 0..i {
+                                    if !done[j] && steps[j].at.unwrap_or(0) < now - now % 48 {
+                                        log.push(format!("{now}: not asked: {:?}", steps[j].what));
+                                        done[j] = true;
+                                    }
+                                }
+                                done[i] = true;
+                                let RouteStep::Map(value) = steps[i].what else {
+                                    unreachable!()
+                                };
+                                value
+                            }
+                            None => {
+                                log.push(format!("{now}: home"));
+                                0
+                            }
+                        };
+                        if std::env::var_os("LPP_ROUTE_TRACE").is_some() {
+                            let w130 = game.vm.vars.word(130);
+                            let w64: Vec<i32> = (64..=69).map(|w| game.vm.vars.word(w)).collect();
+                            log.push(format!(
+                                "{now}: go {value} (w130 {w130}, w64.. {w64:?}) after {scripts:?}"
+                            ));
+                            scripts.clear();
+                        }
+                        let item = menu.items.iter().find(|i| i.value == value).unwrap();
+                        let (x, y, w, h) = item.hit;
+                        input.push(click_at(x + w as i32 / 2, y + h as i32 / 2));
+                    }
+                    Mode::Choice { items, .. } => {
+                        let texts: Vec<&str> = items.iter().map(|i| i.text.as_str()).collect();
+                        // Pending answers up to the place after the next.
+                        let until = after.unwrap_or(steps.len());
+                        let found = (0..until)
+                            .filter(|&i| !done[i] && !is_map(i))
+                            .find_map(|i| {
+                                let RouteStep::Answer(a) = &steps[i].what else {
+                                    unreachable!()
+                                };
+                                let at = texts.iter().position(|t| likeness(a, t) >= 0.75)?;
+                                Some((i, at))
+                            });
+                        let at = match found {
+                            Some((i, at)) => {
+                                done[i] = true;
+                                log.push(format!(
+                                    "{now}: {texts:?}: {} (w130 {})",
+                                    texts[at],
+                                    game.vm.vars.word(130)
+                                ));
+                                at
+                            }
+                            None => {
+                                // At home: out when the next place is due,
+                                // else the longest rest that is not too long.
+                                let wait = place.and_then(|i| steps[i].at).map(|at| at - now);
+                                let rest = RESTS.iter().find_map(|&(name, half)| {
+                                    let at = texts.iter().position(|t| fold(t).contains(name))?;
+                                    wait.is_some_and(|w| w >= half).then_some(at)
+                                });
+                                let out = texts.iter().position(|t| *t == "出かける");
+                                let neutral = texts.iter().position(|t| t.contains("寄らない"));
+                                let at = rest.or(out).or(neutral).unwrap_or(0);
+                                log.push(format!(
+                                    "{now}: {texts:?} not in the guide: {}",
+                                    texts[at]
+                                ));
+                                at
+                            }
+                        };
+                        keys = std::iter::repeat_n(Key::Down, at)
+                            .chain([Key::Enter])
+                            .collect();
+                        if let Mode::Choice { hover, .. } = &mut game.engine.mode {
+                            *hover = Some(0);
+                        }
+                    }
+                    Mode::Screen { .. } => input.push(InputEvent::KeyDown(Key::Enter)),
+                    _ => {}
+                }
+            }
+            if since > 8
+                && let Some(key) = keys.pop_front()
+            {
+                input.push(InputEvent::KeyDown(key));
+            }
+            let event = step(&mut game, &mixer, &mut canvas, number, &input);
+            let script = game.vm.vars.script_name();
+            if scripts.last().is_none_or(|s| *s != script) {
+                scripts.push(script);
+            }
+            if let Mode::Message { page, .. } = &game.engine.mode
+                && last.last().is_none_or(|t| *t != page.text)
+            {
+                last.push(page.text.clone());
+                if last.len() > 6 {
+                    last.remove(0);
+                }
+            }
+            if game.vm.vars.script_name() == "ENDING" && ending.is_none() {
+                let set = ENDING_FLAGS
+                    .iter()
+                    .copied()
+                    .filter(|&f| game.vm.vars.flag(f));
+                ending = Some(set.collect());
+            }
+            if event == SessionEvent::ToMenu {
+                for (i, step) in steps.iter().enumerate().filter(|&(i, _)| !done[i]) {
+                    log.push(format!("left {i}: {step:?}"));
+                }
+                return Some(Outcome {
+                    ending,
+                    roll: game.engine.roll_start.is_some(),
+                    left: done.iter().filter(|d| !**d).count(),
+                    log,
+                    scripts: scripts.split_off(scripts.len().saturating_sub(8)),
+                    last,
+                });
+            }
+        }
+        let left = steps.iter().zip(&done).find(|(_, d)| !**d);
+        panic!("the route did not end; next: {left:?}");
+    }
+
+    /// Plays every route of the second walkthrough (`tests/data/routes.txt`)
+    /// to its ending. `LPP_ROUTE` plays one; `LPP_ROUTE_TRACE` logs every
+    /// move.
+    #[test]
+    fn routes_of_the_walkthrough() {
+        let only = std::env::var("LPP_ROUTE").ok();
+        for (finished, route) in routes().into_iter().enumerate() {
+            if only.as_ref().is_some_and(|o| *o != route.name) {
+                continue;
+            }
+            let Some(outcome) = play_route(&route.steps, finished as u8) else {
+                return;
+            };
+            let name = &route.name;
+            eprintln!(
+                "== {name}: {:?} roll {} left {}",
+                outcome.ending, outcome.roll, outcome.left
+            );
+            for line in &outcome.log {
+                eprintln!("   {line}");
+            }
+            eprintln!("   scripts {:?}", outcome.scripts);
+            for line in &outcome.last {
+                eprintln!("   > {}", line.replace('\n', " "));
+            }
+            assert_eq!(outcome.left, 0, "{name}: steps never used");
+            if route.ending.starts_with(|c: char| c.is_ascii_digit()) {
+                let ending = outcome.ending.as_ref().map(|flags| {
+                    flags
+                        .iter()
+                        .map(|f| f.to_string())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                });
+                assert_eq!(ending.as_deref(), Some(route.ending.as_str()), "{name}");
+                assert!(outcome.roll, "{name}: no staff roll");
+            } else {
+                assert_eq!(outcome.ending, None, "{name}");
+                assert_eq!(outcome.scripts.last(), Some(&route.ending), "{name}");
+            }
+        }
     }
 }

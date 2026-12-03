@@ -7,6 +7,13 @@
 //! and every load ORs that copy back (`Ini_LoadMainSys` `0x413a30`, save
 //! reading `0x4150d0`). VNRevival keeps the copy in `global.json`, imported
 //! once from the original's `SAVEDATA/SAVEDATAnn.DAT`.
+//!
+//! **Endings seen.** `ENDING.OBJ` counts the playthroughs finished in
+//! `b21` (up to 100), and キリシマ's events want at least one. The original
+//! keeps the count in the automatic save, file 99: reading that file takes
+//! its byte `0x215` (`b21`), and reading any file puts it back into the
+//! variables (`0x4150d0`). It reads every file at start-up, so a new game
+//! has it too. VNRevival keeps it in `global.json` with the flags.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -21,10 +28,25 @@ const GLOBAL_LEN: usize = GLOBAL_END - GLOBAL_START;
 /// Where the variable block starts in an original save file.
 const SAVE_BLOCK: usize = 0x20;
 
+/// `b21`, the playthroughs finished, and where the original keeps it.
+pub const PLAYS_BYTE: usize = 21;
+const PLAYS_OFFSET: usize = 0x200 + PLAYS_BYTE;
+const AUTOSAVE: &str = "SAVEDATA99.DAT";
+
+/// `global.json`: the flags, and the playthroughs finished. Older files
+/// hold only the flags.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum Stored {
+    Both { flags: Vec<u8>, plays: u8 },
+    Flags(Vec<u8>),
+}
+
 /// The global flags.
 #[derive(Debug, Clone)]
 pub struct GlobalFlags {
     bytes: Vec<u8>,
+    plays: u8,
     path: Option<PathBuf>,
     dirty: bool,
 }
@@ -33,6 +55,7 @@ impl Default for GlobalFlags {
     fn default() -> Self {
         Self {
             bytes: vec![0; GLOBAL_LEN],
+            plays: 0,
             path: None,
             dirty: false,
         }
@@ -47,11 +70,18 @@ impl GlobalFlags {
             path: Some(path.clone()),
             ..Self::default()
         };
-        let stored: Option<Vec<u8>> = fs::read(&path)
+        let stored: Option<Stored> = fs::read(&path)
             .ok()
             .and_then(|d| serde_json::from_slice(&d).ok());
         match stored {
-            Some(bytes) => {
+            Some(Stored::Both {
+                flags: bytes,
+                plays,
+            }) => {
+                flags.merge(&bytes);
+                flags.plays = plays;
+            }
+            Some(Stored::Flags(bytes)) => {
                 flags.merge(&bytes);
             }
             None => {
@@ -82,6 +112,11 @@ impl GlobalFlags {
                 && data.len() >= SAVE_BLOCK + GLOBAL_END
             {
                 self.merge(&data[SAVE_BLOCK + GLOBAL_START..SAVE_BLOCK + GLOBAL_END]);
+                if name == AUTOSAVE
+                    && let Some(&plays) = data.get(SAVE_BLOCK + PLAYS_OFFSET)
+                {
+                    self.plays = plays;
+                }
             }
         }
     }
@@ -105,6 +140,30 @@ impl GlobalFlags {
         flags
             .get(GLOBAL_START..GLOBAL_END)
             .is_some_and(|g| self.merge(g))
+    }
+
+    /// Takes the playthroughs finished from `b21` of the machine;
+    /// returns whether the count grew.
+    pub fn merge_plays(&mut self, bytes: &[u8]) -> bool {
+        let plays = bytes.get(PLAYS_BYTE).copied().unwrap_or(0);
+        let new = plays > self.plays;
+        if new {
+            self.plays = plays;
+            self.dirty = true;
+        }
+        new
+    }
+
+    /// Puts the playthroughs finished into `b21`.
+    pub fn apply_plays(&self, bytes: &mut [u8]) {
+        if let Some(b) = bytes.get_mut(PLAYS_BYTE) {
+            *b = self.plays;
+        }
+    }
+
+    /// The playthroughs finished.
+    pub fn plays(&self) -> u8 {
+        self.plays
     }
 
     /// ORs the global flags into a whole flag block.
@@ -131,7 +190,11 @@ impl GlobalFlags {
         if !self.dirty {
             return Ok(());
         }
-        write_json(path, &self.bytes)?;
+        let stored = Stored::Both {
+            flags: self.bytes.clone(),
+            plays: self.plays,
+        };
+        write_json(path, &stored)?;
         self.dirty = false;
         Ok(())
     }
@@ -268,20 +331,44 @@ mod tests {
         // Not global: f8.
         slot[SAVE_BLOCK + 1] = 1;
         fs::write(saves.join("SAVEDATA03.DAT"), &slot).unwrap();
+        // Two endings seen, kept by the automatic save only.
+        slot[SAVE_BLOCK + PLAYS_OFFSET] = 2;
+        fs::write(saves.join("SAVEDATA99.DAT"), &slot).unwrap();
+        slot[SAVE_BLOCK + PLAYS_OFFSET] = 7;
+        fs::write(saves.join("SAVEDATA04.DAT"), &slot).unwrap();
         let mut flags = GlobalFlags::open(dir.join("global.json"), Some(&saves));
         assert!(flags.flag(4000));
+        assert_eq!(flags.plays(), 2);
         assert!(!flags.flag(8) && !flags.flag(4001));
 
         let mut block = vec![0u8; 512];
         block[0x80] = 0b10;
         assert!(flags.merge_block(&block));
         assert!(!flags.merge_block(&block));
+        let mut bytes = vec![0u8; 512];
+        bytes[PLAYS_BYTE] = 3;
+        assert!(flags.merge_plays(&bytes));
+        bytes[PLAYS_BYTE] = 1;
+        assert!(!flags.merge_plays(&bytes));
         flags.store().unwrap();
         let again = GlobalFlags::open(dir.join("global.json"), None);
         assert!(again.flag(1025) && again.flag(4000));
+        assert_eq!(again.plays(), 3);
         let mut fresh = vec![0u8; 512];
         again.apply(&mut fresh);
         assert_eq!((fresh[0x80], fresh[500]), (0b10, 1));
+        let mut fresh = vec![0u8; 512];
+        again.apply_plays(&mut fresh);
+        assert_eq!(fresh[PLAYS_BYTE], 3);
+
+        // The first format: the flags alone.
+        fs::write(
+            dir.join("old.json"),
+            serde_json::to_vec(&vec![1u8; GLOBAL_LEN]).unwrap(),
+        )
+        .unwrap();
+        let old = GlobalFlags::open(dir.join("old.json"), None);
+        assert!(old.flag(1024) && old.plays() == 0);
         fs::remove_dir_all(dir).unwrap();
     }
 
