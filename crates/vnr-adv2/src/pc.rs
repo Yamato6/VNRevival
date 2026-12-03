@@ -10,16 +10,16 @@
 //! |---|---|---|
 //! | `a0`, `a2`, `a4` | add a chat line and wait for a click | handlers `0x422e10`, `0x422e90`, `0x422f10`; runs of up to 113 lines |
 //! | `a1` | clear the chat log | `0x409c50` |
-//! | `a3` | show the chat log (last 15 rows, text from x = 80) | `0x40a120` |
+//! | `a3` | show the chat log (last 15 rows, text from x = 80, drawn twice as large) | `0x40a120`, `0x40a370` |
 //! | `b2`, `b0` | add a mail line (style 1: subject, sender, date) | `0x422f80`, `0x422ff0` |
 //! | `b3` | open the mail window (x, y, w, h, text size, line gap) and wait for a click | `0x423080`; `b1` always follows |
 //! | `b1` | close the mail window and forget its lines | `0x423070` |
 //! | `c2` | add a letter paragraph | `0x423130` |
-//! | `c3` | show letter paragraph *n* | data |
+//! | `c3` | show letter paragraph *n* on a white page | `0x413250` |
 //! | `c1` | close the letter | `0x423220` |
 //! | `33` | pop-up animation by number at x, y | `0x423960` (name table) |
 //! | `34` | text label: text, x, y, w, h, character size, line gap | `0x4235b0` (10 slots) |
-//! | `50` | taskbar clock | `0x423530` |
+//! | `50` | taskbar clock, from the `MNUM` pictures | `0x423530`, `0x415440` |
 //!
 //! `sys 32` places shortcut icons of other installed games on the
 //! desktop (found through the registry); it is ignored.
@@ -31,11 +31,43 @@ use vnr_core::{Canvas, Color, Font, Sprite, TextStyle};
 
 /// Rows the chat window shows.
 pub const CHAT_ROWS: usize = 15;
-const CHAT_LEFT: f32 = 80.0;
-const CHAT_RIGHT: f32 = 796.0;
-const CHAT_TOP: f32 = 4.0;
-const CHAT_SIZE: f32 = 18.0;
-const CHAT_LINE: f32 = 24.0;
+/// The chat (`0x40a120`): the tenth character style at 10 pixels, drawn
+/// twice as large, its rows 24 pixels apart from (80, 4) and wrapped at
+/// 640 pixels.
+const CHAT_LEFT: i32 = 80;
+const CHAT_TOP: i32 = 4;
+const CHAT_SIZE: f32 = 10.0;
+const CHAT_LINE: i32 = 24;
+pub const CHAT_WIDTH: f32 = 320.0;
+/// Labels, mails and letters use font slot 30 (`0x415800`): ＭＳ Ｐゴシック
+/// in black, without shadow.
+const INK: Color = Color::BLACK;
+/// Mail window (`0x419a60`): the frame is 273 pixels wide at x = 352; its
+/// top is 50 high, each row of text adds a middle piece and the bottom
+/// closes it. The first
+/// three lines (subject, sender, date) go in the title fields at
+/// 5 pixels.
+const MAIL_X: i32 = 352;
+const MAIL_TOP: i32 = 50;
+const MAIL_HEADER: [(i32, i32); 3] = [(384, -34), (371, -24), (568, -34)];
+const MAIL_HEADER_SIZE: f32 = 5.0;
+const MAIL_ROWS: usize = 60;
+/// Letters (`0x413060`, `0x413250`): 28-pixel text from x = 84 wrapped at
+/// 632, 12 pixels between rows and 48 between paragraphs, on white.
+const LETTER_LEFT: f32 = 84.0;
+const LETTER_WIDTH: f32 = 632.0;
+const LETTER_SIZE: f32 = 28.0;
+const LETTER_GAP: f32 = 12.0;
+const LETTER_SPACING: f32 = 48.0;
+/// Taskbar clock (`0x415440`): pictures of its first six characters at
+/// these x, at y = 585, ten pixels high.
+const CLOCK_X: [i32; 6] = [692, 704, 718, 735, 747, 762];
+const CLOCK_Y: i32 = 585;
+/// The clock's pictures (`0x415370`): digits 0–9, AM, PM and the colon.
+pub const CLOCK_DIGITS: [&str; 13] = [
+    "mnum0", "mnum1", "mnum2", "mnum3", "mnum4", "mnum5", "mnum6", "mnum7", "mnum8", "mnum9",
+    "mnum_a", "mnum_p", "mnum_c",
+];
 /// Most text labels at once (`sys 34`).
 pub const MAX_LABELS: usize = 10;
 
@@ -104,8 +136,17 @@ pub struct PcView {
     pub mail: Option<Mail>,
     /// The letter paragraph on screen.
     pub letter: Option<String>,
+    /// Every paragraph of that letter and which one is on screen; the
+    /// ones around it show faded above and below.
+    #[serde(default)]
+    pub letter_pages: Vec<String>,
+    #[serde(default)]
+    pub letter_page: usize,
     pub labels: Vec<Label>,
     pub clock: Option<String>,
+    /// The clock's pictures ([`CLOCK_DIGITS`]); not saved, loaded again.
+    #[serde(skip)]
+    pub digits: Vec<Option<Arc<Sprite>>>,
 }
 
 /// A pop-up animation (`sys 33`).
@@ -137,15 +178,6 @@ impl Popup {
             step.min(n - 1)
         };
         canvas.draw(&self.frames[i as usize], self.at.0, self.at.1, 255);
-    }
-}
-
-/// Text colour of a chat or mail line on the white windows.
-fn ink(style: i32) -> Color {
-    match style {
-        1 => Color::rgb(90, 90, 110),
-        2 => Color::rgb(20, 40, 150),
-        _ => Color::rgb(150, 20, 40),
     }
 }
 
@@ -182,112 +214,246 @@ pub fn tail_rows(
     out
 }
 
+/// The rows of `text` wrapped at `width`, each with whether it is
+/// justified: rows broken by the width are, the last of a paragraph is
+/// not.
+fn justified_rows(font: &mut Font, text: &str, size: f32, width: f32) -> Vec<(String, bool)> {
+    let mut rows = Vec::new();
+    for paragraph in text.split('\n') {
+        let wrapped = font.wrap(paragraph, size, width);
+        let last = wrapped.len().saturating_sub(1);
+        rows.extend(
+            wrapped
+                .into_iter()
+                .enumerate()
+                .map(|(i, row)| (row, i < last)),
+        );
+    }
+    rows
+}
+
+/// Draws a row; a justified one spreads what is left of `width` between
+/// its characters, the `k`-th of `n` moving by `k × left / n` pixels
+/// (`0x41afc0`).
+fn draw_row(
+    canvas: &mut Canvas,
+    font: &mut Font,
+    (x, y): (f32, f32),
+    row: &str,
+    justify: Option<f32>,
+    style: TextStyle,
+) {
+    let Some(width) = justify else {
+        font.draw_line(canvas, x, y, row, style);
+        return;
+    };
+    let n = row.chars().count() as f32;
+    let left = (width - font.measure(row, style.size)).max(0.0);
+    // The pen without the spreading.
+    let mut pen = x;
+    let mut buf = [0u8; 4];
+    for (k, c) in row.chars().enumerate() {
+        let shift = (k as f32 * left / n).floor();
+        let c = c.encode_utf8(&mut buf);
+        pen = font.draw_line(canvas, pen + shift, y, c, style) - shift;
+    }
+}
+
+/// Draws a chat row as the engine does (`0x40a370`): each character
+/// rendered without smoothing at 10 pixels, every pixel then doubled, the
+/// lower copy at half strength, and a shadow 2 pixels down and right.
+fn draw_doubled(canvas: &mut Canvas, font: &mut Font, x: i32, y: i32, row: &str, bold: bool) {
+    let w = (font.measure(row, CHAT_SIZE) + 4.0).ceil() as u32;
+    let h = (CHAT_SIZE * 1.5).ceil() as u32;
+    let mut small = Canvas::new(w, h);
+    small.clear(Color::BLACK);
+    let style = TextStyle {
+        bold,
+        ..plain(CHAT_SIZE, Color::WHITE)
+    };
+    font.draw_line(&mut small, 0.0, 0.0, row, style);
+    let (dw, dh) = (w as usize * 2, h as usize * 2);
+    let mut mask = vec![0u8; dw * dh];
+    for sy in 0..h as usize {
+        for sx in 0..w as usize {
+            let on = if small.pixel(sx as u32, sy as u32).r >= 128 {
+                255
+            } else {
+                0
+            };
+            for dx in 0..2 {
+                mask[2 * sy * dw + 2 * sx + dx] = on;
+                mask[(2 * sy + 1) * dw + 2 * sx + dx] = on / 2;
+            }
+        }
+    }
+    let (dw, dh) = (dw as u32, dh as u32);
+    canvas.draw_mask(dw, dh, &mask, x + 2, y + 2, Color::BLACK);
+    canvas.draw_mask(dw, dh, &mask, x, y, Color::BLACK);
+}
+
 impl PcView {
     /// Drops everything a new background clears.
     pub fn clear(&mut self) {
         *self = Self::default();
     }
 
-    pub fn draw(&self, canvas: &mut Canvas, font: &mut Font) {
+    /// Draws the PC; `chat_font` is the chat's fixed-width font.
+    pub fn draw(&self, canvas: &mut Canvas, font: &mut Font, chat_font: Option<&mut Font>) {
         if let Some(chat) = &self.chat {
-            let rows = tail_rows(font, chat, CHAT_SIZE, CHAT_RIGHT - CHAT_LEFT, CHAT_ROWS);
-            for (i, (style, row)) in rows.iter().enumerate() {
-                let y = CHAT_TOP + i as f32 * CHAT_LINE;
-                font.draw_line(canvas, CHAT_LEFT, y, row, plain(CHAT_SIZE, ink(*style)));
+            let chat_font = chat_font.unwrap_or(&mut *font);
+            let rows = tail_rows(chat_font, chat, CHAT_SIZE, CHAT_WIDTH, CHAT_ROWS);
+            for (i, (_, row)) in rows.iter().enumerate() {
+                let y = CHAT_TOP + i as i32 * CHAT_LINE;
+                draw_doubled(canvas, chat_font, CHAT_LEFT, y, row, true);
             }
         }
         for label in &self.labels {
-            let (x, y, w, h) = label.rect;
-            let mut top = y as f32;
-            for row in font.wrap(&label.text, label.size, w as f32) {
-                if top + label.size > (y + h as i32) as f32 + 1.0 {
-                    break;
-                }
-                font.draw_line(
+            let (x, y, w, _) = label.rect;
+            let rows = justified_rows(font, &label.text, label.size, w as f32);
+            for (i, (row, justify)) in rows.iter().take(MAX_LABELS).enumerate() {
+                let top = y as f32 + i as f32 * (label.size + label.gap);
+                let justify = justify.then_some(w as f32);
+                draw_row(
                     canvas,
-                    x as f32,
-                    top,
-                    &row,
-                    plain(label.size, Color::rgb(16, 16, 16)),
+                    font,
+                    (x as f32, top),
+                    row,
+                    justify,
+                    plain(label.size, INK),
                 );
-                top += label.size + label.gap;
             }
         }
         if let Some(mail) = &self.mail {
             mail.draw(canvas, font);
         }
         if let Some(letter) = &self.letter {
-            let size = 22.0;
-            let rows = font.wrap(letter, size, 640.0);
-            let height = rows.len() as f32 * 34.0;
-            let mut top = ((600.0 - height) / 2.0).max(20.0);
-            for row in rows {
-                font.draw_line(canvas, 80.0, top, &row, plain(size, Color::rgb(30, 30, 30)));
-                top += 34.0;
-            }
+            self.draw_letter(canvas, font, letter);
         }
         if let Some(clock) = &self.clock {
-            font.draw_line(canvas, 706.0, 584.0, clock, plain(12.0, Color::WHITE));
+            self.draw_clock(canvas, clock);
         }
+    }
+
+    /// The paragraph centred on a white page, with as many of the ones
+    /// before and after it as fit; the margins fade to white towards
+    /// the edges (`0x413250`, `ColOffset`).
+    fn draw_letter(&self, canvas: &mut Canvas, font: &mut Font, letter: &str) {
+        let line = LETTER_SIZE + LETTER_GAP;
+        let rows =
+            |font: &mut Font, text: &str| justified_rows(font, text, LETTER_SIZE, LETTER_WIDTH);
+        canvas.fill_rect(0, 0, 800, 600, Color::WHITE);
+        let current = rows(font, letter);
+        let height = current.len() as f32 * line;
+        let margin = ((600.0 - height) / 2.0).floor().max(0.0);
+        let mut placed = vec![(margin, current)];
+        let pages = &self.letter_pages;
+        let page = self.letter_page.min(pages.len());
+        // Before, going up.
+        let mut above = margin;
+        for text in pages[..page].iter().rev() {
+            let r = rows(font, text);
+            let h = r.len() as f32 * line;
+            if above <= h + LETTER_SPACING {
+                break;
+            }
+            above -= h + LETTER_SPACING;
+            placed.push((above, r));
+        }
+        // After, going down.
+        let mut below = margin + height;
+        for text in pages.iter().skip(page + 1) {
+            let r = rows(font, text);
+            let h = r.len() as f32 * line;
+            if 600.0 - below <= h + LETTER_SPACING {
+                break;
+            }
+            placed.push((below + LETTER_SPACING, r));
+            below += h + LETTER_SPACING;
+        }
+        for (top, rows) in placed {
+            for (i, (row, justify)) in rows.iter().enumerate() {
+                let y = top + i as f32 * line;
+                let justify = justify.then_some(LETTER_WIDTH);
+                let style = plain(LETTER_SIZE, INK);
+                draw_row(canvas, font, (LETTER_LEFT, y), row, justify, style);
+            }
+        }
+        let margin = margin as i32;
+        for i in 0..margin {
+            let fade = (i * 255 / margin.max(1)).min(255) as u8;
+            let white = Color::rgba(255, 255, 255, fade);
+            canvas.fill_rect(0, margin - 1 - i, 800, 1, white);
+            canvas.fill_rect(0, 600 - margin + i, 800, 1, white);
+        }
+    }
+
+    /// The first six characters of `clock` as pictures.
+    fn draw_clock(&self, canvas: &mut Canvas, clock: &str) {
+        for (x, c) in CLOCK_X.into_iter().zip(clock.chars()) {
+            let Some((index, width)) = clock_piece(c) else {
+                continue;
+            };
+            if let Some(Some(digit)) = self.digits.get(index) {
+                let (w, h) = (width.min(digit.width), 10.min(digit.height));
+                let mut part = Vec::with_capacity((w * h * 4) as usize);
+                for row in 0..h as usize {
+                    let start = row * digit.width as usize * 4;
+                    part.extend_from_slice(&digit.pixels[start..start + w as usize * 4]);
+                }
+                canvas.copy_rgba(x, CLOCK_Y, w, h, &part);
+            }
+        }
+    }
+}
+
+/// The picture of a clock character ([`CLOCK_DIGITS`]) and how much of
+/// its width shows; AM and PM are one picture each.
+fn clock_piece(c: char) -> Option<(usize, u32)> {
+    match c {
+        '0'..='9' => Some((c as usize - '0' as usize, 11)),
+        ':' => Some((12, 11)),
+        'A' | 'a' => Some((10, 24)),
+        'P' | 'p' => Some((11, 24)),
+        _ => None,
     }
 }
 
 impl Mail {
     fn draw(&self, canvas: &mut Canvas, font: &mut Font) {
-        let (x, y, w, h) = self.rect;
-        // The frame is wider than the text; centre it on the text area.
-        let frame_w = self.frame[0].as_ref().map_or(w + 37, |s| s.width);
-        let fx = x - (frame_w as i32 - w as i32) / 2;
-        let top_h = self.frame[0].as_ref().map_or(50, |s| s.height) as i32;
-        match &self.frame {
-            [Some(top), Some(middle), Some(bottom)] => {
-                canvas.draw(top, fx, y - top_h, 255);
-                let mut my = y;
-                while my < y + h as i32 {
-                    canvas.draw(middle, fx, my, 255);
-                    my += middle.height.max(1) as i32;
-                }
-                canvas.draw(bottom, fx, my, 255);
+        let (x, y, w, _) = self.rect;
+        let line = self.size + self.gap;
+        let mut rows: Vec<(String, bool)> = Vec::new();
+        for l in self.lines.iter().skip(MAIL_HEADER.len()) {
+            rows.extend(justified_rows(font, &l.text, self.size, w as f32));
+        }
+        rows.truncate(MAIL_ROWS);
+        if let [Some(top), Some(middle), Some(bottom)] = &self.frame {
+            canvas.draw(top, MAIL_X, y - MAIL_TOP, 255);
+            for i in 0..rows.len() {
+                canvas.draw(middle, MAIL_X, y + (i as f32 * line) as i32, 255);
             }
-            _ => canvas.fill_rect(fx, y - top_h, frame_w, h + top_h as u32, Color::WHITE),
+            let end = y + (rows.len() as f32 * line) as i32;
+            canvas.draw(bottom, MAIL_X, end, 255);
+        } else {
+            let h = MAIL_TOP + (rows.len() as f32 * line) as i32 + 18;
+            canvas.fill_rect(MAIL_X, y - MAIL_TOP, 273, h as u32, Color::WHITE);
         }
-        // Subject and date go in the title fields; sender is not shown.
-        let header: Vec<&Line> = self.lines.iter().filter(|l| l.style == 1).collect();
-        let field = plain(10.0, Color::rgb(16, 16, 16));
-        if let Some(subject) = header.first() {
-            font.draw_line(
+        for (l, (fx, dy)) in self.lines.iter().zip(MAIL_HEADER) {
+            let style = plain(MAIL_HEADER_SIZE, INK);
+            font.draw_line(canvas, fx as f32, (y + dy) as f32, &l.text, style);
+        }
+        for (i, (row, justify)) in rows.iter().enumerate() {
+            let top = y as f32 + i as f32 * line;
+            let justify = justify.then_some(w as f32);
+            draw_row(
                 canvas,
-                (fx + 48) as f32,
-                (y - top_h + 18) as f32,
-                &subject.text,
-                field,
+                font,
+                (x as f32, top),
+                row,
+                justify,
+                plain(self.size, INK),
             );
-        }
-        if let Some(date) = header.get(2) {
-            font.draw_line(
-                canvas,
-                (fx + 226) as f32,
-                (y - top_h + 18) as f32,
-                &date.text,
-                field,
-            );
-        }
-        let size = self.size.max(12.0);
-        let mut top = y as f32;
-        for line in self.lines.iter().filter(|l| l.style != 1) {
-            for row in font.wrap(&line.text, size, w as f32) {
-                if top + size > (y + h as i32) as f32 {
-                    return;
-                }
-                font.draw_line(
-                    canvas,
-                    x as f32,
-                    top,
-                    &row,
-                    plain(size, Color::rgb(16, 16, 16)),
-                );
-                top += size + self.gap;
-            }
         }
     }
 }
@@ -307,6 +473,68 @@ mod tests {
             looping: false,
         };
         assert_eq!(popup.length(), 12);
+    }
+
+    #[test]
+    fn clock_characters_pick_their_pictures() {
+        let pieces: Vec<_> = " 2:35AM".chars().map(clock_piece).collect();
+        assert_eq!(
+            pieces,
+            [
+                None,
+                Some((2, 11)),
+                Some((12, 11)),
+                Some((3, 11)),
+                Some((5, 11)),
+                Some((10, 24)),
+                None
+            ]
+        );
+        assert_eq!(clock_piece('p'), Some((11, 24)));
+    }
+
+    /// Rows broken by the width are spread to it; the last row of each
+    /// paragraph is not.
+    #[test]
+    fn wrapped_rows_are_justified() {
+        let Ok(mut font) = vnr_core::FontChoice::Original.load(vnr_core::FontFamily::Gothic) else {
+            eprintln!("no font, skipping");
+            return;
+        };
+        let text = "ごめんなさい。ヘンな意味があった訳じゃなくて
+でも";
+        let rows = justified_rows(&mut font, text, 10.0, 60.0);
+        assert!(rows.len() > 3);
+        let flags: Vec<bool> = rows.iter().map(|r| r.1).collect();
+        let last = flags.len() - 1;
+        assert!(flags[..last - 1].iter().all(|&j| j));
+        assert!(!flags[last - 1] && !flags[last]);
+        assert_eq!(rows[last].0, "でも");
+
+        // Spreading moves the row's end towards the width.
+        let rows = justified_rows(&mut font, text, 10.0, 65.0);
+        let row = &rows[0].0;
+        let right = |font: &mut Font, justify: Option<f32>| {
+            let mut canvas = Canvas::new(80, 20);
+            canvas.clear(Color::WHITE);
+            draw_row(
+                &mut canvas,
+                font,
+                (0.0, 0.0),
+                row,
+                justify,
+                plain(10.0, INK),
+            );
+            let inked = |x: u32| (0..20).any(|y| canvas.pixel(x, y).r < 128);
+            (0..80).rev().find(|&x| inked(x)).unwrap()
+        };
+        let left = 65.0 - font.measure(row, 10.0);
+        let n = row.chars().count() as f32;
+        let moved = (left * (n - 1.0) / n).floor() as u32;
+        assert!(moved > 0);
+        // Within a pixel: advances are not whole pixels.
+        let spread = right(&mut font, Some(65.0)).abs_diff(right(&mut font, None) + moved);
+        assert!(spread <= 1, "{spread}");
     }
 
     #[test]

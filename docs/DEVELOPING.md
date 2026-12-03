@@ -184,9 +184,13 @@ is VNRevival's own record (`music.json`). Saves are VNRevival's own
 JSON format: saves made with the original game are not read.
 
 Every engine function the scripts call is implemented except the
-original's extras menu, which VNRevival's replaces. The PC's layout
-comes from the game's own window graphics and the engine's handlers,
-but fonts and colours inside the windows are approximations.
+original's extras menu, which VNRevival's replaces. The PC follows the
+engine's handlers: the chat in ＭＳ ゴシック at 10 pixels drawn twice as
+large with scanlines, labels, mails and letters in black ＭＳ Ｐゴシック
+with wrapped rows spread to the width, letters on a white page with
+the paragraphs around fading out, and the taskbar clock from its digit
+pictures. Line breaking follows VNRevival's own rules, not the
+original's.
 
 ## Release packages
 

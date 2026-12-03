@@ -190,6 +190,9 @@ const BACKGROUND: &[&str] = &["crgb", "dib"];
 struct Fonts {
     gothic: Font,
     mincho: Option<Font>,
+    /// With the original fonts, ＭＳ ゴシック (fixed width) for the PC's
+    /// chat.
+    chat: Option<Font>,
     /// The setting they come from; `None` for a font given with `--font`.
     choice: Option<FontChoice>,
 }
@@ -200,6 +203,7 @@ impl Fonts {
             return Ok(Self {
                 gothic: Font::load(path, 0)?,
                 mincho: None,
+                chat: None,
                 choice: None,
             });
         }
@@ -207,11 +211,27 @@ impl Fonts {
             FontChoice::Original => Some(choice.load(FontFamily::Mincho)?),
             _ => None,
         };
+        // ＭＳ ゴシック is the first face of the file ＭＳ Ｐゴシック is in.
+        let chat = match choice {
+            FontChoice::Original => (choice.find(FontFamily::Gothic))
+                .filter(|(path, _)| {
+                    path.file_name()
+                        .is_some_and(|n| n.eq_ignore_ascii_case("msgothic.ttc"))
+                })
+                .and_then(|(path, _)| Font::load(&path, 0).ok()),
+            _ => None,
+        };
         Ok(Self {
             gothic: choice.load(FontFamily::Gothic)?,
             mincho,
+            chat,
             choice: Some(choice),
         })
+    }
+
+    /// The font of the PC's text, and of its chat if it has its own.
+    fn pc(&mut self) -> (&mut Font, Option<&mut Font>) {
+        (&mut self.gothic, self.chat.as_mut())
     }
 
     fn get(&mut self, family: FontFamily) -> &mut Font {
@@ -283,13 +303,14 @@ struct Scene {
 }
 
 impl Scene {
-    fn draw(&self, canvas: &mut Canvas, font: &mut Font) {
+    fn draw(&self, canvas: &mut Canvas, fonts: &mut Fonts) {
         canvas.clear(self.fill.unwrap_or(Color::BLACK));
         if let Some(bg) = &self.background {
             canvas.draw(bg, 0, 0, 255);
         }
         self.characters.draw(canvas);
-        self.pc.draw(canvas, font);
+        let (font, chat) = fonts.pc();
+        self.pc.draw(canvas, font, chat);
     }
 
     /// Clears what a new background or fill replaces.
@@ -1111,8 +1132,7 @@ impl Engine {
             .and_then(|m| m.peak(CHANNEL_VOICE, MOUTH_WINDOW));
         let frame = character::mouth_frame(peak, &mut self.mouth_step);
         if self.shown.characters.set_mouths(self.speaker.0, frame) {
-            self.shown
-                .draw(&mut self.shown_canvas, self.fonts.get(FontFamily::Gothic));
+            self.shown.draw(&mut self.shown_canvas, &mut self.fonts);
         }
     }
 
@@ -1130,8 +1150,7 @@ impl Engine {
             )),
         };
         self.shown = self.staged.clone();
-        self.shown
-            .draw(&mut self.shown_canvas, self.fonts.get(FontFamily::Gothic));
+        self.shown.draw(&mut self.shown_canvas, &mut self.fonts);
     }
 
     /// Shows the staged scene if it differs from the one on screen:
@@ -1187,6 +1206,14 @@ impl Engine {
     }
 
     /// The end of the chat log: enough lines to fill the window.
+    /// The taskbar clock's pictures ([`pc::CLOCK_DIGITS`]).
+    fn clock_digits(&mut self) -> Vec<Option<Arc<Sprite>>> {
+        pc::CLOCK_DIGITS
+            .iter()
+            .map(|name| self.assets.picture(name, &["img"]))
+            .collect()
+    }
+
     fn chat_tail(&self) -> Vec<Line> {
         let start = self.chat_log.len().saturating_sub(pc::CHAT_ROWS);
         self.chat_log[start..].to_vec()
@@ -1601,8 +1628,12 @@ impl Host for Engine {
             }
             0x35 => return self.play_movie(&text(0)),
             0x50 => {
-                let clock = text(0).trim().to_string();
-                self.stage_pc(|pc| pc.clock = Some(clock));
+                let clock = text(0);
+                let digits = self.clock_digits();
+                self.stage_pc(|pc| {
+                    pc.clock = Some(clock);
+                    pc.digits = digits;
+                });
             }
             0x63 => self.stop(CHANNEL_SOUND),
             0x65 => return self.wait_channel(CHANNEL_SOUND),
@@ -1662,11 +1693,14 @@ impl Host for Engine {
             }
             0xC2 => self.letter.push(self.names.expand(&text(1))),
             0xC3 => {
-                let page = usize::try_from(num(vm, self, 0))
-                    .ok()
-                    .and_then(|i| self.letter.get(i))
-                    .cloned();
-                self.stage_pc(|pc| pc.letter = page);
+                let index = usize::try_from(num(vm, self, 0)).ok();
+                let page = index.and_then(|i| self.letter.get(i)).cloned();
+                let pages = self.letter.clone();
+                self.stage_pc(|pc| {
+                    pc.letter = page;
+                    pc.letter_pages = pages;
+                    pc.letter_page = index.unwrap_or(0);
+                });
             }
             0x60 => {
                 let looping = num(vm, self, 1) != 0;
@@ -2433,6 +2467,9 @@ impl Game {
         scene.pc = state.scene.pc;
         if let Some(mail) = &mut scene.pc.mail {
             mail.frame = pc::MAIL_FRAME.map(|name| e.assets.picture(name, &["img"]));
+        }
+        if scene.pc.clock.is_some() {
+            scene.pc.digits = e.clock_digits();
         }
         scene.pc_revision = e.staged.pc_revision + 1;
         e.staged = scene;
