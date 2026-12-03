@@ -34,7 +34,7 @@ use crate::gfx::{Canvas, Color, Sprite};
 use crate::lang::{Language, Strings};
 use crate::library::Library;
 use crate::saves::{SLOTS, SlotSummary, Slots};
-use crate::session::{HistoryEntry, Session, SessionEvent, Start};
+use crate::session::{HistoryEntry, Pointer, Session, SessionEvent, Start};
 use crate::settings::{MAX_LEVEL, MAX_STEP, Outline, Settings, StartScreen, Upscale};
 use crate::text::{Font, FontChoice, FontFamily, TextStyle};
 use crate::ui::{self, Rect, State, theme};
@@ -740,6 +740,11 @@ impl Shell {
     pub fn game_layer(&self) -> Option<(&Canvas, Rect)> {
         (self.layer_support && self.settings.upscale != Upscale::Off && self.in_game())
             .then(|| (&self.game, self.viewport()))
+    }
+
+    /// The game's own mouse pointer, while the game is in front.
+    pub fn pointer(&self) -> Option<Arc<Pointer>> {
+        self.session.pointer().filter(|_| self.in_game())
     }
 
     /// Where the game's screen is drawn.
@@ -2046,6 +2051,17 @@ mod tests {
             self.0.borrow().history_open
         }
 
+        fn pointer(&self) -> Option<Arc<Pointer>> {
+            Some(Arc::new(Pointer {
+                sprite: Sprite {
+                    width: 1,
+                    height: 1,
+                    pixels: vec![255; 4],
+                },
+                hot: (0, 0),
+            }))
+        }
+
         fn gallery(&mut self) -> Vec<crate::session::GalleryEntry> {
             vec![
                 crate::session::GalleryEntry {
@@ -2508,6 +2524,10 @@ mod tests {
         step(&mut shell, &mixer, &mut canvas, &[InputEvent::Wheel(1)]);
         assert!(log.borrow().history_open);
         assert!(shell.in_game(), "no screen of the interface");
+        assert!(
+            shell.pointer().is_some(),
+            "the game's pointer over the game"
+        );
         // Escape reaches the game, which closes its history.
         let escape = InputEvent::KeyDown(Key::Escape);
         step(
@@ -2528,6 +2548,10 @@ mod tests {
             std::slice::from_ref(&escape),
         );
         assert!(!shell.in_game());
+        assert!(
+            shell.pointer().is_none(),
+            "the system's pointer over the pause"
+        );
         let i = PAUSE_ITEMS
             .iter()
             .position(|&k| k == "pause.history")

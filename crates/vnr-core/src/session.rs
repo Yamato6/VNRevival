@@ -88,6 +88,14 @@ pub struct HistoryEntry {
     pub voice: Option<String>,
 }
 
+/// A mouse pointer of the game's own: its picture, and the point of it
+/// that is where the mouse is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pointer {
+    pub sprite: Sprite,
+    pub hot: (u32, u32),
+}
+
 /// One picture of the gallery (CG), with its variants.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GalleryEntry {
@@ -187,6 +195,13 @@ pub trait Session {
     /// every input meanwhile, so the interface's shortcuts wait.
     fn own_screen(&self) -> bool {
         false
+    }
+
+    /// The mouse pointer the game shows over its screen now; `None` for
+    /// the system's. A game gives the same `Arc` while it does not
+    /// change, so the frontend makes it only once.
+    fn pointer(&self) -> Option<Arc<Pointer>> {
+        None
     }
 
     /// Applies the player's settings (text speed, volumes, window).

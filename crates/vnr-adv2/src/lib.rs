@@ -9,6 +9,7 @@
 pub mod assets;
 pub mod backlog;
 pub mod character;
+pub mod cursor;
 mod deblock;
 pub mod game;
 pub mod ini;

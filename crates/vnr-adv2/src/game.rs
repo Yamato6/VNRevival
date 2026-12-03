@@ -65,15 +65,17 @@ use vnr_core::settings::StartScreen;
 use vnr_core::ui::Surface;
 use vnr_core::{
     BackendError, Canvas, Clip, Color, Ducking, Font, FontChoice, FontFamily, Frame, GalleryEntry,
-    GameOption, HistoryEntry, InputEvent, Key, Language, Mixer, MouseButton, Outline, ReplayScene,
-    SaveData, Session, SessionEvent, Settings as PlayerSettings, Sprite, Start, TextStyle, Track,
+    GameOption, HistoryEntry, InputEvent, Key, Language, Mixer, MouseButton, Outline, Pointer,
+    ReplayScene, SaveData, Session, SessionEvent, Settings as PlayerSettings, Sprite, Start,
+    TextStyle, Track,
 };
 
 use crate::assets::Assets;
-use crate::backlog::{self, Button, Drag, Entry, History, Pull, View};
+use crate::backlog::{self, Button, Drag, Entry, History, View};
 use crate::character::{
     self, Cast, Character, CharacterState, MOUTH_PERIOD, MOUTH_WINDOW, Mouth, NO_TINT,
 };
+use crate::cursor::Pointers;
 use crate::ini::Settings;
 use crate::mods::{self, ModEntry};
 use crate::movie::Movie;
@@ -715,11 +717,11 @@ impl Engine {
             (Some(drag), Some(grip)) => {
                 let (dx, dy) = (drag.x + GRIP_OFFSET.0, drag.y + GRIP_OFFSET.1);
                 grip[0].draw_at(canvas, dx, dy);
-                let mark = match drag.pull {
+                let mark = match drag.moved {
                     None => None,
-                    Some(Pull::Still) => Some(&grip[1]),
-                    Some(Pull::Back) => Some(&grip[2]),
-                    Some(Pull::Forward) => Some(&grip[3]),
+                    Some(0) => Some(&grip[1]),
+                    Some(..0) => Some(&grip[2]),
+                    Some(_) => Some(&grip[3]),
                 };
                 if let Some(mark) = mark {
                     mark.draw_at(canvas, dx, dy);
@@ -808,7 +810,7 @@ impl Engine {
                     view.drag = Some(Drag {
                         x,
                         y,
-                        pull: None,
+                        moved: None,
                         next: frame,
                     });
                     None
@@ -857,11 +859,11 @@ impl Engine {
         if let Some(drag) = &mut view.drag {
             let steps = Drag::steps(view.pointer.1 - drag.y);
             if steps == 0 {
-                if drag.pull.is_some() {
-                    drag.pull = Some(Pull::Still);
+                if drag.moved.is_some() {
+                    drag.moved = Some(0);
                 }
             } else if frame >= drag.next {
-                drag.pull = Some(if steps < 0 { Pull::Back } else { Pull::Forward });
+                drag.moved = Some(steps);
                 drag.next = frame + DRAG_REPEAT;
                 if !view.step(steps, len) {
                     return;
@@ -2094,6 +2096,8 @@ pub struct Game {
     /// The text is drawn by [`Session::draw_overlay`], not into the
     /// game's screen.
     overlay: bool,
+    /// The program's pointers for a history drag; `None` without them.
+    pointers: Option<Pointers>,
 }
 
 impl Game {
@@ -2176,6 +2180,7 @@ impl Game {
             mods_dir: None,
             mods: Vec::new(),
             overlay: false,
+            pointers: Pointers::find(root),
         })
     }
 
@@ -3197,6 +3202,13 @@ impl Session for Game {
 
     fn own_screen(&self) -> bool {
         self.engine.history_view.is_some()
+    }
+
+    /// While the history is dragged away from the grip, the program's
+    /// pointer for that way (`0x406b59`); the usual arrow otherwise.
+    fn pointer(&self) -> Option<Arc<Pointer>> {
+        let moved = self.engine.history_view.as_ref()?.drag?.moved?;
+        self.pointers.as_ref()?.for_steps(moved)
     }
 
     fn apply(&mut self, settings: &PlayerSettings) {
@@ -4645,7 +4657,10 @@ mod tests {
             ],
         );
         let drag = view(&game).drag.expect("dragging");
-        assert_eq!(drag.pull, Some(Pull::Forward));
+        assert_eq!(drag.moved, Some(1));
+        let pointer = game.pointer().expect("a pointer of the game's");
+        let pointers = game.pointers.as_ref().unwrap();
+        assert!(Arc::ptr_eq(&pointer, &pointers.forward));
         assert_eq!(view(&game).current, before + 1);
         shoot(&canvas, "history_drag");
         frame(

@@ -149,8 +149,10 @@ voices in the original's message window (its frame, `MesWin_*` fill,
 the hide and auto buttons and the mark of a message waiting for a click,
 `CURSOR01` and `CURSOR02`; VNRevival's growing window when the
 player's text does not fit it, or with high contrast), the original's
-history (the `RIRE` bar and its map, the drag grip `guri`; the game
-shows it through `Session::open_history`), the chapter
+history (the `RIRE` bar and its map, the drag grip `guri`, and the
+program's own mouse pointers while it is dragged, read from the
+`IDI_APPCURSOR_*` resources of `PMAIL.EXE`; the game shows it through
+`Session::open_history` and its pointer through `Session::pointer`), the chapter
 title in the window title, choices in the original's frames (`SEL`
 and `SELH`, with the options picked in any playthrough recorded, as in
 `SAVESW99.SAV`, and drawn in their own colour), backgrounds, character sprites (placed left, centre or
@@ -181,7 +183,8 @@ the extras show. Progress made with the original counts; music heard
 is VNRevival's own record (`music.json`). Saves are VNRevival's own
 JSON format: saves made with the original game are not read.
 
-Still missing: several effects and engine functions. The PC's layout
+Every engine function the scripts call is implemented except the
+original's extras menu, which VNRevival's replaces. The PC's layout
 comes from the game's own window graphics and the engine's handlers,
 but fonts and colours inside the windows are approximations.
 

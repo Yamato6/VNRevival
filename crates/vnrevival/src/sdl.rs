@@ -9,12 +9,13 @@
 //! while the interface asks for it ([`Shell::text_input`]), so that the
 //! input method does not take the keys of the game.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use sdl2::audio::{AudioCallback, AudioSpecDesired};
 use sdl2::event::Event;
 use sdl2::keyboard::{Keycode, Mod};
-use sdl2::mouse::MouseButton as SdlButton;
+use sdl2::mouse::{Cursor, MouseButton as SdlButton, SystemCursor};
 use sdl2::pixels::PixelFormatEnum;
 use sdl2::render::{BlendMode, ScaleMode, Texture};
 use sdl2::video::{FullscreenType, Window};
@@ -23,7 +24,7 @@ use vnr_core::audio::SAMPLE_RATE;
 use vnr_core::shell::Shell;
 use vnr_core::ui::Rect;
 use vnr_core::upscale::Upscaler;
-use vnr_core::{App, Canvas, FPS, Flow, InputEvent, Key, Mixer, MouseButton};
+use vnr_core::{App, Canvas, FPS, Flow, InputEvent, Key, Mixer, MouseButton, Pointer};
 
 /// Most logic frames run back to back when the window falls behind (for
 /// example while it is being dragged); after that, time is dropped.
@@ -153,7 +154,6 @@ fn ui_canvas_size(out: (u32, u32), ui: (u32, u32)) -> ((u32, u32), bool) {
     ((size(ui.0), size(ui.1)), fit <= MAX_UI_SCALE)
 }
 
-/// Opens a window and runs `app` until it quits or the window is closed.
 /// VNRevival's icon, for the title bar and the task bar.
 const ICON_PNG: &[u8] = include_bytes!("../../../assets/icon/vnrevival-256.png");
 
@@ -185,6 +185,23 @@ fn set_icon(window: &mut Window) {
     }
 }
 
+/// A game's own mouse pointer as an SDL cursor; `None` if SDL does not
+/// take it (the system's arrow stays).
+fn make_cursor(pointer: &Pointer) -> Option<Cursor> {
+    let sprite = &pointer.sprite;
+    let mut pixels = sprite.pixels.clone();
+    let surface = sdl2::surface::Surface::from_data(
+        &mut pixels,
+        sprite.width,
+        sprite.height,
+        sprite.width * 4,
+        PixelFormatEnum::RGBA32,
+    )
+    .ok()?;
+    Cursor::from_surface(surface, pointer.hot.0 as i32, pointer.hot.1 as i32).ok()
+}
+
+/// Opens a window and runs `app` until it quits or the window is closed.
 pub fn run(app: &mut Shell, mixer: &Mixer, scale: u32) -> Result<(), String> {
     let sdl = sdl2::init()?;
     let video = sdl.video()?;
@@ -247,6 +264,11 @@ pub fn run(app: &mut Shell, mixer: &Mixer, scale: u32) -> Result<(), String> {
     let mut next = Instant::now();
     let mut number = 0u64;
     let mut pending = Vec::new();
+    // The game's own pointer shown, and its cursor (kept alive while it
+    // is shown); the system's arrow otherwise.
+    let arrow = Cursor::from_system(SystemCursor::Arrow).ok();
+    let mut pointer: Option<Arc<Pointer>> = None;
+    let mut _cursor: Option<Cursor>;
 
     'main: loop {
         for event in events.poll_iter() {
@@ -311,6 +333,22 @@ pub fn run(app: &mut Shell, mixer: &Mixer, scale: u32) -> Result<(), String> {
         }
         if ran == MAX_CATCH_UP {
             next = Instant::now() + step;
+        }
+
+        let wanted = app.pointer();
+        let same = match (&wanted, &pointer) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            let made = wanted.as_deref().and_then(make_cursor);
+            match (&made, &arrow) {
+                (Some(c), _) | (None, Some(c)) => c.set(),
+                (None, None) => {}
+            }
+            _cursor = made;
+            pointer = wanted;
         }
 
         let wanted = app.text_input();

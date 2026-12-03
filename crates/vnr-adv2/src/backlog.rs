@@ -98,23 +98,16 @@ impl Button {
     }
 }
 
-/// Which way the history is being dragged with the middle button.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Pull {
-    Back,
-    Forward,
-    /// Back in the middle after a move.
-    Still,
-}
-
 /// A drag with the middle button: the grip (`guri`) stays where it
 /// started, and the pointer's distance from it scrolls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Drag {
     pub x: i32,
     pub y: i32,
-    /// The last move, `None` before the first.
-    pub pull: Option<Pull>,
+    /// Entries the last move went (negative is back, 0 once back near
+    /// the grip); `None` before the first. The grip's mark and the
+    /// pointer show it.
+    pub moved: Option<i32>,
     /// Frame of the next step while the pointer stays away.
     pub next: u64,
 }

@@ -255,7 +255,8 @@ page, back one message, forward one message, forward a page, and close
 it. Click a message to bring it to the middle, and once more to hear
 its voice again (Enter does the same for the message in the middle).
 Hold the middle button and move the mouse up or down to scroll: the
-further from where you pressed, the faster. Right click, Escape,
+further from where you pressed, the faster, and the pointer shows which
+way it goes. Right click, Escape,
 Backspace or Space close it. With high contrast on, the history is
 VNRevival's.
 
