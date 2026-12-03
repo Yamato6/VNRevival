@@ -391,6 +391,59 @@ impl Canvas {
         self.scale_from(&sprite.pixels, sprite.width, sprite.height, x, y, w, h);
     }
 
+    /// Draws `sprite` stretched (bilinear) onto `(x, y, w, h)`, blended
+    /// by its alpha (for pictures with transparent parts, such as a
+    /// window frame).
+    pub fn blend_sprite_scaled(&mut self, sprite: &Sprite, x: i32, y: i32, w: u32, h: u32) {
+        let (sw, sh) = (sprite.width, sprite.height);
+        if sw == 0 || sh == 0 {
+            return;
+        }
+        let Some((dx, dy, ox, oy, cw, ch)) = self.clip(x, y, w, h) else {
+            return;
+        };
+        let map = |dst: usize, dst_len: u32, src_len: u32| -> (usize, usize, u32) {
+            let pos = ((2 * dst as i64 + 1) * i64::from(src_len) * 256 / (2 * i64::from(dst_len))
+                - 128)
+                .clamp(0, (i64::from(src_len) - 1) * 256);
+            let i = (pos >> 8) as usize;
+            let next = (i + 1).min(src_len as usize - 1);
+            (i, next, (pos & 255) as u32)
+        };
+        let cols: Vec<_> = (0..cw).map(|c| map(ox + c, w, sw)).collect();
+        let stride = self.width as usize * 4;
+        let sstride = sw as usize * 4;
+        let pixels = &sprite.pixels;
+        for r in 0..ch {
+            let (y0, y1, fy) = map(oy + r, h, sh);
+            let d = (dy + r) * stride + dx * 4;
+            for (dp, &(x0, x1, fx)) in self.pixels[d..d + cw * 4].chunks_exact_mut(4).zip(&cols) {
+                // Colours weighted by their alpha, so transparent pixels
+                // do not darken the edges.
+                let corners = [
+                    (y0 * sstride + x0 * 4, (256 - fx) * (256 - fy)),
+                    (y0 * sstride + x1 * 4, fx * (256 - fy)),
+                    (y1 * sstride + x0 * 4, (256 - fx) * fy),
+                    (y1 * sstride + x1 * 4, fx * fy),
+                ];
+                let mut sum = [0u64; 4];
+                for (i, weight) in corners {
+                    let a = u64::from(pixels[i + 3]) * u64::from(weight);
+                    for c in 0..3 {
+                        sum[c] += u64::from(pixels[i + c]) * a;
+                    }
+                    sum[3] += a;
+                }
+                if sum[3] == 0 {
+                    continue;
+                }
+                let alpha = ((sum[3] + (1 << 15)) >> 16) as u8;
+                let color = |c: usize| ((sum[c] + sum[3] / 2) / sum[3]) as u8;
+                over(dp, color(0), color(1), color(2), alpha);
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn scale_from(&mut self, pixels: &[u8], sw: u32, sh: u32, x: i32, y: i32, w: u32, h: u32) {
         if sw == 0 || sh == 0 {
@@ -451,6 +504,24 @@ impl Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blended_sprites_keep_what_is_under_their_holes() {
+        let mut c = Canvas::new(3, 1);
+        c.clear(Color::rgb(0, 0, 100));
+        // Opaque red, a hole, half-transparent white.
+        let sprite = Sprite::from_rgba(3, 1, vec![255, 0, 0, 255, 9, 9, 9, 0, 255, 255, 255, 128]);
+        c.blend_sprite_scaled(&sprite, 0, 0, 3, 1);
+        assert_eq!(c.pixel(0, 0), Color::rgb(255, 0, 0));
+        assert_eq!(c.pixel(1, 0), Color::rgb(0, 0, 100));
+        assert_eq!(c.pixel(2, 0), Color::rgb(128, 128, 178));
+        // Stretched, the edge next to the hole is red a quarter opaque,
+        // not darkened by the hole's colour.
+        let mut wide = Canvas::new(6, 1);
+        wide.clear(Color::rgb(0, 0, 100));
+        wide.blend_sprite_scaled(&sprite, 0, 0, 6, 1);
+        assert_eq!(wide.pixel(2, 0), Color::rgb(64, 0, 75));
+    }
 
     #[test]
     fn drawing_over_a_hole_fills_it_in() {

@@ -929,6 +929,7 @@ impl Shell {
                 self.screens.push(screen);
             }
             SessionEvent::AskOptions => self.session.dismissed(),
+            SessionEvent::ToggleAuto => self.set_auto(!self.auto),
             SessionEvent::Quit => self.quit = true,
         }
     }

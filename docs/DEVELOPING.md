@@ -145,7 +145,10 @@ machine: variables, expressions, calls into the shared functions of
 covers the whole game without a machine error).
 
 Implemented on the engine side: messages with speaker colours and
-voices, choices, backgrounds, character sprites (placed left, centre or
+voices in the original's message window (its frame, `MesWin_*` fill
+and the hide and auto buttons; VNRevival's growing window when the
+player's text does not fit it, or with high contrast), the chapter
+title in the window title, choices, backgrounds, character sprites (placed left, centre or
 right, tinted for the time of day, moving their mouth while they speak),
 colour fills, transitions with the original timings (cross-fade, the
 patterned rule wipes most scene changes use, the logo's light-ray wipe

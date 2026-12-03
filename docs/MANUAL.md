@@ -97,8 +97,8 @@ whose ending you have seen, or all of them with *Unlock all extras*.
 |---|---|---|
 | Next message | left click | Enter or Space |
 | Skip (hold) | | Ctrl |
-| Auto mode on/off | pause menu | A |
-| Hide the message window | middle button | |
+| Auto mode on/off | pause menu; in Pure Mail also the » button on the message window | A |
+| Hide the message window | middle button; in Pure Mail also the × button on the window | |
 | Pause menu | right click | Escape |
 | History | wheel up | Page Up |
 | Save / load / settings | pause menu | F2 / F3 / F4 |
@@ -307,7 +307,9 @@ limited instead of distorting.
 * *Game text font*: the font of the game's messages, choices, the PC
   screens and the history.
 * *Text size*: from 18 to 30 pixels (22 is the original size). The
-  message window grows when larger text needs more room.
+  message window grows when larger text needs more room. In Pure Mail
+  a message shows in the game's own frame while it fits there, and in
+  a plain window otherwise (and with high contrast).
 * *Line spacing*.
 * *Text edge*: none, a shadow (as the original) or a full outline.
 * *High contrast*: white text on an opaque black window.

@@ -219,6 +219,13 @@ impl<'a> Surface<'a> {
         self.canvas.draw_sprite_scaled(sprite, x, y, w, h);
     }
 
+    /// Like [`Self::draw_sprite_scaled`], blended by the sprite's alpha.
+    pub fn blend_sprite_scaled(&mut self, sprite: &Sprite, x: i32, y: i32, w: u32, h: u32) {
+        self.touch(Rect::new(x, y, w, h));
+        let (x, y, w, h) = self.map(x, y, w, h);
+        self.canvas.blend_sprite_scaled(sprite, x, y, w, h);
+    }
+
     /// One line of text with its top-left corner at `(x, y)`, rasterised
     /// at its real size. Returns the pen position after it.
     pub fn text(&mut self, font: &mut Font, x: f32, y: f32, text: &str, style: TextStyle) -> f32 {

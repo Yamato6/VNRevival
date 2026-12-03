@@ -42,6 +42,8 @@ pub enum SessionEvent {
     /// like the original's name entry. Call [`Session::dismissed`] when
     /// the player is done.
     AskOptions,
+    /// The game's own button turned auto mode on or off.
+    ToggleAuto,
     Quit,
 }
 

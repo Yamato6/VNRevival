@@ -139,6 +139,13 @@ const BOX: (i32, i32, u32, u32) = (20, 424, 760, 166);
 const BOX_TOP: i32 = 200;
 /// Space between the box edge and the text.
 const BOX_PADDING: f32 = 12.0;
+/// The inside of the original's message window (`WAKUH`, which it fills
+/// with the `MesWin_*` colour).
+const WINDOW_INSIDE: (i32, i32, u32, u32) = (50, 451, 700, 137);
+/// Space between the window's inside and the text, across and down.
+const WINDOW_MARGIN: (f32, f32) = (16.0, 8.0);
+/// The window's buttons (`BOT.MSK`): hide the window, auto mode.
+const WINDOW_BUTTONS: [(i32, i32, u32, u32); 2] = [(751, 546, 16, 16), (751, 563, 16, 16)];
 /// Background picture formats: `.crgb`, and one `.dib` (`hiro17`).
 const BACKGROUND: &[&str] = &["crgb", "dib"];
 
@@ -343,6 +350,14 @@ pub struct Engine {
     read: ReadMessages,
     /// Auto mode (set by the interface).
     auto: bool,
+    /// The original's message window, loaded on first use (`Some(None)`
+    /// if its pictures are missing).
+    window_art: Option<Option<WindowArt>>,
+    /// Whether the message on screen is in the original's window (the
+    /// text fits and high contrast is off); its buttons work then.
+    framed: bool,
+    /// The window button under the pointer.
+    window_hover: Option<usize>,
     /// Frame when the message on screen was fully shown.
     message_done: Option<u64>,
     /// Characters to read at the current click wait (for auto mode).
@@ -535,6 +550,8 @@ impl Engine {
         self.engine_vars.clear();
         self.skipping = false;
         self.hidden = false;
+        self.framed = false;
+        self.window_hover = None;
         self.chat_log.clear();
         self.mail_lines.clear();
         self.letter.clear();
@@ -1535,6 +1552,82 @@ fn hit(rect: (i32, i32, u32, u32), x: i32, y: i32) -> bool {
     x >= rect.0 && y >= rect.1 && x < rect.0 + rect.2 as i32 && y < rect.1 + rect.3 as i32
 }
 
+/// The message window button at `(x, y)`, if any.
+fn window_button(x: i32, y: i32) -> Option<usize> {
+    WINDOW_BUTTONS.iter().position(|&rect| hit(rect, x, y))
+}
+
+/// A picture cut to its visible part, with its place on the screen.
+struct Piece {
+    x: i32,
+    y: i32,
+    sprite: Sprite,
+}
+
+impl Piece {
+    /// The visible part of a full-screen picture (`None` if it is empty).
+    fn cut(picture: &Sprite) -> Option<Self> {
+        let width = picture.width as usize;
+        let mut bounds: Option<(usize, usize, usize, usize)> = None;
+        for (i, pixel) in picture.pixels.chunks_exact(4).enumerate() {
+            if pixel[3] != 0 {
+                let (x, y) = (i % width, i / width);
+                bounds = Some(match bounds {
+                    None => (x, y, x, y),
+                    Some((l, t, r, b)) => (l.min(x), t.min(y), r.max(x), b.max(y)),
+                });
+            }
+        }
+        let (left, top, right, bottom) = bounds?;
+        let mut pixels = Vec::with_capacity((right - left + 1) * (bottom - top + 1) * 4);
+        for y in top..=bottom {
+            pixels.extend_from_slice(
+                &picture.pixels[(y * width + left) * 4..(y * width + right + 1) * 4],
+            );
+        }
+        Some(Self {
+            x: left as i32,
+            y: top as i32,
+            sprite: Sprite {
+                width: (right - left + 1) as u32,
+                height: (bottom - top + 1) as u32,
+                pixels,
+            },
+        })
+    }
+
+    fn draw(&self, canvas: &mut Surface) {
+        let sprite = &self.sprite;
+        canvas.blend_sprite_scaled(sprite, self.x, self.y, sprite.width, sprite.height);
+    }
+}
+
+/// The original's message window (loaded at `0x4161cd`, drawn by
+/// `0x40d990` and `0x41a940`): its frame, its buttons, each button lit
+/// under the pointer, and the auto button lit while auto mode is on.
+struct WindowArt {
+    frame: Piece,
+    buttons: Piece,
+    hover: [Piece; 2],
+    auto_on: Piece,
+}
+
+impl WindowArt {
+    fn load(assets: &mut Assets) -> Option<Self> {
+        let pieces: Option<Vec<Piece>> = ["WAKU", "BOT", "BOTA1", "BOTA2", "BOTB"]
+            .iter()
+            .map(|name| Piece::cut(&*assets.picture(name, &["char"])?))
+            .collect();
+        let [frame, buttons, hide, auto, auto_on] = <[Piece; 5]>::try_from(pieces?).ok()?;
+        Some(Self {
+            frame,
+            buttons,
+            hover: [hide, auto],
+            auto_on,
+        })
+    }
+}
+
 /// The game.
 pub struct Game {
     title: String,
@@ -1614,6 +1707,9 @@ impl Game {
             movie: None,
             read: ReadMessages::default(),
             auto: false,
+            window_art: None,
+            framed: false,
+            window_hover: None,
             message_done: None,
             click_chars: 0,
             asking_names: false,
@@ -1951,11 +2047,19 @@ impl Game {
                     y,
                 } => {
                     pointer = Some((x, y));
-                    click = Some((x, y));
-                    if e.hidden {
-                        e.hidden = false;
-                    } else {
-                        advance = true;
+                    // The window's buttons (`0x41ad59`): hide it, or turn
+                    // auto mode on or off (which the interface keeps).
+                    match window_button(x, y).filter(|_| e.framed) {
+                        Some(0) => e.hidden = true,
+                        Some(_) => e.event = Some(SessionEvent::ToggleAuto),
+                        None => {
+                            click = Some((x, y));
+                            if e.hidden {
+                                e.hidden = false;
+                            } else {
+                                advance = true;
+                            }
+                        }
                     }
                 }
                 InputEvent::KeyDown(Key::Enter | Key::Space) => advance = true,
@@ -1971,6 +2075,11 @@ impl Game {
                 InputEvent::KeyDown(Key::Right) => turn += 1,
                 _ => {}
             }
+        }
+        if !e.framed {
+            e.window_hover = None;
+        } else if let Some((x, y)) = pointer {
+            e.window_hover = window_button(x, y);
         }
         let skip = e.skipping;
         let step = e.reveal_step();
@@ -2117,6 +2226,7 @@ impl Game {
     fn draw_text_box(&mut self, canvas: &mut Surface) {
         let e = &mut self.engine;
         // The staff roll draws over the whole screen.
+        e.framed = false;
         if e.roll.is_some() {
             return;
         }
@@ -2126,6 +2236,9 @@ impl Game {
         let size = e.player.text_px();
         let line = e.player.line_height(size);
         let contrast = e.player.high_contrast;
+        if !contrast && e.window_art.is_none() {
+            e.window_art = Some(WindowArt::load(&mut e.assets));
+        }
         let window = if contrast {
             Color::BLACK
         } else {
@@ -2156,15 +2269,49 @@ impl Game {
                 let cs = e.settings.char_style(*n);
                 let ts = style(cs.color, cs.shadow, cs.bold);
                 let font = e.fonts.get(cs.family);
-                let width = BOX.2 as f32 - 40.0;
-                // The box fits the whole message, so it does not grow
-                // while the text appears.
-                let lines = font.wrap(text, size, width).len() + usize::from(speaker.is_some());
-                let (x, y, w, h) = message_box(lines as f32 * line);
-                canvas.fill_rect(x, y, w, h, window);
-                let bottom = (y + h as i32) as f32 - BOX_PADDING;
-                let mut top = y as f32 + BOX_PADDING;
-                let left = x as f32 + 20.0;
+                let lines = |font: &mut Font, width: f32| {
+                    font.wrap(text, size, width).len() + usize::from(speaker.is_some())
+                };
+                // The original's window while the text fits in it and
+                // high contrast is off; otherwise a box that fits the
+                // whole message, so it does not grow while the text
+                // appears.
+                let (x, y, w, h) = WINDOW_INSIDE;
+                let framed_width = w as f32 - 2.0 * WINDOW_MARGIN.0;
+                let art = (e.window_art.as_ref())
+                    .and_then(Option::as_ref)
+                    .filter(|_| !contrast)
+                    .filter(|_| {
+                        lines(font, framed_width) as f32 * line <= h as f32 - 2.0 * WINDOW_MARGIN.1
+                    });
+                e.framed = art.is_some();
+                let (left, mut top, bottom, width) = if let Some(art) = art {
+                    canvas.fill_rect(x, y, w, h, window);
+                    art.frame.draw(canvas);
+                    art.buttons.draw(canvas);
+                    if e.auto {
+                        art.auto_on.draw(canvas);
+                    }
+                    if let Some(i) = e.window_hover {
+                        art.hover[i].draw(canvas);
+                    }
+                    (
+                        x as f32 + WINDOW_MARGIN.0,
+                        y as f32 + WINDOW_MARGIN.1,
+                        (y + h as i32) as f32 - WINDOW_MARGIN.1,
+                        framed_width,
+                    )
+                } else {
+                    let width = BOX.2 as f32 - 40.0;
+                    let (x, y, w, h) = message_box(lines(font, width) as f32 * line);
+                    canvas.fill_rect(x, y, w, h, window);
+                    (
+                        x as f32 + 20.0,
+                        y as f32 + BOX_PADDING,
+                        (y + h as i32) as f32 - BOX_PADDING,
+                        width,
+                    )
+                };
                 if let Some(speaker) = speaker {
                     canvas.text(font, left, top, speaker, ts);
                     top += line;
@@ -3702,6 +3849,47 @@ mod tests {
         assert_eq!(game.caption().as_deref(), Some("プロローグ"));
         let lit = canvas.rgba().chunks_exact(4).filter(|p| p[0] > 128).count();
         assert!(lit > 500, "only {lit} bright pixels");
+    }
+
+    /// A message that fits is shown in the original's window, whose
+    /// buttons hide it and toggle auto mode; high contrast (or text too
+    /// large for it) uses VNRevival's box (needs `ADV2_GAME_DIR`).
+    #[test]
+    fn messages_use_the_original_window_while_they_fit() {
+        let Some(mut game) = play_prologue_until("window", 3000, |e| {
+            e.framed
+                && matches!(&e.mode, Mode::Message { text, shown, .. } if *shown >= text.chars().count())
+        }) else {
+            eprintln!("ADV2_GAME_DIR not set or no font, skipping");
+            return;
+        };
+        let mixer = Mixer::new(CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        let mut number = 10_000;
+        let mut frame = |game: &mut Game, input: &[InputEvent]| {
+            number += 1;
+            step(game, &mixer, &mut canvas, number, input)
+        };
+        let (x, y, ..) = WINDOW_BUTTONS[1];
+        assert_eq!(
+            frame(&mut game, &[click_at(x + 8, y + 8)]),
+            SessionEvent::ToggleAuto
+        );
+        assert!(matches!(game.engine.mode, Mode::Message { .. }));
+        let (x, y, ..) = WINDOW_BUTTONS[0];
+        frame(&mut game, &[click_at(x + 8, y + 8)]);
+        assert!(game.engine.hidden);
+        frame(&mut game, &[click_at(0, 0)]);
+        assert!(!game.engine.hidden && game.engine.framed);
+
+        game.engine.player.high_contrast = true;
+        frame(&mut game, &[]);
+        assert!(!game.engine.framed);
+        // The buttons' place then belongs to the box.
+        assert_eq!(
+            frame(&mut game, &[click_at(x + 8, y + 8)]),
+            SessionEvent::Continue
+        );
     }
 
     /// The extras: every scene and gallery entry has a thumbnail, the
