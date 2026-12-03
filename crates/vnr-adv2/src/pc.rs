@@ -511,9 +511,11 @@ mod tests {
         assert!(!flags[last - 1] && !flags[last]);
         assert_eq!(rows[last].0, "でも");
 
-        // Spreading moves the row's end towards the width.
-        let rows = justified_rows(&mut font, text, 10.0, 65.0);
+        // Spreading moves the row's end towards the width: a pixel more
+        // per character than the row needs, whatever the font.
         let row = &rows[0].0;
+        let n = row.chars().count() as f32;
+        let width = font.measure(row, 10.0) + n;
         let right = |font: &mut Font, justify: Option<f32>| {
             let mut canvas = Canvas::new(80, 20);
             canvas.clear(Color::WHITE);
@@ -528,12 +530,11 @@ mod tests {
             let inked = |x: u32| (0..20).any(|y| canvas.pixel(x, y).r < 128);
             (0..80).rev().find(|&x| inked(x)).unwrap()
         };
-        let left = 65.0 - font.measure(row, 10.0);
-        let n = row.chars().count() as f32;
+        let left = width - font.measure(row, 10.0);
         let moved = (left * (n - 1.0) / n).floor() as u32;
         assert!(moved > 0);
         // Within a pixel: advances are not whole pixels.
-        let spread = right(&mut font, Some(65.0)).abs_diff(right(&mut font, None) + moved);
+        let spread = right(&mut font, Some(width)).abs_diff(right(&mut font, None) + moved);
         assert!(spread <= 1, "{spread}");
     }
 
