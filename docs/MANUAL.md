@@ -264,6 +264,12 @@ VNRevival reads its records the first time (for Pure Mail
 PonPon's own copy of that folder already has everything unlocked, so its
 extras are all open from the start.
 
+Large PonPon also remembers how many times you have finished the game:
+some of キリシマ's scenes only happen once you have finished it at least
+once. VNRevival takes that count from the original's automatic save
+(`SAVEDATA99.DAT`), which already counts several playthroughs, and adds
+yours to it.
+
 ## Settings
 
 Settings (F4) apply to every game. Click a value, or select a row with
