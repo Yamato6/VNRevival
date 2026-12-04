@@ -152,8 +152,10 @@ jobs:
     needs: [package, package-macos]
     runs-on: ubuntu-latest
     steps:
+      # Only the packages: the macOS binaries are artifacts too.
       - uses: actions/download-artifact@v4
         with:
+          pattern: vnrevival-*
           path: dist
           merge-multiple: true
       - name: Create the draft release
