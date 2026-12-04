@@ -1324,7 +1324,9 @@ impl Shell {
     }
 
     fn draw(&mut self, canvas: &mut ui::Surface) {
-        canvas.clear(theme::BACKDROP);
+        if !self.in_game {
+            ui::backdrop(canvas);
+        }
         if self.in_game {
             canvas.clear(Color::BLACK);
             let v = self.viewport();
@@ -1364,23 +1366,34 @@ impl Shell {
             }
             if self.auto {
                 let text = self.strings.get("game.auto").to_string();
-                let badge = Rect::new(v.right() - 96, v.y + 8, 84, 30);
-                canvas.fill_rect(
-                    badge.x,
-                    badge.y,
-                    badge.w,
-                    badge.h,
-                    Color::rgba(0, 0, 0, 150),
+                let w = self.font.measure(&text, 18.0).ceil() as u32 + 44;
+                let badge = Rect::new(v.right() - 12 - w as i32, v.y + 10, w, 30);
+                canvas.fill_round(badge, 15.0, Color::rgba(12, 13, 20, 190));
+                canvas.fill_round(
+                    Rect::new(badge.x + 14, badge.y + 11, 8, 8),
+                    4.0,
+                    theme::ACCENT,
                 );
-                ui::label_centered(canvas, &mut self.font, badge, &text, 18.0, theme::ACCENT);
+                ui::label_centered(
+                    canvas,
+                    &mut self.font,
+                    Rect::new(badge.x + 22, badge.y, badge.w - 26, badge.h),
+                    &text,
+                    18.0,
+                    theme::TEXT,
+                );
                 if dim {
-                    canvas.fill_rect(badge.x, badge.y, badge.w, badge.h, theme::DIM);
+                    canvas.fill_round(badge, 15.0, theme::DIM);
                 }
             }
             // The bands at the sides are black: dimmed, they stay so.
         }
         let screens = std::mem::take(&mut self.screens);
-        for screen in &screens {
+        for (i, screen) in screens.iter().enumerate() {
+            // A screen over another: what is under it steps back.
+            if i > 0 {
+                canvas.fill_rect(0, 0, ui::WIDTH, ui::HEIGHT, theme::DIM);
+            }
             self.draw_screen(canvas, screen);
         }
         self.screens = screens;
@@ -1397,26 +1410,35 @@ impl Shell {
             Screen::MainMenu { focus } => {
                 let title = self.session.title();
                 let f = &mut self.font;
+                let title = ui::fit(f, &title, 44.0, 1100.0);
                 ui::label_centered(
                     canvas,
                     f,
-                    Rect::new(0, 110, ui::WIDTH, 60),
+                    Rect::new(0, 104, ui::WIDTH, 60),
                     &title,
-                    48.0,
+                    44.0,
                     theme::TEXT,
                 );
-                canvas.fill_rect(440, 190, 400, 1, theme::BORDER);
+                canvas.fill_round(Rect::new(610, 178, 60, 3), 1.5, theme::ACCENT);
                 for (i, r) in menu_rects().into_iter().enumerate() {
                     let enabled = self.menu_enabled(i);
                     let state = State::of(*focus == Some(i), enabled);
                     let text = self.strings.get(MENU_ITEMS[i]).to_string();
                     ui::button(canvas, &mut self.font, r, &text, state);
                 }
+                let f = &mut self.font;
+                ui::seal(
+                    canvas,
+                    f,
+                    Rect::new(18, ui::HEIGHT as i32 - 44, 28, 28),
+                    "蘇",
+                    17.0,
+                );
                 ui::label(
                     canvas,
-                    &mut self.font,
-                    16,
-                    ui::HEIGHT as i32 - 30,
+                    f,
+                    52,
+                    ui::HEIGHT as i32 - 40,
                     concat!("VNRevival ", env!("CARGO_PKG_VERSION")),
                     ui::SMALL_SIZE,
                     theme::MUTED,
@@ -1457,51 +1479,45 @@ impl Shell {
                 for (i, slot) in list.iter().enumerate() {
                     let r = slot_rect(i);
                     let usable = *saving || slot.is_some();
-                    ui::item(canvas, r, State::of(*focus == Some(i), usable));
+                    let focused = *focus == Some(i);
+                    if slot.is_some() || (focused && usable) {
+                        ui::item(canvas, r, State::of(focused, usable));
+                    } else {
+                        // An empty slot: only its outline, dashed.
+                        ui::dashed(canvas, r, theme::BORDER);
+                    }
                     let f = &mut self.font;
-                    ui::label(
-                        canvas,
-                        f,
-                        r.x + 16,
-                        r.y + 12,
-                        &format!("{:02}", i + 1),
-                        ui::TITLE_SIZE,
-                        theme::ACCENT,
-                    );
+                    let number = format!("{:02}", i + 1);
+                    let mark = Rect::new(r.x + 18, r.y + 27, 46, 46);
+                    if slot.is_some() {
+                        ui::seal(canvas, f, mark, &number, ui::TEXT_SIZE);
+                    } else {
+                        ui::label_centered(
+                            canvas,
+                            f,
+                            mark,
+                            &number,
+                            ui::TEXT_SIZE,
+                            theme::DISABLED,
+                        );
+                    }
+                    let x = r.x + 84;
+                    let width = r.w as f32 - 104.0;
                     match slot {
                         Some(s) => {
                             let head = format!("{}   {}", s.saved_at, s.chapter);
-                            let head = ui::fit(f, &head, ui::TEXT_SIZE, r.w as f32 - 90.0);
-                            ui::label(
-                                canvas,
-                                f,
-                                r.x + 72,
-                                r.y + 12,
-                                &head,
-                                ui::TEXT_SIZE,
-                                theme::TEXT,
-                            );
-                            let text = ui::fit(f, &s.excerpt, ui::SMALL_SIZE, r.w as f32 - 90.0);
-                            ui::label(
-                                canvas,
-                                f,
-                                r.x + 72,
-                                r.y + 48,
-                                &text,
-                                ui::SMALL_SIZE,
-                                theme::MUTED,
-                            );
+                            let head = ui::fit(f, &head, ui::TEXT_SIZE, width);
+                            ui::label(canvas, f, x, r.y + 18, &head, ui::TEXT_SIZE, theme::TEXT);
+                            let text = ui::fit(f, &s.excerpt, ui::SMALL_SIZE, width);
+                            ui::label(canvas, f, x, r.y + 54, &text, ui::SMALL_SIZE, theme::MUTED);
                         }
                         None => {
-                            ui::label(
-                                canvas,
-                                f,
-                                r.x + 72,
-                                r.y + 30,
-                                &empty,
-                                ui::TEXT_SIZE,
-                                theme::DISABLED,
-                            );
+                            let color = if usable {
+                                theme::MUTED
+                            } else {
+                                theme::DISABLED
+                            };
+                            ui::label(canvas, f, x, r.y + 36, &empty, ui::TEXT_SIZE, color);
                         }
                     }
                 }
@@ -1511,7 +1527,7 @@ impl Shell {
                         &mut self.font,
                         panel.x + 28,
                         panel.bottom() - 36,
-                        error,
+                        &format!("! {error}"),
                         ui::SMALL_SIZE,
                         theme::ERROR,
                     );
@@ -1646,16 +1662,13 @@ impl Shell {
                                 None => String::new(),
                             },
                         };
+                        let arrows = if *focus == Some(i) {
+                            theme::ACCENT
+                        } else {
+                            theme::MUTED
+                        };
                         let f = &mut self.font;
-                        ui::label(
-                            canvas,
-                            f,
-                            control.x,
-                            row.y + 14,
-                            "◀",
-                            ui::TEXT_SIZE,
-                            theme::MUTED,
-                        );
+                        ui::label(canvas, f, control.x, row.y + 14, "◀", ui::TEXT_SIZE, arrows);
                         ui::label_centered(
                             canvas,
                             f,
@@ -1671,7 +1684,7 @@ impl Shell {
                             row.y + 14,
                             "▶",
                             ui::TEXT_SIZE,
-                            theme::MUTED,
+                            arrows,
                         );
                     }
                 }
@@ -1778,7 +1791,7 @@ fn list_input(event: &InputEvent, rects: &[Rect], focus: &mut Option<usize>) -> 
 
 fn menu_rects() -> Vec<Rect> {
     (0..MENU_ITEMS.len())
-        .map(|i| Rect::new(490, 240 + i as i32 * 64, 300, 50))
+        .map(|i| Rect::new(480, 228 + i as i32 * 60, 320, 48))
         .collect()
 }
 
@@ -2958,7 +2971,7 @@ mod tests {
         );
 
         // A scene plays, and its end goes back to the scene list.
-        let scenes = tab_rect(extras::SCENES);
+        let scenes = extras::tab_rect(extras::SCENES);
         step(
             &mut shell,
             &mixer,
@@ -3007,5 +3020,136 @@ mod tests {
         };
         assert_eq!(ex.tab(), extras::SCENES);
         assert!(!shell.in_game());
+    }
+
+    /// Renders every screen to PNG files in `$VNR_GALLERY`, at 1280 × 720
+    /// and 1920 × 1080, to look at the interface:
+    /// `VNR_GALLERY=dir cargo test -p vnr-core gallery -- --ignored`.
+    #[test]
+    #[ignore = "writes pictures; run by hand"]
+    fn gallery() {
+        let Some(out) = std::env::var_os("VNR_GALLERY").map(PathBuf::from) else {
+            return;
+        };
+        let Some(font) = font() else {
+            return;
+        };
+        std::fs::create_dir_all(&out).unwrap();
+        let dir = scratch("gallery");
+        let data = dir.join("data");
+        let mut library = Library::open(Some(data.clone()));
+        for (title, engine) in [
+            ("Pure Mail", "adv2"),
+            ("Large PonPon", "lpp"),
+            ("A game with a rather long title that does not fit", "adv2"),
+        ] {
+            library.add(&GameInfo {
+                engine: if engine == "adv2" { "adv2" } else { "lpp" },
+                title: title.into(),
+                root: dir.join(title),
+                details: Vec::new(),
+            });
+        }
+        let mixer = Mixer::new(1);
+        let shoot = |shell: &mut Shell, name: &str, input: &[InputEvent]| {
+            for (w, h, tag) in [(ui::WIDTH, ui::HEIGHT, ""), (1920, 1080, "-1080")] {
+                let mut canvas = Canvas::new(w, h);
+                step(shell, &mixer, &mut canvas, input);
+                // Again with no input, so hovering shows.
+                step(shell, &mixer, &mut canvas, &[]);
+                canvas
+                    .save_png(&out.join(format!("{name}{tag}.png")))
+                    .unwrap();
+            }
+        };
+        let hover = |r: Rect| InputEvent::MouseMove {
+            x: r.x + 8,
+            y: r.y + 8,
+        };
+
+        let options = ShellOptions {
+            data_dir: Some(data.clone()),
+            saves: None,
+            font_file: None,
+        };
+        let mut shell = Shell::launcher(Box::new(FakeLauncher(Counter::default())), font, options);
+        shoot(&mut shell, "01-library", &[hover(library::card_rect(1))]);
+        let add = library::add_rect();
+        shoot(&mut shell, "02-picker", &[click(add.x + 5, add.y + 5)]);
+
+        let Some(font) = self::font() else { return };
+        let options = ShellOptions {
+            data_dir: Some(dir.join("data2")),
+            saves: Some(dir.join("saves")),
+            font_file: None,
+        };
+        let mut shell = Shell::new(Box::new(Counter::default()), font, options);
+        shoot(&mut shell, "03-menu", &[hover(menu_rects()[1])]);
+        let settings = menu_rects()[3];
+        shoot(
+            &mut shell,
+            "04-settings",
+            &[click(settings.x + 5, settings.y + 5)],
+        );
+        for t in 1..4 {
+            let tab = tab_rect(t);
+            shoot(
+                &mut shell,
+                &format!("04-settings-{t}"),
+                &[click(tab.x + 5, tab.y + 5), hover(setting_row(1))],
+            );
+        }
+        shoot(&mut shell, "05-menu", &[InputEvent::KeyDown(Key::Escape)]);
+        let extras = menu_rects()[2];
+        shoot(
+            &mut shell,
+            "06-extras",
+            &[click(extras.x + 5, extras.y + 5)],
+        );
+        shoot(&mut shell, "07-menu", &[InputEvent::KeyDown(Key::Escape)]);
+        let start = menu_rects()[0];
+        shoot(&mut shell, "08-game", &[click(start.x + 5, start.y + 5)]);
+        let escape = [InputEvent::KeyDown(Key::Escape)];
+        // Opens the pause menu, and picks its item `i`.
+        let pause = |shell: &mut Shell, i: usize| {
+            let mut canvas = Canvas::new(ui::WIDTH, ui::HEIGHT);
+            step(
+                shell,
+                &mixer,
+                &mut canvas,
+                &[InputEvent::KeyDown(Key::Escape)],
+            );
+            let r = pause_rects()[i];
+            step(shell, &mixer, &mut canvas, &[click(r.x + 5, r.y + 5)]);
+        };
+        shoot(&mut shell, "09-pause", &escape);
+        shoot(&mut shell, "09-pause-hover", &[hover(pause_rects()[1])]);
+        shoot(&mut shell, "10-game", &escape);
+        pause(&mut shell, 1);
+        shoot(&mut shell, "11-save", &[hover(slot_rect(3))]);
+        let slot = slot_rect(0);
+        shoot(&mut shell, "12-saved", &[click(slot.x + 5, slot.y + 5)]);
+        // Saving goes back to the pause menu.
+        let load = pause_rects()[2];
+        shoot(&mut shell, "13-load", &[click(load.x + 5, load.y + 5)]);
+        shoot(&mut shell, "13-load-hover", &[hover(slot_rect(0))]);
+        shoot(&mut shell, "14-pause", &escape);
+        shoot(&mut shell, "14-game", &escape);
+        pause(&mut shell, 3);
+        shoot(&mut shell, "15-history", &[]);
+        shoot(&mut shell, "16-game", &escape);
+        pause(&mut shell, 4);
+        shoot(&mut shell, "17-auto", &[]);
+
+        // An empty library.
+        let Some(font) = self::font() else { return };
+        let options = ShellOptions {
+            data_dir: Some(dir.join("data3")),
+            saves: None,
+            font_file: None,
+        };
+        let mut shell = Shell::launcher(Box::new(FakeLauncher(Counter::default())), font, options);
+        shoot(&mut shell, "18-empty-library", &[]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

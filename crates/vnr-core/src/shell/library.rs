@@ -44,6 +44,11 @@ pub(super) fn add_rect() -> Rect {
     Rect::new(690, 50, 240, 48)
 }
 
+/// "Add a game" in the middle of an empty library.
+fn empty_add_rect() -> Rect {
+    Rect::new(520, 350, 240, 48)
+}
+
 fn settings_rect() -> Rect {
     Rect::new(946, 50, 150, 48)
 }
@@ -93,11 +98,11 @@ const PICKER: Rect = Rect::new(40, 24, 1200, 672);
 const PICKER_ROWS: usize = 12;
 
 pub(super) fn picker_row(i: usize) -> Rect {
-    Rect::new(230, 130 + i as i32 * 42, 990, 38)
+    Rect::new(230, 136 + i as i32 * 41, 990, 37)
 }
 
 fn drive_rect(i: usize) -> Rect {
-    Rect::new(60, 130 + i as i32 * 42, 150, 38)
+    Rect::new(60, 136 + i as i32 * 41, 150, 37)
 }
 
 pub(super) fn use_rect() -> Rect {
@@ -224,7 +229,9 @@ impl Shell {
                     y,
                 } => {
                     let at = (x, y);
-                    if add_rect().contains(at) {
+                    if add_rect().contains(at)
+                        || (lib.games.is_empty() && empty_add_rect().contains(at))
+                    {
                         actions.push(Action::Push(self.picker_screen()));
                     } else if settings_rect().contains(at) {
                         actions.push(Action::Push(Screen::Settings {
@@ -357,11 +364,13 @@ impl Shell {
     pub(super) fn draw_library(&mut self, canvas: &mut ui::Surface, lib: &LibraryScreen) {
         let mouse = self.mouse;
         let f = &mut self.font;
-        ui::label(canvas, f, 64, 40, "VNRevival", 40.0, theme::TEXT);
+        ui::seal(canvas, f, Rect::new(64, 44, 52, 52), "蘇", 30.0);
+        ui::label(canvas, f, 132, 38, "VNRevival", 34.0, theme::TEXT);
         let title = self.strings.get("library.title").to_string();
-        ui::label(canvas, f, 70, 90, &title, ui::TEXT_SIZE, theme::MUTED);
+        ui::label(canvas, f, 134, 80, &title, ui::SMALL_SIZE, theme::MUTED);
+        let add = self.strings.get("library.add").to_string();
+        ui::primary_button(canvas, f, add_rect(), &add, add_rect().contains(mouse));
         for (rect, key) in [
-            (add_rect(), "library.add"),
             (settings_rect(), "menu.settings"),
             (quit_rect(), "menu.quit"),
         ] {
@@ -371,26 +380,45 @@ impl Shell {
         }
         if lib.games.is_empty() {
             let text = self.strings.get("library.empty").to_string();
-            let area = Rect::new(140, 300, 1000, 120);
+            let area = Rect::new(140, 280, 1000, 120);
             let f = &mut self.font;
             for (n, line) in f.wrap(&text, 22.0, 1000.0).iter().enumerate() {
                 let row = Rect::new(area.x, area.y + n as i32 * 34, area.w, 34);
                 ui::label_centered(canvas, f, row, line, 22.0, theme::MUTED);
             }
+            let r = empty_add_rect();
+            ui::primary_button(canvas, f, r, &add, r.contains(mouse));
         }
         for (i, card) in lib.cards() {
             let game = &lib.games[i];
             let hover = lib.focus == Some(i);
-            ui::item(canvas, card, State::of(hover, true));
+            ui::shadow(canvas, card, ui::PANEL_RADIUS);
+            if hover {
+                canvas.fill_round(card.inset(-2), ui::PANEL_RADIUS + 2.0, theme::ACCENT);
+            }
+            let back = if hover {
+                Color::rgb(40, 43, 58)
+            } else {
+                Color::rgb(30, 33, 47)
+            };
+            canvas.fill_round(card, ui::PANEL_RADIUS, back);
             let cover = Rect::new(card.x + 15, card.y + 10, COVER_WIDTH, COVER_HEIGHT);
             match &lib.covers[i] {
                 Some(sprite) => {
                     canvas.draw_sprite_scaled(sprite, cover.x, cover.y, cover.w, cover.h)
                 }
                 None => {
-                    canvas.fill_rect(cover.x, cover.y, cover.w, cover.h, Color::rgb(30, 40, 70));
+                    // No picture yet: the game's initial on a seal.
+                    canvas.fill_round(cover, ui::ITEM_RADIUS, Color::rgb(22, 24, 35));
                     let initial: String = game.title.chars().take(1).collect();
-                    ui::label_centered(canvas, &mut self.font, cover, &initial, 64.0, theme::MUTED);
+                    let size = 96;
+                    let mark = Rect::new(
+                        cover.x + (cover.w as i32 - size) / 2,
+                        cover.y + (cover.h as i32 - size) / 2,
+                        size as u32,
+                        size as u32,
+                    );
+                    ui::seal(canvas, &mut self.font, mark, &initial, 52.0);
                 }
             }
             let f = &mut self.font;
@@ -421,13 +449,7 @@ impl Shell {
             if hover {
                 let x = remove_rect(card);
                 let over = x.contains(mouse);
-                canvas.fill_rect(
-                    x.x,
-                    x.y,
-                    x.w,
-                    x.h,
-                    Color::rgba(0, 0, 0, if over { 220 } else { 150 }),
-                );
+                canvas.fill_round(x, 15.0, Color::rgba(0, 0, 0, if over { 220 } else { 150 }));
                 let color = if over { theme::ERROR } else { theme::TEXT };
                 ui::label_centered(canvas, f, x, "×", 22.0, color);
             }
@@ -461,7 +483,7 @@ impl Shell {
         }
         if let Some(error) = &lib.error {
             let f = &mut self.font;
-            let text = ui::fit(f, error, ui::SMALL_SIZE, 1150.0);
+            let text = ui::fit(f, &format!("! {error}"), ui::SMALL_SIZE, 1150.0);
             ui::label(canvas, f, 64, 632, &text, ui::SMALL_SIZE, theme::ERROR);
         }
     }
@@ -472,8 +494,17 @@ impl Shell {
         let title = self.strings.get("picker.title").to_string();
         ui::heading(canvas, &mut self.font, PICKER, &title);
         let f = &mut self.font;
+        // The path, its last folder brighter.
         let path = ui::fit(f, &picker.dir.display().to_string(), ui::TEXT_SIZE, 1150.0);
-        ui::label(canvas, f, 64, 90, &path, ui::TEXT_SIZE, theme::ACCENT);
+        let last = picker
+            .dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| path.ends_with(n.as_str()))
+            .unwrap_or_default();
+        let head = &path[..path.len() - last.len()];
+        let end = canvas.text(f, 66.0, 96.0, head, ui::style(ui::TEXT_SIZE, theme::MUTED));
+        canvas.text(f, end, 96.0, &last, ui::style(ui::TEXT_SIZE, theme::TEXT));
         for (d, drive) in picker.drives.iter().enumerate().take(PICKER_ROWS) {
             let r = drive_rect(d);
             let current = picker.dir.starts_with(drive);
@@ -488,7 +519,7 @@ impl Shell {
                 canvas,
                 f,
                 r.x + 14,
-                r.y + 8,
+                r.y + 7,
                 &name,
                 ui::TEXT_SIZE,
                 theme::TEXT,
@@ -512,7 +543,7 @@ impl Shell {
                 (name.clone(), theme::TEXT)
             };
             let text = ui::fit(f, &text, ui::TEXT_SIZE, r.w as f32 - 60.0);
-            ui::label(canvas, f, r.x + 44, r.y + 8, &text, ui::TEXT_SIZE, color);
+            ui::label(canvas, f, r.x + 44, r.y + 7, &text, ui::TEXT_SIZE, color);
         }
         let (status, color) = match (&picker.found, &picker.error) {
             (Some(game), _) => (
@@ -520,7 +551,7 @@ impl Shell {
                 theme::ACCENT,
             ),
             (None, Some(_)) => (
-                self.strings.get("picker.unreadable").to_string(),
+                format!("! {}", self.strings.get("picker.unreadable")),
                 theme::ERROR,
             ),
             (None, None) => (self.strings.get("picker.none").to_string(), theme::MUTED),
@@ -528,14 +559,11 @@ impl Shell {
         let status = ui::fit(f, &status, ui::TEXT_SIZE, 640.0);
         ui::label(canvas, f, 64, 650, &status, ui::TEXT_SIZE, color);
         let use_text = self.strings.get("picker.use").to_string();
-        let found = picker.found.is_some();
-        ui::button(
-            canvas,
-            f,
-            use_rect(),
-            &use_text,
-            State::of(use_rect().contains(mouse), found),
-        );
+        if picker.found.is_some() {
+            ui::primary_button(canvas, f, use_rect(), &use_text, use_rect().contains(mouse));
+        } else {
+            ui::button(canvas, f, use_rect(), &use_text, State::Disabled);
+        }
         let back = self.strings.get("common.back").to_string();
         ui::button(
             canvas,
@@ -549,8 +577,8 @@ impl Shell {
 
 /// A small folder drawn with rectangles (no font has to have it).
 fn folder_icon(canvas: &mut ui::Surface, x: i32, y: i32) {
-    canvas.fill_rect(x, y, 9, 4, theme::ACCENT);
-    canvas.fill_rect(x, y + 3, 20, 13, theme::ACCENT);
+    canvas.fill_round(Rect::new(x, y, 10, 5), 1.5, theme::MUTED);
+    canvas.fill_round(Rect::new(x, y + 3, 20, 13), 2.0, theme::MUTED);
 }
 
 #[cfg(test)]

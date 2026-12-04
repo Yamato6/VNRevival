@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use super::{Action, Screen, Shell, tab_rect};
+use super::{Action, Screen, Shell};
 use crate::app::{InputEvent, Key, MouseButton};
 use crate::gfx::{Color, Sprite};
 use crate::session::{GalleryEntry, ReplayScene, Start, Track};
@@ -131,6 +131,11 @@ impl Extras {
 }
 
 /// Page buttons, right of the tabs.
+/// A tab, lined up with the items under it.
+pub(super) fn tab_rect(t: usize) -> Rect {
+    Rect::new(100 + t as i32 * 170, 140, 160, 46)
+}
+
 fn prev_rect() -> Rect {
     Rect::new(900, 143, 60, 40)
 }
@@ -293,7 +298,7 @@ impl Shell {
     }
 
     pub(super) fn draw_extras(&mut self, canvas: &mut ui::Surface, ex: &Extras) {
-        canvas.fill_rect(0, 0, ui::WIDTH, ui::HEIGHT, theme::BACKDROP);
+        ui::backdrop(canvas);
         ui::panel(canvas, PANEL);
         let title = self.strings.get("menu.extras").to_string();
         ui::heading(canvas, &mut self.font, PANEL, &title);

@@ -1,5 +1,8 @@
-//! Drawing helpers of the universal interface: one look for every game
-//! (dark panels with a blue border), in one place.
+//! Drawing helpers of the universal interface: one look for every game,
+//! in one place. The look comes from the project's seal (蘇 in vermilion
+//! on paper): dark ink panels with a double rule like the seal's, cream
+//! text, and vermilion for focus and values, marked with the ▶ of a
+//! visual novel's "click to go on" cursor.
 
 use crate::gfx::{Canvas, Color, Sprite};
 use crate::text::{Font, TextStyle};
@@ -13,18 +16,27 @@ pub const HEIGHT: u32 = 720;
 pub mod theme {
     use crate::gfx::Color;
 
-    pub const BACKDROP: Color = Color::rgb(10, 14, 28);
+    /// Ink: the background, darker at the bottom.
+    pub const BACKDROP: Color = Color::rgb(17, 19, 28);
+    pub const BACKDROP_TOP: Color = Color::rgb(28, 31, 45);
+    /// Over what is under a menu.
     pub const DIM: Color = Color::rgba(0, 0, 0, 150);
-    pub const PANEL: Color = Color::rgba(16, 24, 48, 235);
-    pub const BORDER: Color = Color::rgb(70, 130, 220);
-    pub const ITEM: Color = Color::rgba(255, 255, 255, 18);
-    pub const HOVER: Color = Color::rgba(90, 160, 255, 90);
-    pub const ACTIVE: Color = Color::rgba(90, 160, 255, 150);
-    pub const TEXT: Color = Color::rgb(235, 240, 250);
-    pub const MUTED: Color = Color::rgb(150, 165, 195);
-    pub const DISABLED: Color = Color::rgb(90, 100, 125);
-    pub const ACCENT: Color = Color::rgb(120, 190, 255);
-    pub const ERROR: Color = Color::rgb(255, 140, 140);
+    pub const SHADOW: Color = Color::rgba(0, 0, 0, 40);
+    pub const PANEL: Color = Color::rgb(24, 27, 40);
+    /// Rules and separators: paper, see-through.
+    pub const BORDER: Color = Color::rgba(243, 235, 221, 48);
+    /// An item at rest, and with the focus.
+    pub const ITEM: Color = Color::rgba(255, 248, 235, 12);
+    pub const HOVER: Color = Color::rgba(255, 248, 235, 26);
+    /// A chosen tab or choice: the seal's vermilion.
+    pub const ACTIVE: Color = Color::rgba(205, 64, 44, 225);
+    /// Paper.
+    pub const TEXT: Color = Color::rgb(243, 235, 221);
+    pub const MUTED: Color = Color::rgb(167, 159, 148);
+    pub const DISABLED: Color = Color::rgb(94, 90, 87);
+    /// Vermilion: focus, values, levels.
+    pub const ACCENT: Color = Color::rgb(232, 92, 66);
+    pub const ERROR: Color = Color::rgb(255, 150, 130);
 }
 
 /// Text sizes.
@@ -204,6 +216,70 @@ impl<'a> Surface<'a> {
         self.canvas.fill_rect(x, y, w, h, color);
     }
 
+    /// Fills `r` with its corners rounded by `radius` logical pixels.
+    /// The corners are worked out at the real size, their edge pixels
+    /// blended by how much of them the curve covers.
+    pub fn fill_round(&mut self, r: Rect, radius: f32, color: Color) {
+        self.touch(r);
+        let (x, y, w, h) = self.map(r.x, r.y, r.w, r.h);
+        let rad = (radius * self.sy).round().clamp(0.0, (w.min(h) / 2) as f32) as u32;
+        if rad == 0 {
+            self.canvas.fill_rect(x, y, w, h, color);
+            return;
+        }
+        // The middle band, then the rows of the corners.
+        self.canvas
+            .fill_rect(x, y + rad as i32, w, h - 2 * rad, color);
+        let rf = rad as f32;
+        for j in 0..rad {
+            // Distance down from the corners' centre to this row's middle.
+            let dy = rf - (j as f32 + 0.5);
+            let rows = [y + j as i32, y + (h - 1 - j) as i32];
+            // Pixels left of the straight part, from the edge in.
+            let mut solid = 0;
+            for i in 0..rad {
+                let dx = rf - (i as f32 + 0.5);
+                let cover = (rf - (dx * dx + dy * dy).sqrt() + 0.5).clamp(0.0, 1.0);
+                if cover >= 1.0 {
+                    solid = rad - i;
+                    break;
+                }
+                if cover <= 0.0 {
+                    continue;
+                }
+                let c = color.with_opacity((cover * 255.0).round() as u8);
+                for &row in &rows {
+                    self.canvas.fill_rect(x + i as i32, row, 1, 1, c);
+                    self.canvas.fill_rect(x + (w - 1 - i) as i32, row, 1, 1, c);
+                }
+            }
+            let inner = w - 2 * (rad - solid);
+            for &row in &rows {
+                self.canvas
+                    .fill_rect(x + (rad - solid) as i32, row, inner, 1, color);
+            }
+        }
+    }
+
+    /// Fills `r` with colours going from `top` to `bottom`, row by real
+    /// row.
+    pub fn gradient(&mut self, r: Rect, top: Color, bottom: Color) {
+        self.touch(r);
+        let (x, y, w, h) = self.map(r.x, r.y, r.w, r.h);
+        let mix =
+            |a: u8, b: u8, t: f32| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8;
+        for j in 0..h {
+            let t = j as f32 / (h.max(2) - 1) as f32;
+            let c = Color::rgba(
+                mix(top.r, bottom.r, t),
+                mix(top.g, bottom.g, t),
+                mix(top.b, bottom.b, t),
+                mix(top.a, bottom.a, t),
+            );
+            self.canvas.fill_rect(x, y + j as i32, w, 1, c);
+        }
+    }
+
     pub fn set_alpha(&mut self, x: i32, y: i32, w: u32, h: u32, alpha: u8) {
         let (x, y, w, h) = self.map(x, y, w, h);
         self.canvas.set_alpha(x, y, w, h, alpha);
@@ -290,10 +366,103 @@ pub fn frame(canvas: &mut Surface, r: Rect, color: Color) {
     canvas.fill_rect(r.right() - 1, r.y, 1, r.h, color);
 }
 
-/// A panel with a border.
+/// A dashed one-pixel frame inside `r`: an empty place.
+pub fn dashed(canvas: &mut Surface, r: Rect, color: Color) {
+    let (dash, gap) = (8, 6);
+    let mut x = r.x + ITEM_RADIUS as i32;
+    while x < r.right() - ITEM_RADIUS as i32 {
+        let w = dash.min(r.right() - ITEM_RADIUS as i32 - x) as u32;
+        canvas.fill_rect(x, r.y, w, 1, color);
+        canvas.fill_rect(x, r.bottom() - 1, w, 1, color);
+        x += dash + gap;
+    }
+    let mut y = r.y + ITEM_RADIUS as i32;
+    while y < r.bottom() - ITEM_RADIUS as i32 {
+        let h = dash.min(r.bottom() - ITEM_RADIUS as i32 - y) as u32;
+        canvas.fill_rect(r.x, y, 1, h, color);
+        canvas.fill_rect(r.right() - 1, y, 1, h, color);
+        y += dash + gap;
+    }
+}
+
+/// Corner radius of panels, and of items in them.
+pub const PANEL_RADIUS: f32 = 12.0;
+pub const ITEM_RADIUS: f32 = 6.0;
+
+/// The background of the interface: ink, lighter at the top.
+pub fn backdrop(canvas: &mut Surface) {
+    canvas.gradient(
+        Rect::new(0, 0, WIDTH, HEIGHT),
+        theme::BACKDROP_TOP,
+        theme::BACKDROP,
+    );
+}
+
+/// A soft shadow under `r`, a little lower than it.
+pub fn shadow(canvas: &mut Surface, r: Rect, radius: f32) {
+    for d in 1..=4 {
+        let s = Rect::new(r.x - d, r.y - d + 4, r.w + 2 * d as u32, r.h + 2 * d as u32);
+        canvas.fill_round(s, radius + d as f32, theme::SHADOW);
+    }
+}
+
+/// A rounded one-pixel line along the edge of `r`, over `inside`
+/// (opaque): the outline is filled, then the inside again.
+fn rule(canvas: &mut Surface, r: Rect, radius: f32, color: Color, inside: Color) {
+    canvas.fill_round(r, radius, inside);
+    canvas.fill_round(r, radius, color);
+    canvas.fill_round(r.inset(1), (radius - 1.0).max(0.0), inside);
+}
+
+/// A panel: opaque ink with the seal's double rule, over a shadow.
 pub fn panel(canvas: &mut Surface, r: Rect) {
-    canvas.fill_rect(r.x, r.y, r.w, r.h, theme::PANEL);
-    frame(canvas, r, theme::BORDER);
+    shadow(canvas, r, PANEL_RADIUS);
+    rule(canvas, r, PANEL_RADIUS, theme::BORDER, theme::PANEL);
+    rule(
+        canvas,
+        r.inset(4),
+        PANEL_RADIUS - 4.0,
+        Color::rgba(243, 235, 221, 22),
+        theme::PANEL,
+    );
+}
+
+/// A small seal: a vermilion square with a paper rule inside, and
+/// `text` (one character, or none) in it.
+pub fn seal(canvas: &mut Surface, font: &mut Font, r: Rect, text: &str, size: f32) {
+    let radius = r.w.min(r.h) as f32 / 8.0;
+    canvas.fill_round(r, radius, theme::ACCENT);
+    if r.w >= 24 {
+        let inner = r.inset((r.w / 14).max(2) as i32);
+        rule(
+            canvas,
+            inner,
+            (radius - 2.0).max(1.0),
+            theme::TEXT,
+            theme::ACCENT,
+        );
+        let core = inner.inset(1);
+        canvas.fill_round(core, (radius - 3.0).max(1.0), theme::ACCENT);
+    }
+    if !text.is_empty() {
+        label_centered(canvas, font, r, text, size, theme::TEXT);
+    }
+}
+
+/// The ▶ of the focus, with its point at `(x, y)` centred down.
+pub fn pointer(canvas: &mut Surface, font: &mut Font, x: i32, cy: i32, size: f32) {
+    let w = font.measure("▶", size);
+    let y = cy as f32 - size * 0.62;
+    canvas.text(
+        font,
+        x as f32 - w,
+        y,
+        "▶",
+        TextStyle {
+            shadow: None,
+            ..style(size, theme::ACCENT)
+        },
+    );
 }
 
 /// Text with its top-left corner at `(x, y)`.
@@ -344,20 +513,24 @@ pub fn fit(font: &mut Font, text: &str, size: f32, width: f32) -> String {
     out
 }
 
-/// The background of an item in `state`.
+/// The background of an item in `state`: with the focus, lighter and
+/// marked by a vermilion bar at its left; chosen, vermilion.
 pub fn item(canvas: &mut Surface, r: Rect, state: State) {
     let back = match state {
-        State::Normal | State::Disabled => theme::ITEM,
+        State::Normal => theme::ITEM,
+        State::Disabled => theme::ITEM.with_opacity(128),
         State::Hover => theme::HOVER,
         State::Active => theme::ACTIVE,
     };
-    canvas.fill_rect(r.x, r.y, r.w, r.h, back);
-    if matches!(state, State::Hover | State::Active) {
-        frame(canvas, r, theme::BORDER);
+    canvas.fill_round(r, ITEM_RADIUS, back);
+    if state == State::Hover {
+        let h = r.h.saturating_sub(16).max(r.h / 2);
+        let bar = Rect::new(r.x, r.y + (r.h - h) as i32 / 2, 3, h);
+        canvas.fill_round(bar, 1.5, theme::ACCENT);
     }
 }
 
-/// A button: an item with its text centred.
+/// A button: an item with its text centred, and the ▶ of the focus.
 pub fn button(canvas: &mut Surface, font: &mut Font, r: Rect, text: &str, state: State) {
     item(canvas, r, state);
     let color = if state == State::Disabled {
@@ -366,22 +539,37 @@ pub fn button(canvas: &mut Surface, font: &mut Font, r: Rect, text: &str, state:
         theme::TEXT
     };
     label_centered(canvas, font, r, text, TEXT_SIZE, color);
+    // Only where it does not crowd the text.
+    if state == State::Hover && font.measure(text, TEXT_SIZE) + 70.0 < r.w as f32 {
+        pointer(canvas, font, r.x + 30, r.y + r.h as i32 / 2, 13.0);
+    }
 }
 
-/// A level from 0 to `max` as a row of blocks in `r`.
+/// A button for the main action of a screen: vermilion.
+pub fn primary_button(canvas: &mut Surface, font: &mut Font, r: Rect, text: &str, hover: bool) {
+    let back = if hover { theme::ACCENT } else { theme::ACTIVE };
+    canvas.fill_round(r, ITEM_RADIUS, back);
+    label_centered(canvas, font, r, text, TEXT_SIZE, theme::TEXT);
+}
+
+/// A level from 0 to `max` as a slider across `r`: a track, filled in
+/// vermilion up to a paper knob, with a tick at each step.
 pub fn level_bar(canvas: &mut Surface, r: Rect, level: u8, max: u8) {
-    let n = i32::from(max.max(1));
-    let gap = 4;
-    let w = ((r.w as i32 - gap * (n - 1)) / n).max(1);
-    for i in 0..n {
-        let x = r.x + i * (w + gap);
-        let color = if i < i32::from(level) {
-            theme::ACCENT
-        } else {
-            theme::ITEM
-        };
-        canvas.fill_rect(x, r.y, w as u32, r.h, color);
+    let max = max.max(1);
+    let cy = r.y + r.h as i32 / 2;
+    let track = Rect::new(r.x, cy - 3, r.w, 6);
+    canvas.fill_round(track, 3.0, theme::HOVER);
+    let filled = (r.w as f32 * f32::from(level.min(max)) / f32::from(max)).round() as u32;
+    for i in 1..max {
+        let x = r.x + (r.w as f32 * f32::from(i) / f32::from(max)).round() as i32;
+        canvas.fill_rect(x, cy + 7, 1, 4, theme::BORDER);
     }
+    if filled > 0 {
+        canvas.fill_round(Rect::new(r.x, cy - 3, filled, 6), 3.0, theme::ACCENT);
+    }
+    let knob = Rect::new(r.x + filled as i32 - 8, cy - 8, 16, 16);
+    canvas.fill_round(knob.inset(-1), 9.0, Color::rgba(0, 0, 0, 90));
+    canvas.fill_round(knob, 8.0, theme::TEXT);
 }
 
 /// The level a click at `x` on a bar drawn in `r` asks for.
@@ -390,12 +578,17 @@ pub fn level_at(r: Rect, max: u8, x: i32) -> u8 {
     ((f * f32::from(max)).ceil().clamp(0.0, f32::from(max))) as u8
 }
 
-/// The title of a screen, at the top of `panel`.
+/// The title of a screen, at the top of `panel`, after a small seal.
 pub fn heading(canvas: &mut Surface, font: &mut Font, panel: Rect, text: &str) {
+    canvas.fill_round(
+        Rect::new(panel.x + 28, panel.y + 31, 10, 10),
+        2.0,
+        theme::ACCENT,
+    );
     label(
         canvas,
         font,
-        panel.x + 28,
+        panel.x + 50,
         panel.y + 18,
         text,
         TITLE_SIZE,
@@ -441,6 +634,65 @@ mod tests {
         let mut direct = Canvas::new(WIDTH, HEIGHT);
         direct.fill_rect(3, 4, 5, 6, Color::WHITE);
         assert_eq!(plain, direct);
+    }
+
+    #[test]
+    fn rounded_rects_stay_inside_and_round_their_corners() {
+        for (w, h) in [(WIDTH, HEIGHT), (1920, 1080)] {
+            let mut canvas = Canvas::new(w, h);
+            let mut surface = Surface::new(&mut canvas);
+            let s = surface.scale();
+            let r = Rect::new(10, 20, 100, 40);
+            surface.fill_round(r, 8.0, Color::WHITE);
+            let real = surface.real(r);
+            let (x0, y0) = (real.x as u32, real.y as u32);
+            let (x1, y1) = (real.right() as u32 - 1, real.bottom() as u32 - 1);
+            // Corners left out, edges and middle filled.
+            for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+                assert_eq!(canvas.pixel(x, y), Color::BLACK, "{s}: ({x}, {y})");
+            }
+            let (mx, my) = ((x0 + x1) / 2, (y0 + y1) / 2);
+            for (x, y) in [(mx, y0), (mx, y1), (x0, my), (x1, my), (mx, my)] {
+                assert_eq!(canvas.pixel(x, y), Color::WHITE, "{s}: ({x}, {y})");
+            }
+            // Nothing outside.
+            for x in 0..w {
+                for y in [y0 - 1, y1 + 1] {
+                    assert_eq!(canvas.pixel(x, y), Color::BLACK);
+                }
+            }
+            for y in 0..h {
+                for x in [x0 - 1, x1 + 1] {
+                    assert_eq!(canvas.pixel(x, y), Color::BLACK);
+                }
+            }
+        }
+        // Too large a radius is the half of the shorter side; none is a
+        // plain rectangle.
+        let mut canvas = Canvas::new(20, 20);
+        let mut surface = Surface::unscaled(&mut canvas);
+        surface.fill_round(Rect::new(0, 0, 20, 10), 50.0, Color::WHITE);
+        surface.fill_round(Rect::new(0, 12, 4, 4), 0.0, Color::WHITE);
+        assert_eq!(canvas.pixel(10, 0), Color::WHITE);
+        // A pill: its ends are round, their edge blended.
+        assert!(canvas.pixel(0, 5).r > 200 && canvas.pixel(0, 5).r < 255);
+        assert_eq!(canvas.pixel(0, 0), Color::BLACK);
+        assert_eq!(canvas.pixel(0, 12), Color::WHITE);
+    }
+
+    #[test]
+    fn slider_fills_up_to_the_level() {
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        let mut surface = Surface::new(&mut canvas);
+        let r = Rect::new(100, 100, 200, 26);
+        level_bar(&mut surface, r, 5, 10);
+        let y = 113;
+        // Filled before the knob, track after it.
+        assert_eq!(canvas.pixel(150, y), theme::ACCENT);
+        assert_ne!(canvas.pixel(260, y), theme::ACCENT);
+        assert_eq!(canvas.pixel(200, y), theme::TEXT);
+        // A click at the knob asks for the level it shows.
+        assert_eq!(level_at(r, 10, 200), 5);
     }
 
     #[test]
