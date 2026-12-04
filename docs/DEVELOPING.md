@@ -254,14 +254,20 @@ with the engine's addresses). `vnr-lpp` boots it like the original
 compiled scripts on a reimplementation of the script machine.
 
 Implemented: messages with pauses, speaker names and the hero's names,
-voices with per-character switches and moving mouths, choices,
+each speaker's text colour (`[FontData]` `FontColorNN`, which
+`DEFINE.OBJ` picks for every character), each character's typing
+speed and size (`{spacing p}`, scaled from the player's text size, for
+the larger sound words), voices with per-character switches and moving mouths (a click
+on to the next page cuts the voice, as in the original), choices,
 backgrounds, CGs and two character slots with their animation patches,
 every transition code with the original timings (fades, mask wipes,
 the dithered wipes and fades to and from black or white), screen
 shakes, `.PCHR` animations, MIDI music (`SMFD`, played through the
 bundled SoundFont) and sound effects, waits, and the original's
-screens: the title, the map (with the stamina gauge), the heart menu
-and the staff roll. The original's option settings (`ConfigNN`: PonPon
+screens: the title, the map (with the stamina gauge, which blinks from
+the last map's value to the new one before the map takes input), the
+heart menu (and the picture of it each phone call shows) and the staff
+roll. The original's option settings (`ConfigNN`: PonPon
 mode, per-heroine pictures, voices) are VNRevival's game options.
 
 "New game" answers the title at once; the original title can be chosen

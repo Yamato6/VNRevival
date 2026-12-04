@@ -104,20 +104,24 @@ pub fn code(effect: i32, smooth: bool, instant: bool) -> Option<Code> {
         0x42 => tint(true, false),
         0x43 => tint(true, true),
         _ if effect == 0 || instant => Code::Cut(None),
+        // Without `Config17` every effect below 0x40 is the dither, and
+        // the others do nothing (`Cmd_Transition` `0x409bd0`).
+        _ if !smooth => {
+            if effect < 0x40 {
+                Code::Dither
+            } else {
+                return None;
+            }
+        }
         1 => Code::Fade,
-        7 if smooth => Code::Threshold,
-        7 => Code::Dither,
+        7 => Code::Threshold,
         _ => {
             let &(_, name) = MASKS
                 .iter()
                 .find(|&&(e, _)| e == effect || (e != 2 && e + 1 == effect))?;
-            if smooth {
-                Code::Mask {
-                    name,
-                    hard: effect % 2 == 1,
-                }
-            } else {
-                Code::Dither
+            Code::Mask {
+                name,
+                hard: effect % 2 == 1,
             }
         }
     };
@@ -367,6 +371,9 @@ mod tests {
         );
         assert_eq!(code(3, true, false), None);
         assert_eq!(code(20, false, false), Some(Code::Dither));
+        assert_eq!(code(1, false, false), Some(Code::Dither));
+        assert_eq!(code(3, false, false), Some(Code::Dither));
+        assert_eq!(code(0x44, false, false), None);
         assert_eq!(
             code(0x41, false, false),
             Some(Code::DitherTint {

@@ -72,6 +72,9 @@ const BOX: (i32, i32, u32, u32) = (20, 424, 760, 166);
 const BOX_TOP: i32 = 200;
 const BOX_PADDING: f32 = 12.0;
 
+/// The `[FontData]` slot of the speaker's name plate.
+const SPEAKER_SLOT: i32 = 8;
+
 /// Names a translation can give the hero by default.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -106,6 +109,17 @@ enum ScreenKind {
     Title(i32),
     Map,
     Heart,
+}
+
+/// The map's stamina gauge going from the last map's value to the
+/// current one (`0x402ff0` states 300–400): it shows the new value, then
+/// alternates with the old one every 125 ms, eight times; input waits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MapGauge {
+    old: i32,
+    new: i32,
+    /// When the blinking started (after the fade-in).
+    start: Option<u64>,
 }
 
 /// A `.PCHR` animation (`play_pchr`).
@@ -149,8 +163,10 @@ enum Mode {
     /// `wait` with flag `0x80`.
     Click,
     Transition,
-    /// `wait_voice` (a click ends it).
-    Voice,
+    /// `wait_voice`: until the voice ends; a click ends it unless `fixed`.
+    Voice {
+        fixed: bool,
+    },
     Screen {
         menu: Menu,
         kind: ScreenKind,
@@ -193,6 +209,10 @@ pub struct Engine {
     offset: (i32, i32),
 
     page: Page,
+    /// The colour slot of the text (`{font p}`), kept from page to page.
+    text_colour: i32,
+    /// `[FontData]` `FontColorNN`: the text colours (`0xRRGGBB`).
+    colours: Vec<Color>,
     speaker: Option<String>,
     /// The `voice` for the next page: name, "always play".
     voice: Option<(String, bool)>,
@@ -208,6 +228,13 @@ pub struct Engine {
     lip_step: usize,
     lip_tick: u64,
     lip_frame: usize,
+
+    /// The map's stamina gauge while it blinks.
+    map_gauge: Option<MapGauge>,
+
+    /// The heart menu as `heart_menu 0` listed it, with the heroine last
+    /// picked: modes 1 and 4 show it again (`HeartMenu_Open` `0x404580`).
+    heart_menu: Option<Menu>,
 
     /// Staff roll: when page 0 started, and whether a click skipped it.
     roll_start: Option<u64>,
@@ -240,6 +267,33 @@ pub struct Engine {
     /// `MAINSYS.INI` settings (`ConfigNN`).
     config: Vec<u16>,
     unknown: std::collections::BTreeSet<u8>,
+}
+
+/// Shows the characters of `page` after `shown` whose time has come this
+/// frame: each takes the player's character time (`cps`, `None` for
+/// instant text) scaled by its own speed (`{offset p}`). `budget` keeps
+/// the time left over between frames.
+fn reveal(budget: &mut f32, cps: Option<f32>, page: &Page, shown: usize) -> usize {
+    let total = page.text.chars().count();
+    let Some(cps) = cps else {
+        return total;
+    };
+    *budget += cps / FPS as f32;
+    let mut shown = shown;
+    while shown < total && *budget >= page.delay(shown) {
+        *budget -= page.delay(shown);
+        shown += 1;
+    }
+    if shown == total {
+        *budget = 0.0;
+    }
+    shown
+}
+
+/// A `FontColorNN` value: `0xRRGGBB` (the glyph routines store its low
+/// byte as the blue of the screen's BGR pixels, `0x417090`).
+fn rgb(c: u32) -> Color {
+    Color::rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
 }
 
 /// `args[i]` as a file name.
@@ -286,7 +340,7 @@ fn stage(
         }
         0xA9 => {
             layers.drawn.clear();
-            *staged = scene::compose(layers, assets);
+            *staged = scene::compose_on(staged.canvas.clone(), layers, assets);
         }
         0xAA => {
             let target = vm.arg(args, 0);
@@ -431,19 +485,6 @@ impl Engine {
         }
     }
 
-    /// Characters to reveal this frame.
-    fn reveal_step(&mut self) -> usize {
-        match self.player.chars_per_second() {
-            Some(cps) => {
-                self.reveal += cps / FPS as f32;
-                let n = self.reveal.floor();
-                self.reveal -= n;
-                n as usize
-            }
-            None => usize::MAX / 2,
-        }
-    }
-
     /// Back to the state of a fresh start.
     fn reset(&mut self) {
         self.stop_all();
@@ -456,6 +497,7 @@ impl Engine {
         self.leaves = None;
         self.offset = (0, 0);
         self.page = Page::default();
+        self.text_colour = text::DEFAULT_COLOUR;
         self.speaker = None;
         self.voice = None;
         self.voice_char = 0;
@@ -465,6 +507,8 @@ impl Engine {
         self.music = None;
         self.lip_char = 0;
         self.lip_frame = 0;
+        self.map_gauge = None;
+        self.heart_menu = None;
         self.roll_start = None;
         self.roll_skipped = false;
         self.skipping = false;
@@ -658,9 +702,15 @@ impl Engine {
                 Some((sprite, x, y))
             })
             .collect();
+        // The message window closes and the playing voice stops; the
+        // sound plays on the voice's wave player (`Cmd_PlayPchr`
+        // `0x40a5d0`).
+        self.window = false;
+        self.stop(CHANNEL_VOICE);
+        self.lip_char = 0;
         if !sound.starts_with('@') {
             let clip = self.assets.sound(&sound);
-            self.play(CHANNEL_SOUND, clip);
+            self.play(CHANNEL_VOICE, clip);
         }
         self.mode = Mode::Pchr(Box::new(Pchr {
             frames,
@@ -700,10 +750,7 @@ impl Engine {
             self.shown.canvas = canvas;
             p.shown = Some(index);
         }
-        let sound = self
-            .mixer
-            .as_ref()
-            .is_some_and(|m| m.is_playing(CHANNEL_SOUND));
+        let sound = (self.mixer.as_ref()).is_some_and(|m| m.is_playing(CHANNEL_VOICE));
         if step < total || sound && !self.skipping {
             return false;
         }
@@ -782,7 +829,7 @@ impl Host for Engine {
         match code {
             0x80 => {
                 if let Some(t) = text_arg(args, 0) {
-                    self.page.push(t, &self.names);
+                    self.page.push(t, &self.names, &mut self.text_colour);
                 }
             }
             0x81 => return self.show_text(vm),
@@ -822,6 +869,8 @@ impl Host for Engine {
                 self.voice = Some((name_arg(args, 0), always));
             }
             0xA0 => {
+                // The message window closes first (`Cmd_Transition`).
+                self.window = false;
                 let effect = vm.arg(args, 0);
                 let speed = self.engine_speed(vm.arg(args, 1));
                 let smooth = self.config(17) != 0;
@@ -838,6 +887,8 @@ impl Host for Engine {
             }
             0xA5 => return self.play_pchr(vm, args),
             0xA6 => {
+                // The message window closes first (`Cmd_Shake` `0x40a800`).
+                self.window = false;
                 let (dx, dy) = (vm.arg(args, 0), vm.arg(args, 1));
                 let count = vm.arg(args, 2).max(0) as u64;
                 if self.skipping || count == 0 {
@@ -887,17 +938,26 @@ impl Host for Engine {
                 }
             }
             0xC4 => {
-                let clip = self.assets.sound(&name_arg(args, 0));
-                self.play(CHANNEL_VOICE, clip);
-                self.lip_char = self.voice_char;
-                self.lip_step = 0;
+                // The playing voice stops first; skipping plays none
+                // (`Cmd_PlayAdp4` `0x40ae10`).
+                self.stop(CHANNEL_VOICE);
+                if !self.skipping {
+                    let clip = self.assets.sound(&name_arg(args, 0));
+                    self.play(CHANNEL_VOICE, clip);
+                    self.lip_char = self.voice_char;
+                    self.lip_step = 0;
+                }
             }
             0xC5 => self.stop(CHANNEL_VOICE),
             0xC6 => {
+                // States 0xc600-0xc602: the voice stops when the wait ends.
                 if self.skipping || !self.playing(CHANNEL_VOICE) {
+                    self.stop(CHANNEL_VOICE);
                     return Control::Continue;
                 }
-                self.mode = Mode::Voice;
+                self.mode = Mode::Voice {
+                    fixed: vm.arg(args, 0) & 1 != 0,
+                };
                 return Control::Yield;
             }
             0xC7 => self.voice_char = vm.arg(args, 0),
@@ -931,13 +991,20 @@ impl Host for Engine {
                 return Control::Yield;
             }
             0xF4 => {
-                if screens::too_tired(&vm.vars) {
-                    vm.vars.set_word(1, -1);
-                    return Control::Continue;
-                }
+                // The gauge shows the stamina of the last map (`w132`),
+                // then blinks to the current one (`w130`), which becomes
+                // the last (`Map_Open` `0x404230`).
+                let old = screens::gauge(vm.vars.word(132));
+                let new = screens::gauge(vm.vars.word(130));
+                vm.vars.set_word(132, vm.vars.word(130));
+                self.map_gauge = Some(MapGauge {
+                    old,
+                    new,
+                    start: None,
+                });
                 let speed = (3 - self.config(4)).clamp(-2, 2);
                 return self.open_screen(
-                    screens::map(&vm.vars),
+                    screens::map(&vm.vars, old),
                     ScreenKind::Map,
                     Some((true, speed)),
                 );
@@ -970,12 +1037,18 @@ impl Host for Engine {
             }
             0xFA => {
                 let mode = vm.arg(args, 0);
-                let menu = screens::heart(&vm.vars);
+                let menu = match self.heart_menu.take() {
+                    Some(menu) if mode != 0 => menu,
+                    _ => screens::heart(&vm.vars),
+                };
+                self.heart_menu = Some(menu.clone());
                 if mode == 4 {
-                    // Only drawn into the staged scene.
+                    // Only drawn into the staged scene, and every layer
+                    // is cleared so that `redraw` keeps it.
                     if let Some(frames) = self.assets.frames(menu.pack, "PRGB") {
                         menu.draw(&mut self.staged.canvas, &frames);
                     }
+                    self.layers.clear();
                     return Control::Continue;
                 }
                 let fade = (mode == 0).then(|| (true, (3 - self.config(4)).clamp(-2, 2)));
@@ -1125,6 +1198,8 @@ impl Game {
             leaves: None,
             offset: (0, 0),
             page: Page::default(),
+            text_colour: text::DEFAULT_COLOUR,
+            colours: ini.fonts.iter().map(|f| rgb(f.color)).collect(),
             speaker: None,
             voice: None,
             voice_char: 0,
@@ -1136,6 +1211,8 @@ impl Game {
             lip_step: 0,
             lip_tick: 0,
             lip_frame: 0,
+            map_gauge: None,
+            heart_menu: None,
             roll_start: None,
             roll_skipped: false,
             skipping: false,
@@ -1452,7 +1529,7 @@ impl Game {
         }
         let skip = e.skipping;
         let now = frame.number;
-        let step = e.reveal_step();
+        let cps = e.player.chars_per_second();
         let voice_busy = e.player.wait_voice && e.playing(CHANNEL_VOICE);
         let line = e.player.line_height(e.player.text_px());
         let mut answer: Option<i32> = None;
@@ -1465,7 +1542,7 @@ impl Game {
                 if *shown < total && !(advance || skip) {
                     if now >= *hold {
                         let before = *shown;
-                        *shown = (*shown + step).min(total);
+                        *shown = reveal(&mut e.reveal, cps, page, *shown);
                         // Stop at a pause the text passed.
                         if let Some(&(at, ms)) = page
                             .pauses
@@ -1474,18 +1551,23 @@ impl Game {
                         {
                             *shown = at;
                             *hold = now + frames_for(u64::from(ms));
+                            e.reveal = 0.0;
                         }
                     }
                 } else if *shown < total {
                     *shown = total;
                     if skip {
                         e.mode = Mode::Running;
+                        e.stop(CHANNEL_VOICE);
                     }
                 } else {
                     let done = *e.message_done.get_or_insert(now);
                     let auto = e.auto && !voice_busy && now >= done + e.player.auto_wait(total);
                     if advance || skip || auto {
+                        // Leaving a page stops its voice (`MsgWin_Update`
+                        // state 0x3eb).
                         e.mode = Mode::Running;
+                        e.stop(CHANNEL_VOICE);
                     }
                 }
             }
@@ -1533,9 +1615,11 @@ impl Game {
                     e.mode = Mode::Running;
                 }
             }
-            Mode::Voice => {
-                if !e.playing(CHANNEL_VOICE) || advance || skip {
+            Mode::Voice { fixed } => {
+                let fixed = *fixed;
+                if !e.playing(CHANNEL_VOICE) || (advance && !fixed) || skip {
                     e.mode = Mode::Running;
+                    e.stop(CHANNEL_VOICE);
                 }
             }
             Mode::Screen { menu, kind } => {
@@ -1544,10 +1628,29 @@ impl Game {
                     if advance || skip {
                         e.transition = None;
                     }
+                } else if let Some(gauge) = e.map_gauge.as_mut() {
+                    let start = *gauge.start.get_or_insert(now);
+                    let step = (now - start) * 1000 / u64::from(FPS) / STEP_MS;
+                    let done = gauge.old == gauge.new || step >= 8;
+                    let shown = if done || step.is_multiple_of(2) {
+                        gauge.new
+                    } else {
+                        gauge.old
+                    };
+                    redraw = screens::set_gauge(menu, shown);
+                    if done {
+                        if screens::too_tired(gauge.new) {
+                            answer = Some(-1);
+                        }
+                        e.map_gauge = None;
+                    }
                 } else {
                     let before = menu.selected;
                     let picked = menu.input(&menu_input);
                     redraw = menu.selected != before;
+                    if *kind == ScreenKind::Heart {
+                        e.heart_menu = Some(menu.clone());
+                    }
                     if let Some(value) = picked {
                         if *kind == ScreenKind::Title(0) && value == 2 {
                             // The extras belong to the interface.
@@ -1597,8 +1700,14 @@ impl Game {
         }
         if let Some(value) = answer {
             self.vm.vars.set_word(1, value);
-            self.engine.window = false;
-            self.engine.mode = Mode::Running;
+            let e = &mut self.engine;
+            if matches!(e.mode, Mode::Screen { .. }) {
+                // A screen stays in the work buffer when it closes, under
+                // what is drawn next (`FUN_00404480`).
+                e.staged.canvas = e.shown.canvas.clone();
+            }
+            e.window = false;
+            e.mode = Mode::Running;
         }
     }
 
@@ -1618,7 +1727,7 @@ impl Game {
             Color::rgba(0, 0, 0, 160).with_opacity(e.player.window_alpha())
         };
         let outline = e.player.outline;
-        let style = |color: Color| TextStyle {
+        let sized = |color: Color, size: f32| TextStyle {
             size,
             color: if contrast { Color::WHITE } else { color },
             shadow: match outline {
@@ -1628,7 +1737,16 @@ impl Game {
             outline: outline == Outline::Outline,
             bold: false,
         };
+        let style = |color: Color| sized(color, size);
         let font = &mut e.font;
+        let colours = &e.colours;
+        // `[FontData]` colours; white where the file has none.
+        let colour = |slot: i32| {
+            usize::try_from(slot)
+                .ok()
+                .and_then(|i| colours.get(i).copied())
+                .unwrap_or(Color::WHITE)
+        };
         match &e.mode {
             Mode::Message {
                 page,
@@ -1637,31 +1755,60 @@ impl Game {
                 ..
             } => {
                 let width = BOX.2 as f32 - 40.0;
-                let lines =
-                    font.wrap(&page.text, size, width).len() + usize::from(speaker.is_some());
-                let (x, y, w, h) = message_box(lines as f32 * line);
+                // Lines as (index of their first character, characters,
+                // largest size): `{spacing p}` scales the player's size.
+                let size_of = |i: usize| size * page.scale(i);
+                let mut lines = Vec::new();
+                let mut at = 0;
+                for paragraph in page.text.split('\n') {
+                    let base = at;
+                    for text_line in font.wrap_sized(paragraph, width, |i| size_of(base + i)) {
+                        let chars: Vec<char> = text_line.chars().collect();
+                        let largest = (0..chars.len())
+                            .map(|i| size_of(at + i))
+                            .fold(size, f32::max);
+                        lines.push((at, chars, largest));
+                        at += text_line.chars().count();
+                    }
+                    // The `\n`.
+                    at += 1;
+                }
+                let height: f32 = (lines.iter())
+                    .map(|(_, _, largest)| e.player.line_height(*largest))
+                    .sum::<f32>()
+                    + if speaker.is_some() { line } else { 0.0 };
+                let (x, y, w, h) = message_box(height);
                 canvas.fill_rect(x, y, w, h, window);
                 let bottom = (y + h as i32) as f32 - BOX_PADDING;
                 let mut top = y as f32 + BOX_PADDING;
                 let left = x as f32 + 20.0;
                 if let Some(speaker) = speaker {
-                    canvas.text(font, left, top, speaker, style(Color::rgb(255, 220, 160)));
+                    // The name plate's font slot (`Msg_SetSpeaker` `0x4082a0`).
+                    canvas.text(font, left, top, speaker, style(colour(SPEAKER_SLOT)));
                     top += line;
                 }
-                let mut left_chars = *shown;
-                'lines: for (n, paragraph) in page.text.split('\n').enumerate() {
-                    if n > 0 {
-                        left_chars = left_chars.saturating_sub(1);
+                for (at, chars, largest) in &lines {
+                    let shown = shown.saturating_sub(*at).min(chars.len());
+                    if shown == 0 || top + largest > bottom + 2.0 {
+                        break;
                     }
-                    for text_line in font.wrap(paragraph, size, width) {
-                        if left_chars == 0 || top + size > bottom + 2.0 {
-                            break 'lines;
-                        }
-                        let part: String = text_line.chars().take(left_chars).collect();
-                        left_chars -= part.chars().count();
-                        canvas.text(font, left, top, &part, style(Color::WHITE));
-                        top += line;
+                    // Runs of one colour and size each, on one baseline.
+                    let baseline = top + font.ascent(*largest);
+                    let mut x = left;
+                    let mut start = 0;
+                    while start < shown {
+                        let key = |i: usize| (page.colour(at + i), page.scale(at + i));
+                        let first = key(start);
+                        let end = (start..shown).find(|&i| key(i) != first).unwrap_or(shown);
+                        let run: String = chars[start..end].iter().collect();
+                        let run_size = size_of(at + start);
+                        let run_top = baseline - font.ascent(run_size);
+                        let run_style = sized(colour(first.0), run_size);
+                        canvas.text(font, x, run_top, &run, run_style);
+                        x += font.measure(&run, run_size);
+                        start = end;
                     }
+                    top += e.player.line_height(*largest);
                 }
             }
             Mode::Choice { items, hover } => {
@@ -2289,6 +2436,85 @@ mod tests {
         assert!(!game.history().is_empty());
     }
 
+    /// `DEFINE.OBJ` subroutine 4 gives each speaker a colour slot of
+    /// `[FontData]`: るり香's lines are in slot 11 (`00FFA870`).
+    #[test]
+    fn characters_speak_in_their_colours() {
+        let Some(mut game) = open() else {
+            eprintln!("LPP_GAME_DIR not set or no font, skipping");
+            return;
+        };
+        assert_eq!(game.engine.colours.len(), 21);
+        assert_eq!(game.engine.colours[11], Color::rgb(0xFF, 0xA8, 0x70));
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        game.start(Start::Scene("F4026".into())).unwrap();
+        let mut colours = None;
+        let n = run_until(
+            &mut game,
+            &mut canvas,
+            0,
+            60 * 60 * 5,
+            10,
+            (400, 300),
+            |e, _| {
+                if let Mode::Message { page, speaker, .. } = &e.mode
+                    && speaker.as_deref() == Some("るり香")
+                {
+                    colours = Some((page.colour(0), e.text_colour));
+                }
+                colours.is_some()
+            },
+        );
+        assert_eq!(colours, Some((11, 11)));
+        let mut frames = 0;
+        run_until(&mut game, &mut canvas, n, 200, 1000, (5, 5), |_, _| {
+            frames += 1;
+            frames == 120
+        });
+        shoot(&canvas, "lpp_colours");
+    }
+
+    /// `{spacing p}` makes the sound effects of scene F4020 larger.
+    #[test]
+    fn sound_words_are_larger() {
+        let Some(mut game) = open() else {
+            eprintln!("LPP_GAME_DIR not set or no font, skipping");
+            return;
+        };
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        game.start(Start::Scene("F4020".into())).unwrap();
+        let n = run_until(
+            &mut game,
+            &mut canvas,
+            0,
+            60 * 60 * 5,
+            10,
+            (400, 300),
+            |e, _| matches!(&e.mode, Mode::Message { page, .. } if page.text.contains("どくんっ")),
+        );
+        let words = |e: &Engine| match &e.mode {
+            Mode::Message { page, .. } => (0..page.text.chars().count())
+                .filter(|&i| page.scale(i) > 1.0)
+                .count(),
+            _ => 0,
+        };
+        assert_eq!(words(&game.engine), 4);
+        run_until(
+            &mut game,
+            &mut canvas,
+            n,
+            60 * 30,
+            100_000,
+            (5, 5),
+            |e, _| {
+                matches!(&e.mode, Mode::Message { page, shown, .. }
+                if *shown == page.text.chars().count())
+                    && e.transition.is_none()
+            },
+        );
+        shoot(&canvas, "lpp_sizes");
+    }
+
     #[test]
     fn extras_come_from_the_scripts() {
         let Some(mut game) = open() else {
@@ -2375,6 +2601,9 @@ mod tests {
         let (mut downs, mut lists) = (0usize, 0usize);
         let mut ended = false;
         let mut shot = None;
+        // Whether a call's heart screen (`heart_menu 4`) was kept by the
+        // `redraw` after it.
+        let mut called = false;
         for number in 0..40_000u64 {
             let kind = match &game.engine.mode {
                 Mode::Screen { kind, .. } => Some(format!("{kind:?}")),
@@ -2435,6 +2664,20 @@ mod tests {
                 }
             }
             let event = step(&mut game, &mixer, &mut canvas, number, &input);
+            if game.vm.position().is_some_and(|(s, _)| s == "HEART_C")
+                && game.engine.layers.base == scene::Base::None
+            {
+                let staged = &game.engine.staged.canvas;
+                let lit = (0..WIDTH)
+                    .step_by(40)
+                    .flat_map(|x| (0..HEIGHT).step_by(40).map(move |y| (x, y)))
+                    .any(|(x, y)| staged.pixel(x, y) != Color::BLACK);
+                assert!(lit, "the heart screen was lost at {:?}", game.vm.position());
+                if !called {
+                    shoot(staged, "lpp_walk_call");
+                    called = true;
+                }
+            }
             // Once the screen is drawn.
             if let Some(name) = shot.take() {
                 shoot(&canvas, &name);
@@ -2455,6 +2698,7 @@ mod tests {
         }
         eprintln!("seen: {seen:?}");
         assert!(ended, "the route did not end");
+        assert!(called, "no call to a heroine");
         for kind in ["Choice", "Map", "Heart"] {
             assert!(seen.iter().any(|s| s == kind), "{kind} not reached");
         }
@@ -2657,6 +2901,18 @@ mod tests {
         "好き",
     ];
 
+    /// Frames before a route test answers the screen or choice on show:
+    /// the map takes input once its stamina gauge has blinked (1 s).
+    fn act_after(e: &Engine) -> u64 {
+        match e.mode {
+            Mode::Screen {
+                kind: ScreenKind::Map,
+                ..
+            } => 80,
+            _ => 8,
+        }
+    }
+
     /// The map place a chart name stands for.
     fn chart_place(name: &str) -> i32 {
         match name {
@@ -2713,7 +2969,7 @@ mod tests {
             if !game.engine.skipping && !game.engine.fast_start {
                 input.push(InputEvent::KeyDown(Key::Control));
             }
-            if since == 8 {
+            if since == act_after(&game.engine) {
                 match &game.engine.mode {
                     Mode::Screen {
                         menu,
@@ -2979,7 +3235,7 @@ mod tests {
             // The next place to go, and the one after it.
             let mut places = (0..steps.len()).filter(|&i| is_map(i) && !done[i]);
             let (place, after) = (places.next(), places.next());
-            if since == 8 {
+            if since == act_after(&game.engine) {
                 match &game.engine.mode {
                     Mode::Screen {
                         menu,

@@ -61,6 +61,12 @@ impl Layers {
         self.canm = [None, None, None];
     }
 
+    /// Clears every layer, so that `redraw` keeps what is on the screen
+    /// (`HeartMenu_Open` `0x404580` mode 4).
+    pub fn clear(&mut self) {
+        self.set_base(Base::None);
+    }
+
     pub fn fill(&mut self, rgb: u32) {
         self.set_base(Base::Fill(rgb & 0xFF_FFFF));
     }
@@ -148,7 +154,12 @@ pub fn rgb(value: u32) -> Color {
 
 /// `redraw`: composes `layers`.
 pub fn compose(layers: &Layers, assets: &mut Assets) -> Composed {
-    let mut canvas = Canvas::new(WIDTH, HEIGHT);
+    compose_on(Canvas::new(WIDTH, HEIGHT), layers, assets)
+}
+
+/// Composes `layers` over `canvas`, which shows where no layer is drawn:
+/// `redraw` does not clear the work buffer (`Cmd_Redraw` `0x40a9c0`).
+pub fn compose_on(mut canvas: Canvas, layers: &Layers, assets: &mut Assets) -> Composed {
     let mut patches = Vec::new();
     match &layers.base {
         Base::None => {}

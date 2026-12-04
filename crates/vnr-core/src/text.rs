@@ -387,7 +387,19 @@ impl Font {
     /// end of its line (it may go past `max_width`), so the lines of a
     /// paragraph put together give it back unchanged.
     pub fn wrap(&mut self, text: &str, size: f32, max_width: f32) -> Vec<String> {
+        self.wrap_sized(text, max_width, |_| size)
+    }
+
+    /// [`Font::wrap`] with a size for each character: `size_of(i)` is the
+    /// size of character `i` of `text` (counting the `\n`s).
+    pub fn wrap_sized(
+        &mut self,
+        text: &str,
+        max_width: f32,
+        size_of: impl Fn(usize) -> f32,
+    ) -> Vec<String> {
         let mut lines = Vec::new();
+        let mut index = 0;
         for paragraph in text.split('\n') {
             let mut line = String::new();
             let mut width = 0.0;
@@ -395,7 +407,8 @@ impl Font {
             // and the width up to there.
             let mut space: Option<(usize, f32)> = None;
             for c in paragraph.chars() {
-                let advance = self.glyph(c, size, false).advance;
+                let advance = self.glyph(c, size_of(index), false).advance;
+                index += 1;
                 if c == ' ' {
                     line.push(c);
                     width += advance;
@@ -419,6 +432,8 @@ impl Font {
                 width += advance;
             }
             lines.push(line);
+            // The `\n`.
+            index += 1;
         }
         lines
     }

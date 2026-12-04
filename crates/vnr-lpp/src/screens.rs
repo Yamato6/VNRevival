@@ -212,13 +212,29 @@ pub fn gauge(stamina: i32) -> i32 {
     ((stamina + 5) * 10 / 100).clamp(1, 10)
 }
 
-/// Whether the map closes at once (`w1` = −1): the stamina is too low.
-pub fn too_tired(vars: &Vars) -> bool {
-    gauge(vars.word(130)) < 3
+/// Whether the map closes once its gauge is shown (`w1` = −1): the
+/// stamina is too low (`0x402ff0` state 400).
+pub fn too_tired(gauge: i32) -> bool {
+    gauge < 3
 }
 
-/// The map; `w16` is the current place.
-pub fn map(vars: &Vars) -> Menu {
+/// Where the stamina gauge is among the map's `statics`.
+const MAP_GAUGE: usize = 3;
+
+/// Shows `gauge` on the map; returns whether it changed.
+pub fn set_gauge(menu: &mut Menu, gauge: i32) -> bool {
+    let frame = (gauge.clamp(1, 10) - 1) as usize;
+    match menu.statics.get_mut(MAP_GAUGE) {
+        Some(s) if s.0 != frame => {
+            s.0 = frame;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The map showing stamina gauge `gauge`; `w16` is the current place.
+pub fn map(vars: &Vars, gauge: i32) -> Menu {
     let day = vars.word(128);
     let time = match day {
         ..22 => 0,
@@ -257,7 +273,7 @@ pub fn map(vars: &Vars) -> Menu {
             }
         })
         .collect();
-    let gauge = gauge(vars.word(130)) as usize;
+    let gauge = gauge.clamp(1, 10) as usize;
     Menu {
         pack: MAP_PACK,
         items,
@@ -299,14 +315,12 @@ pub fn heart(vars: &Vars) -> Menu {
             picture: None,
         });
     }
-    let last_y = heroines
-        .len()
-        .checked_sub(1)
-        .map_or(rows[0], |r| rows[r.min(rows.len() - 1)]);
+    // The back entry takes the next row, or the last one's.
+    let back_y = rows[heroines.len().min(rows.len() - 1)];
     items.push(Item {
         value: -1,
-        pos: (246, last_y),
-        hit: (246, last_y, 61, 62),
+        pos: (246, back_y),
+        hit: (246, back_y, 61, 62),
         normal: 21,
         selected: 22,
         disabled: None,
@@ -364,7 +378,10 @@ mod tests {
         vars.set_word(128, 24);
         vars.set_word(130, 60);
         vars.set_flag(22, true);
-        let mut menu = map(&vars);
+        let mut menu = map(&vars, gauge(60));
+        assert_eq!(menu.statics[MAP_GAUGE].0, 5);
+        assert!(set_gauge(&mut menu, 2));
+        assert!(!set_gauge(&mut menu, 2));
         assert_eq!(menu.items[menu.selected.unwrap()].value, 20);
         let go = |dir| MenuInput {
             dir: Some(dir),
@@ -384,8 +401,8 @@ mod tests {
             Some(22)
         );
         assert_eq!(gauge(60), 6);
-        vars.set_word(130, 10);
-        assert!(too_tired(&vars));
+        assert!(too_tired(gauge(10)));
+        assert!(!too_tired(gauge(25)));
     }
 
     #[test]
@@ -398,6 +415,8 @@ mod tests {
         assert_eq!(menu.items.len(), 3);
         assert_eq!(menu.items[1].value, 2);
         assert_eq!(menu.statics[1], (7, 399, 212 + 30));
+        // The back entry is on the third row (`0x404580`).
+        assert_eq!(menu.items[2].pos, (246, 332));
         let left = MenuInput {
             dir: Some(Dir::Left),
             ..Default::default()
