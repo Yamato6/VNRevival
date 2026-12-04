@@ -139,7 +139,7 @@ one and how to make your own.
 | Engine | Games | Status |
 |---|---|---|
 | OverflowADV2 | Pure Mail (Overflow, 2001), DVD edition | Playable from start to finish on its original scripts, including the opening movie, the in-game PC (chat, mail, letters) and the endings' staff roll. Every engine function is implemented and checked against the original program, so it plays as close to the original as it can; what differs is VNRevival's own menus (saves, extras, options) in place of the original's. |
-| Overflow `MAIN.EXE` | Large PonPon (Overflow, 1999) | Playable on its original scripts, with the title, the map, the heart menu, every transition, animated mouths and the staff roll. Its MIDI music plays through the bundled SoundFont, so it sounds close to, not exactly like, the original's synthesizer. Automated tests play two published walkthroughs to twelve endings (every heroine's, with and without a child where there is one, メルチナ's and all five together), with their epilogues and staff roll; さつき's and the head nurse's endings are not yet checked. |
+| Overflow `MAIN.EXE` | Large PonPon (Overflow, 1999) | Playable from start to finish on its original scripts, with the title, the map, the heart menu, the original's message window, choices and log, every transition, animated mouths and the staff roll. Every engine function is implemented and checked against the original program. Its MIDI music plays through the bundled SoundFont, so it sounds close to, not exactly like, the original's synthesizer. Automated tests play two published walkthroughs to every ending (every heroine's, with and without a child where there is one, メルチナ's, all five together, the head nurse's, and さつき's over four playthroughs in a row), with their epilogues and staff roll, and a route of their own reaches the bad ending. |
 
 More engines are planned. If you would like a game supported, open a
 [game request](https://github.com/Yamato6/VNRevival/issues/new/choose).
@@ -199,8 +199,9 @@ Contributions are welcome. Please read
 4. ✅ Universal interface: library, menus, saves, history, settings,
    extras, accessibility, interface languages.
 5. ✅ Translation mods (text). 🚧 Replacing pictures and sounds.
-6. 🚧 More engines: Large PonPon (Overflow `MAIN.EXE`) is playable;
-   others to follow.
+6. ✅ Large PonPon complete (Overflow `MAIN.EXE`): every engine function,
+   checked against the original program, and every ending played by the tests.
+7. 🚧 More engines.
 
 ## License
 

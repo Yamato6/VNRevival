@@ -260,6 +260,15 @@ way it goes. Right click, Escape,
 Backspace or Space close it. With high contrast on, the history is
 VNRevival's.
 
+Large PonPon also shows its own log: the scene darkened, the current
+page in the middle and the ones before and after it above and below at
+half brightness, and four arrows on the right (back three pages, back
+one, forward one, forward three). The arrow keys and the wheel move
+through it too (up and down one page, left and right three). A click
+elsewhere, Enter or Space play the page's voice again; right click or
+Escape close it. A page too large for it, or high contrast, opens
+VNRevival's history instead.
+
 ## Extras
 
 * **Gallery**: the pictures you have seen. Click one to see it full
@@ -325,7 +334,10 @@ limited instead of distorting.
   a plain window otherwise (and with high contrast). The same goes for
   choices: each option in its own frame while it fits on one line.
   As in the original, an option you have picked in any playthrough
-  shows in light blue, and lights up green under the pointer.
+  shows in light blue, and lights up green under the pointer. Large
+  PonPon does the same with its own window (the bottom of the scene
+  darkened) and its choice rows, which light up blue when new and green
+  when picked before.
 * *Line spacing*.
 * *Text edge*: none, a shadow (as the original) or a full outline.
 * *High contrast*: white text on an opaque black window.

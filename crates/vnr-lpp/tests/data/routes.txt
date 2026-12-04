@@ -10,8 +10,15 @@
 #                            game's 12-hour clock, - when the guide has none)
 #   A <day> <time> <answer>  answer a choice (as the guide writes it)
 #
+#   F <day> - <last day>     follow the head nurse until the end of the
+#                            last day (where she is drawn each half hour)
+#
 #   ending <flags>           what the route ends with: the flags EPI1 and
-#                            ENDING go by, or the script it ends in
+#                            ENDING go by, `bad` (ENDING without a
+#                            heroine), or the script it ends in
+#   global <flags>           global flags it must leave set
+#   carry                    starts with the global flags the route before
+#                            it left: the next playthrough of a chain
 #
 # Places: 0 home, 1 station, 10 hospital entrance, 20 reception, 21 lounge,
 # 22 nurse station, 23 Rurika's room, 24 Tomori's room, 25 consulting
@@ -19,7 +26,13 @@
 #
 # The flags: 471 Rurika alone; 472 with Rurika; 473/474 Yukari (alone/with
 # Rurika), 475 pregnant; 476 Tomori; 477/478 Kirishima, 479 pregnant;
-# 480 Kaori, 481 pregnant; 482/483 Misaki, 484 pregnant; 565 the five.
+# 480 Kaori, 481 pregnant; 482/483 Misaki, 484 pregnant; 565 the five;
+# 561 Satsuki, 562 pregnant. The head nurse's ending (f522) is a block of
+# EPI1 that goes back to the title.
+#
+# Satsuki's routes are the playthroughs one after another that her story
+# needs (PRO picks the part by global flags; any other heroine's ending
+# sets f4001 and ends her story).
 route rurika
 ending 471 563
 A - - きれいになった
@@ -1194,3 +1207,234 @@ M 6 6:30 23
 A 6 - 黙る
 A 6 - ならないけど、他に好きな人が
 A 6 - 好きじゃない
+
+route head_nurse
+ending EPI1
+A - - 太った
+A - - 本当に俺の子なのか
+A - - 看護婦さんに聞いてみよう
+A 0 - 素直に起きる
+A 0 - 今日はやめておく
+A 0 - パチンコで時間を潰す
+A 0 - 本屋に立ち寄る
+A 0 - ムキになっていかない
+A 1 - 寝過ごす
+A 1 - 本屋にでも行って時間を潰す
+M 1 2:00 0
+A 1 - 3時間休憩する
+M 1 5:00 0
+A 1 - 2時間休憩する
+M 1 7:00 1
+A 1 - 本屋へ行く
+A 2 - 仕事に行く
+M 2 5:00 26
+M 2 6:00 26
+M 2 6:30 26
+# From 11/30 she is somewhere every half hour, drawn at random: follow
+# her until 12/2 (13 meetings for the ending, two more for the choice),
+# keeping 12/3 at home.
+A 3 - 病院に行く
+F 3 - 5
+A 4 - 会社に行く
+A 4 - 言う
+A 5 - 会社に行く
+A 6 - 今日は休む
+
+route satsuki1
+ending bad
+global 4032 4041
+# The prologue is only offered to skip once it has been seen.
+A - - きれいになった
+A - - 腹にキック
+A - - 自力で探してみよう
+A 0 - 素直に起きる
+A 0 - 病院に行く
+M 0 10:30 20
+# The guide leaves out 11:00, which its later playthroughs have:
+# Satsuki is met at reception on the seventh visit.
+M 0 11:00 20
+M 0 11:30 20
+M 0 0:00 20
+M 0 0:30 20
+M 0 1:00 20
+M 0 1:30 20
+M 0 2:00 0
+A 0 - 3時間休憩する
+M 0 5:30 0
+A 0 - 2時間休憩する
+M 0 7:30 0
+A 1 - 出かける
+M 1 10:00 0
+A 1 - 3時間休憩する
+M 1 1:00 1
+M 1 1:30 1
+M 1 2:00 0
+A 1 - 3時間休憩する
+M 1 5:00 0
+A 1 - 2時間休憩する
+M 1 7:00 1
+A 1 - 本屋へ行く
+A 6 - 会社に行く
+M 6 5:00 0
+A 6 - 2時間休憩する
+M 6 7:00 0
+A 6 - 30分休憩する
+M 6 7:30 0
+
+route satsuki2
+carry
+ending bad
+global 4033 4034
+A - - プロローグを飛ばす
+A 0 - 素直に起きる
+A 0 - 病院に行く
+M 0 10:30 20
+M 0 11:00 20
+M 0 11:30 20
+M 0 0:00 20
+M 0 0:30 20
+M 0 1:00 20
+M 0 1:30 20
+M 0 2:00 0
+A 0 - 3時間休憩する
+M 0 5:30 0
+A 0 - 2時間休憩する
+M 0 7:30 0
+A 1 - 出かける
+M 1 10:00 26
+M 1 11:00 0
+A 1 - 3時間休憩する
+M 1 2:30 0
+A 1 - 3時間休憩する
+M 1 5:30 1
+A 1 - パチンコ屋へ行く
+A 2 - 仕事に行く
+M 2 5:00 10
+M 2 5:30 0
+A 2 - 2時間休憩する
+M 2 7:30 0
+A 5 - 今日は休む
+M 5 10:00 1
+A 5 - パチンコ屋へ行く
+M 5 0:30 21
+M 5 1:30 26
+M 5 2:00 26
+M 5 2:30 26
+M 5 3:00 26
+M 5 3:30 26
+M 5 4:00 1
+A 5 - パチンコ屋へ行く
+M 5 7:00 1
+A 5 - 本屋へ行く
+A 6 - 会社に行く
+M 6 5:00 26
+M 6 6:00 0
+A 6 - 1時間休憩する
+M 6 7:30 0
+
+route satsuki3
+carry
+ending bad
+global 4035 4036
+A - - プロローグを飛ばす
+A 0 - 素直に起きる
+A 0 - 病院に行く
+M 0 10:30 20
+M 0 11:00 20
+M 0 11:30 20
+M 0 0:00 20
+M 0 0:30 20
+M 0 1:00 20
+M 0 1:30 20
+M 0 2:00 0
+A 0 - 3時間休憩する
+M 0 5:30 0
+A 0 - 2時間休憩する
+M 0 7:30 0
+A 1 - 出かける
+M 1 10:00 1
+M 1 10:30 1
+M 1 11:00 1
+M 1 11:30 1
+M 1 0:00 1
+M 1 0:30 1
+M 1 1:00 0
+A 1 - 3時間休憩する
+M 1 4:00 0
+A 1 - 3時間休憩する
+M 1 7:00 1
+A 1 - 本屋へ行く
+A 5 - 会社に行く
+M 5 5:00 1
+M 5 5:30 10
+M 5 6:00 1
+A 5 - パチンコ屋へ行く
+A 6 - 会社に行く
+M 6 5:00 26
+M 6 6:00 1
+M 6 7:00 1
+M 6 7:30 1
+
+route satsuki4
+carry
+ending 561 562
+global 4030 4039
+A - - プロローグを見る
+A - - 太った
+A - - 腹にキック
+A - - 看護婦さんに聞いてみよう
+A 0 - 素直に起きる
+A 0 - 病院に行く
+M 0 10:30 20
+M 0 11:00 20
+M 0 11:30 20
+M 0 0:00 20
+M 0 0:30 20
+M 0 1:00 20
+M 0 1:30 10
+M 0 2:00 10
+M 0 2:30 0
+A 0 - 3時間休憩する
+M 0 5:30 0
+A 0 - 2時間休憩する
+M 0 7:30 0
+A 1 - 寝過ごす
+A 1 - 病院へ行く
+M 1 2:00 0
+M 1 2:30 0
+A 1 - 3時間休憩する
+M 1 5:30 0
+A 1 - 2時間休憩する
+M 1 7:30 1
+A 1 - 本屋へ行く
+A 2 - 仕事に行く
+M 2 5:00 1
+M 2 5:30 0
+A 2 - 2時間休憩する
+M 2 7:30 0
+A 3 - 仕事に行く
+M 3 - 0
+M 3 5:30 0
+A 3 - 2時間休憩する
+M 3 7:30 0
+A 4 - 会社に行く
+M 4 5:00 26
+M 4 6:00 1
+A 4 - パチンコ屋へ行く
+A 5 - 今日は休む
+M 5 10:00 1
+A 5 - パチンコ屋へ行く
+M 5 0:30 0
+A 5 - 3時間休憩する
+M 5 3:30 10
+M 5 4:00 10
+M 5 4:30 10
+A 5 - さつきを探しに行く
+M 5 7:00 1
+A 5 - 本屋へ行く
+A 6 - 会社に行く
+
+# Not in the guide: every choice left to its first option, every free
+# half hour at home, and no heroine at the end.
+route bad
+ending bad

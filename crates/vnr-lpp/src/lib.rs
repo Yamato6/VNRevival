@@ -14,6 +14,7 @@ pub mod system;
 pub mod text;
 pub mod transition;
 pub mod vm;
+pub mod window;
 
 use std::path::Path;
 

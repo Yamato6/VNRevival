@@ -2,15 +2,18 @@
 //!
 //! [`Game`] boots like `MAIN.EXE`: `DEFINE.OBJ` runs first and defines the
 //! global subroutines, then `TITLE.OBJ` runs (`0x408d00`, `0x409710`).
-//! [`Engine`] implements the engine commands (`0x80`–`0xFD`, registered
-//! by `Game_RegisterCommands` `0x408850`) as `FORMATS.md` documents them.
+//! [`Engine`] implements every engine command the scripts use (`0x80`–
+//! `0xFD`, registered by `Game_RegisterCommands` `0x408850`), each checked
+//! against its handler in `MAIN.EXE` as `FORMATS.md` documents them; an
+//! unknown one is reported once on stderr.
 //!
 //! VNRevival's interface takes over some of the original's own screens:
 //! the title menu's extras open VNRevival's extras (built from the
 //! original's `CGMODE`, `BGMMODE` and `HMODE` scripts, see
-//! [`crate::extras`]), `load_dialog` opens VNRevival's load screen,
-//! `name_dialog` its game options, and the message log is VNRevival's
-//! history.
+//! [`crate::extras`]), `load_dialog` opens VNRevival's load screen and
+//! `name_dialog` its game options. The message window, the choices and
+//! the message log are the original's ([`crate::window`]) while the text
+//! fits them and high contrast is off.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -38,6 +41,7 @@ use crate::system::{GlobalFlags, HeardTracks, ReadMessages};
 use crate::text::{self, Page};
 use crate::transition::{self, Effect, Transition};
 use crate::vm::{Code, Control, Host, Machine, Snapshot, Status};
+use crate::window::{self, WindowStyle};
 
 /// Mixer channels.
 pub const CHANNEL_MUSIC: usize = 0;
@@ -101,6 +105,38 @@ struct Entry {
     speaker: Option<String>,
     text: String,
     voice: Option<String>,
+    /// The page with its colours and sizes, for the original's log
+    /// (saves made before it was kept show plain text).
+    #[serde(default)]
+    page: Page,
+}
+
+/// The original's message log (`MsgWin_Update` states 20000–`0x4ee9`):
+/// the history entry shown in the middle, and the button under the
+/// pointer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LogView {
+    at: usize,
+    hover: Option<usize>,
+}
+
+/// The log's buttons: `MESICON2.ICON` frames 4–7 (0–3 under the
+/// pointer) at x = 768, and the pages each one moves (`0x407860`).
+const LOG_BUTTONS: [(i32, isize); 4] = [(0, -3), (32, -1), (536, 1), (568, 3)];
+const LOG_BUTTON_X: i32 = 768;
+/// Space between the log's pages.
+const LOG_GAP: f32 = 16.0;
+
+/// The log button at (`x`, `y`).
+fn log_button(x: i32, y: i32) -> Option<usize> {
+    (LOG_BUTTON_X..LOG_BUTTON_X + 32)
+        .contains(&x)
+        .then(|| {
+            LOG_BUTTONS
+                .iter()
+                .position(|&(top, _)| (top..top + 32).contains(&y))
+        })
+        .flatten()
 }
 
 /// Which screen a menu is.
@@ -231,6 +267,9 @@ pub struct Engine {
 
     /// The map's stamina gauge while it blinks.
     map_gauge: Option<MapGauge>,
+
+    /// The original's message log, while it is open.
+    log: Option<LogView>,
 
     /// The heart menu as `heart_menu 0` listed it, with the heroine last
     /// picked: modes 1 and 4 show it again (`HeartMenu_Open` `0x404580`).
@@ -509,6 +548,7 @@ impl Engine {
         self.lip_frame = 0;
         self.map_gauge = None;
         self.heart_menu = None;
+        self.log = None;
         self.roll_start = None;
         self.roll_skipped = false;
         self.skipping = false;
@@ -592,6 +632,100 @@ impl Engine {
         Control::Yield
     }
 
+    /// Draws the original's window into the picture, under the text
+    /// (`draw_text_box`): the darkened band and the mark of a page waiting
+    /// for a click while the page fits the window, or the choices' rows
+    /// while every option fits on one.
+    fn draw_window(&mut self, canvas: &mut Canvas, now: u64) {
+        if let Some(view) = self.log {
+            // The scene at half or a quarter of its brightness, or black
+            // without `Config24` (`0x407860`), and the buttons.
+            if self.config(24) == 0 {
+                canvas.clear(Color::BLACK);
+            } else {
+                window::darken(canvas, self.config(18) != 0);
+            }
+            if let Some(frames) = self.assets.frames("MESICON2", "ICON") {
+                for (b, &(y, _)) in LOG_BUTTONS.iter().enumerate() {
+                    let frame = if view.hover == Some(b) { b } else { b + 4 };
+                    if let Some(sprite) = frames.get(frame) {
+                        canvas.draw(sprite, LOG_BUTTON_X, y, 255);
+                    }
+                }
+            }
+            return;
+        }
+        let choice = matches!(self.mode, Mode::Choice { .. });
+        if self.hidden || !(self.window || choice) || self.player.high_contrast {
+            return;
+        }
+        let size = self.player.text_px();
+        let line = self.player.line_height(size);
+        let style = WindowStyle::new(self.config(17), self.config(18));
+        match &self.mode {
+            Mode::Message {
+                page,
+                speaker,
+                shown,
+                ..
+            } => {
+                let lines = layout_page(&mut self.font, page, size, window::TEXT_WIDTH);
+                let height = page_height(&self.player, &lines, speaker.is_some(), line);
+                if height > window::TEXT_HEIGHT + 2.0 {
+                    return;
+                }
+                window::darken_window(canvas, style);
+                let Some(done) = self
+                    .message_done
+                    .filter(|_| *shown >= page.text.chars().count())
+                else {
+                    return;
+                };
+                if let Some(frames) = self.assets.frames("MESICON", "ICON") {
+                    let ms = now.saturating_sub(done) * 1000 / u64::from(FPS);
+                    let step = (ms / window::MARK_STEP_MS) as usize;
+                    let cycle = window::MARK_CYCLE;
+                    let frame = cycle[step % cycle.len()] + if self.auto { 4 } else { 0 };
+                    if let Some(sprite) = frames.get(frame) {
+                        let (x, y) = window::MARK_POS;
+                        canvas.draw(sprite, x, y, 255);
+                    }
+                }
+            }
+            Mode::Choice { items, hover } => {
+                if let Some((x, top, w)) = choice_layout(&mut self.font, items, size, false) {
+                    for (i, item) in items.iter().enumerate() {
+                        let y = top + i as i32 * window::CHOICE_ROW;
+                        let selected = *hover == Some(i);
+                        window::choice_row(canvas, (x, y, w), selected, item.seen, style.soft);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Where each choice is, for the pointer.
+    fn choice_rects(&mut self) -> Vec<(i32, i32, u32, u32)> {
+        let Mode::Choice { items, .. } = &self.mode else {
+            return Vec::new();
+        };
+        let size = self.player.text_px();
+        let count = items.len();
+        match choice_layout(&mut self.font, items, size, self.player.high_contrast) {
+            Some((x, top, w)) => (0..count)
+                .map(|i| {
+                    let y = top + i as i32 * window::CHOICE_ROW;
+                    (x, y, w, window::CHOICE_ROW as u32)
+                })
+                .collect(),
+            None => {
+                let line = self.player.line_height(size);
+                (0..count).map(|i| choice_rect(i, count, line)).collect()
+            }
+        }
+    }
+
     fn draw_menu(&mut self, menu: &Menu, canvas: &mut Canvas) {
         if let Some(frames) = self.assets.frames(menu.pack, "PRGB") {
             menu.draw(canvas, &frames);
@@ -668,6 +802,7 @@ impl Engine {
             speaker: self.speaker.clone(),
             text: page.text.clone(),
             voice: voice.map(|(n, _)| n),
+            page: page.clone(),
         });
         self.mode = Mode::Message {
             page,
@@ -1212,6 +1347,7 @@ impl Game {
             lip_tick: 0,
             lip_frame: 0,
             map_gauge: None,
+            log: None,
             heart_menu: None,
             roll_start: None,
             roll_skipped: false,
@@ -1490,6 +1626,10 @@ impl Game {
     }
 
     fn input(&mut self, frame: &Frame<'_>) {
+        if self.engine.log.is_some() {
+            self.log_input(frame.input);
+            return;
+        }
         let e = &mut self.engine;
         let mut advance = false;
         let mut menu_input = MenuInput::default();
@@ -1531,7 +1671,7 @@ impl Game {
         let now = frame.number;
         let cps = e.player.chars_per_second();
         let voice_busy = e.player.wait_voice && e.playing(CHANNEL_VOICE);
-        let line = e.player.line_height(e.player.text_px());
+        let rects = e.choice_rects();
         let mut answer: Option<i32> = None;
         let mut redraw = false;
         match &mut e.mode {
@@ -1573,8 +1713,11 @@ impl Game {
             }
             Mode::Choice { items, hover } => {
                 let count = items.len();
-                if let Some((x, y)) = menu_input.pointer {
-                    *hover = (0..count).find(|&i| hit(choice_rect(i, count, line), x, y));
+                // The selection stays when the pointer leaves the rows.
+                if let Some((x, y)) = menu_input.pointer
+                    && let Some(i) = (0..count).find(|&i| hit(rects[i], x, y))
+                {
+                    *hover = Some(i);
                 }
                 if let Some(dir) = menu_input.dir {
                     let delta = match dir {
@@ -1586,7 +1729,7 @@ impl Game {
                     *hover = Some((at + delta).rem_euclid(count as i32) as usize);
                 }
                 let picked = match menu_input.click {
-                    Some((x, y)) => (0..count).find(|&i| hit(choice_rect(i, count, line), x, y)),
+                    Some((x, y)) => (0..count).find(|&i| hit(rects[i], x, y)),
                     None if advance => *hover,
                     None => None,
                 };
@@ -1711,7 +1854,150 @@ impl Game {
         }
     }
 
+    /// The log takes every input (`MsgWin_Update` state `0x4e2c`): up and
+    /// down or the wheel move one page, left and right three, as do the
+    /// buttons; confirm replays the page's voice; cancel closes it.
+    fn log_input(&mut self, events: &[InputEvent]) {
+        let e = &mut self.engine;
+        let last = e.history.len().saturating_sub(1);
+        let Some(view) = e.log.as_mut() else {
+            return;
+        };
+        let (mut replay, mut close) = (false, false);
+        let mut moves = 0isize;
+        for event in events {
+            match *event {
+                InputEvent::MouseMove { x, y } => view.hover = log_button(x, y),
+                InputEvent::MouseDown {
+                    button: MouseButton::Left,
+                    x,
+                    y,
+                } => match log_button(x, y) {
+                    Some(b) => moves += LOG_BUTTONS[b].1,
+                    None => replay = true,
+                },
+                InputEvent::MouseDown {
+                    button: MouseButton::Right,
+                    ..
+                }
+                | InputEvent::KeyDown(Key::Escape) => close = true,
+                InputEvent::KeyDown(Key::Enter | Key::Space) => replay = true,
+                InputEvent::KeyDown(Key::Up) => moves -= 1,
+                InputEvent::KeyDown(Key::Down) => moves += 1,
+                InputEvent::KeyDown(Key::Left) => moves -= 3,
+                InputEvent::KeyDown(Key::Right) => moves += 3,
+                InputEvent::Wheel(n) => moves -= n as isize,
+                _ => {}
+            }
+        }
+        view.at = view.at.saturating_add_signed(moves).min(last);
+        let at = view.at;
+        if close {
+            e.log = None;
+            return;
+        }
+        if replay && let Some(voice) = e.history.get(at).and_then(|h| h.voice.clone()) {
+            self.play_voice(&voice);
+        }
+    }
+
+    /// The log's pages over the darkened scene (`0x407860`): the page
+    /// shown in the middle, the others above and below it at half
+    /// brightness.
+    fn draw_log(&mut self, canvas: &mut Surface) {
+        let e = &mut self.engine;
+        let Some(view) = e.log else {
+            return;
+        };
+        let size = e.player.text_px();
+        let line = e.player.line_height(size);
+        let style = text_style(&e.player, size);
+        let colours = &e.colours;
+        let font = &mut e.font;
+        let pages: Vec<(Option<String>, Page)> = (e.history.iter())
+            .map(|h| {
+                let mut page = h.page.clone();
+                if page.text.is_empty() {
+                    page.text.clone_from(&h.text);
+                }
+                (h.speaker.clone(), page)
+            })
+            .collect();
+        let heights: Vec<(Vec<Line>, f32)> = (pages.iter())
+            .map(|(speaker, page)| {
+                let lines = layout_page(font, page, size, window::TEXT_WIDTH);
+                let h = page_height(&e.player, &lines, speaker.is_some(), line);
+                (lines, h)
+            })
+            .collect();
+        let Some((_, middle)) = heights.get(view.at) else {
+            return;
+        };
+        let top = (HEIGHT as f32 - middle) / 2.0;
+        let mut at = vec![(view.at, top)];
+        let mut y = top;
+        for i in (0..view.at).rev() {
+            if y < 0.0 {
+                break;
+            }
+            y -= LOG_GAP + heights[i].1;
+            at.push((i, y));
+        }
+        let mut y = top + middle;
+        for (i, (_, h)) in heights.iter().enumerate().skip(view.at + 1) {
+            if y >= HEIGHT as f32 {
+                break;
+            }
+            y += LOG_GAP;
+            at.push((i, y));
+            y += h;
+        }
+        for (i, mut y) in at {
+            let (speaker, page) = &pages[i];
+            let dim = i != view.at;
+            let colour = |slot: i32| {
+                let c = usize::try_from(slot)
+                    .ok()
+                    .and_then(|s| colours.get(s).copied())
+                    .unwrap_or(Color::WHITE);
+                if dim {
+                    Color::rgb(c.r >> 1, c.g >> 1, c.b >> 1)
+                } else {
+                    c
+                }
+            };
+            if let Some(speaker) = speaker {
+                let s = TextStyle {
+                    color: colour(SPEAKER_SLOT),
+                    ..style
+                };
+                canvas.text(font, window::SPEAKER_LEFT, y, speaker, s);
+                y += line;
+            }
+            let lines = &heights[i].0;
+            let all = page.text.chars().count();
+            draw_lines(
+                canvas,
+                font,
+                &e.player,
+                page,
+                lines,
+                (window::TEXT_LEFT, y),
+                all,
+                &|slot, size| TextStyle {
+                    size,
+                    color: colour(slot),
+                    ..style
+                },
+            );
+        }
+    }
+
     fn draw_text_box(&mut self, canvas: &mut Surface) {
+        if self.engine.log.is_some() {
+            self.draw_log(canvas);
+            return;
+        }
         let e = &mut self.engine;
         // `choice_start` closes the message window, but the choices show.
         let choice = matches!(e.mode, Mode::Choice { .. });
@@ -1754,65 +2040,86 @@ impl Game {
                 shown,
                 ..
             } => {
-                let width = BOX.2 as f32 - 40.0;
-                // Lines as (index of their first character, characters,
-                // largest size): `{spacing p}` scales the player's size.
-                let size_of = |i: usize| size * page.scale(i);
-                let mut lines = Vec::new();
-                let mut at = 0;
-                for paragraph in page.text.split('\n') {
-                    let base = at;
-                    for text_line in font.wrap_sized(paragraph, width, |i| size_of(base + i)) {
-                        let chars: Vec<char> = text_line.chars().collect();
-                        let largest = (0..chars.len())
-                            .map(|i| size_of(at + i))
-                            .fold(size, f32::max);
-                        lines.push((at, chars, largest));
-                        at += text_line.chars().count();
-                    }
-                    // The `\n`.
-                    at += 1;
-                }
-                let height: f32 = (lines.iter())
-                    .map(|(_, _, largest)| e.player.line_height(*largest))
-                    .sum::<f32>()
-                    + if speaker.is_some() { line } else { 0.0 };
-                let (x, y, w, h) = message_box(height);
-                canvas.fill_rect(x, y, w, h, window);
-                let bottom = (y + h as i32) as f32 - BOX_PADDING;
-                let mut top = y as f32 + BOX_PADDING;
-                let left = x as f32 + 20.0;
+                // The original's window while the page fits in it and high
+                // contrast is off; otherwise a box that fits the page.
+                let framed = (!contrast)
+                    .then(|| layout_page(font, page, size, window::TEXT_WIDTH))
+                    .filter(|lines| {
+                        page_height(&e.player, lines, speaker.is_some(), line)
+                            <= window::TEXT_HEIGHT + 2.0
+                    });
+                let (lines, left, speaker_left, mut top, bottom) = if let Some(lines) = framed {
+                    let top = window::TEXT_TOP as f32;
+                    (
+                        lines,
+                        window::TEXT_LEFT,
+                        window::SPEAKER_LEFT,
+                        top,
+                        top + window::TEXT_HEIGHT,
+                    )
+                } else {
+                    let lines = layout_page(font, page, size, BOX.2 as f32 - 40.0);
+                    let height = page_height(&e.player, &lines, speaker.is_some(), line);
+                    let (x, y, w, h) = message_box(height);
+                    canvas.fill_rect(x, y, w, h, window);
+                    let left = x as f32 + 20.0;
+                    (
+                        lines,
+                        left,
+                        left,
+                        y as f32 + BOX_PADDING,
+                        (y + h as i32) as f32 - BOX_PADDING,
+                    )
+                };
                 if let Some(speaker) = speaker {
                     // The name plate's font slot (`Msg_SetSpeaker` `0x4082a0`).
-                    canvas.text(font, left, top, speaker, style(colour(SPEAKER_SLOT)));
+                    canvas.text(
+                        font,
+                        speaker_left,
+                        top,
+                        speaker,
+                        style(colour(SPEAKER_SLOT)),
+                    );
                     top += line;
                 }
-                for (at, chars, largest) in &lines {
-                    let shown = shown.saturating_sub(*at).min(chars.len());
-                    if shown == 0 || top + largest > bottom + 2.0 {
-                        break;
-                    }
-                    // Runs of one colour and size each, on one baseline.
-                    let baseline = top + font.ascent(*largest);
-                    let mut x = left;
-                    let mut start = 0;
-                    while start < shown {
-                        let key = |i: usize| (page.colour(at + i), page.scale(at + i));
-                        let first = key(start);
-                        let end = (start..shown).find(|&i| key(i) != first).unwrap_or(shown);
-                        let run: String = chars[start..end].iter().collect();
-                        let run_size = size_of(at + start);
-                        let run_top = baseline - font.ascent(run_size);
-                        let run_style = sized(colour(first.0), run_size);
-                        canvas.text(font, x, run_top, &run, run_style);
-                        x += font.measure(&run, run_size);
-                        start = end;
-                    }
-                    top += e.player.line_height(*largest);
-                }
+                // Only the lines that fit.
+                let mut room = bottom + 2.0 - top;
+                let fitting: Vec<Line> = (lines.into_iter())
+                    .take_while(|(_, _, largest)| {
+                        let fits = *largest <= room;
+                        room -= e.player.line_height(*largest);
+                        fits
+                    })
+                    .collect();
+                draw_lines(
+                    canvas,
+                    font,
+                    &e.player,
+                    page,
+                    &fitting,
+                    (left, top),
+                    *shown,
+                    &|slot, size| sized(colour(slot), size),
+                );
             }
             Mode::Choice { items, hover } => {
                 let count = items.len();
+                if let Some((_, top, _)) = choice_layout(font, items, size, contrast) {
+                    // The rows are drawn with the scene (`draw_window`);
+                    // the texts are centred, in colour 7 (new) or 5 (seen),
+                    // at half brightness when not selected (`0x406f70`).
+                    for (i, item) in items.iter().enumerate() {
+                        let mut c = colour(if item.seen { 5 } else { 7 });
+                        if *hover != Some(i) {
+                            c = Color::rgb(c.r >> 1, c.g >> 1, c.b >> 1);
+                        }
+                        let tx = (WIDTH as f32 - font.measure(&item.text, size)) / 2.0;
+                        let ty =
+                            (top + i as i32 * window::CHOICE_ROW) as f32 + window::CHOICE_TEXT_TOP;
+                        canvas.text(font, tx, ty, &item.text, style(c));
+                    }
+                    return;
+                }
                 let (x, y, w, h) = message_box(count as f32 * line);
                 canvas.fill_rect(x, y, w, h, window);
                 for (i, item) in items.iter().enumerate() {
@@ -1919,6 +2226,108 @@ impl Game {
         vm.run_sub(&mut host, 8, STEP_BUDGET).ok()?;
         Some(host.staged.canvas)
     }
+}
+
+/// A page's lines as (index of their first character, characters, largest
+/// size): `{spacing p}` scales the player's size.
+type Line = (usize, Vec<char>, f32);
+
+/// The game text's style at `size`, in white.
+fn text_style(player: &PlayerSettings, size: f32) -> TextStyle {
+    TextStyle {
+        size,
+        color: Color::WHITE,
+        shadow: match player.outline {
+            Outline::Off => None,
+            Outline::Shadow | Outline::Outline => Some(Color::BLACK),
+        },
+        outline: player.outline == Outline::Outline,
+        bold: false,
+    }
+}
+
+/// Draws the first `shown` characters of `lines` of `page` from
+/// (`left`, `top`), in runs of one colour slot and size on each line's
+/// baseline; `style` gives a run's style.
+#[allow(clippy::too_many_arguments)]
+fn draw_lines(
+    canvas: &mut Surface,
+    font: &mut Font,
+    player: &PlayerSettings,
+    page: &Page,
+    lines: &[Line],
+    (left, mut top): (f32, f32),
+    shown: usize,
+    style: &dyn Fn(i32, f32) -> TextStyle,
+) {
+    let size = player.text_px();
+    for (at, chars, largest) in lines {
+        let shown = shown.saturating_sub(*at).min(chars.len());
+        if shown == 0 {
+            break;
+        }
+        let baseline = top + font.ascent(*largest);
+        let mut x = left;
+        let mut start = 0;
+        while start < shown {
+            let key = |i: usize| (page.colour(at + i), page.scale(at + i));
+            let first = key(start);
+            let end = (start..shown).find(|&i| key(i) != first).unwrap_or(shown);
+            let run: String = chars[start..end].iter().collect();
+            let run_size = size * first.1;
+            let run_top = baseline - font.ascent(run_size);
+            canvas.text(font, x, run_top, &run, style(first.0, run_size));
+            x += font.measure(&run, run_size);
+            start = end;
+        }
+        top += player.line_height(*largest);
+    }
+}
+
+fn layout_page(font: &mut Font, page: &Page, size: f32, width: f32) -> Vec<Line> {
+    let size_of = |i: usize| size * page.scale(i);
+    let mut lines = Vec::new();
+    let mut at = 0;
+    for paragraph in page.text.split('\n') {
+        let base = at;
+        for text_line in font.wrap_sized(paragraph, width, |i| size_of(base + i)) {
+            let chars: Vec<char> = text_line.chars().collect();
+            let largest = (0..chars.len())
+                .map(|i| size_of(at + i))
+                .fold(size, f32::max);
+            at += chars.len();
+            lines.push((at - chars.len(), chars, largest));
+        }
+        // The `\n`.
+        at += 1;
+    }
+    lines
+}
+
+/// The height of a page's lines, and of the speaker's line before them.
+fn page_height(player: &PlayerSettings, lines: &[Line], speaker: bool, line: f32) -> f32 {
+    (lines.iter())
+        .map(|(_, _, largest)| player.line_height(*largest))
+        .sum::<f32>()
+        + if speaker { line } else { 0.0 }
+}
+
+/// The original's choice box (x, top, width) when every option fits on
+/// one of its 40-pixel rows and high contrast is off.
+fn choice_layout(
+    font: &mut Font,
+    items: &[ChoiceItem],
+    size: f32,
+    contrast: bool,
+) -> Option<(i32, i32, u32)> {
+    let widest = (items.iter())
+        .map(|item| font.measure(&item.text, size))
+        .fold(0.0, f32::max);
+    let fits = !contrast
+        && (1..=15).contains(&items.len())
+        && size + window::CHOICE_TEXT_TOP <= window::CHOICE_ROW as f32
+        && widest + 40.0 <= WIDTH as f32;
+    fits.then(|| window::choice_box(items.len(), widest))
 }
 
 fn message_box(height: f32) -> (i32, i32, u32, u32) {
@@ -2056,6 +2465,7 @@ impl Session for Game {
             }
             None => frame.canvas.blend_from(&e.shown.canvas, 255),
         }
+        e.draw_window(frame.canvas, frame.number);
         if !self.overlay {
             let mut text = Surface::unscaled(frame.canvas);
             self.draw_text_box(&mut text);
@@ -2146,6 +2556,24 @@ impl Session for Game {
                 voice: e.voice.clone(),
             })
             .collect()
+    }
+
+    /// The original's log, unless high contrast is on.
+    fn open_history(&mut self) -> bool {
+        let e = &mut self.engine;
+        let at_text = matches!(e.mode, Mode::Message { .. } | Mode::Choice { .. });
+        if !at_text || e.history.is_empty() || e.player.high_contrast {
+            return false;
+        }
+        e.log = Some(LogView {
+            at: e.history.len() - 1,
+            hover: None,
+        });
+        true
+    }
+
+    fn own_screen(&self) -> bool {
+        self.engine.log.is_some()
     }
 
     fn play_voice(&mut self, voice: &str) {
@@ -2474,6 +2902,52 @@ mod tests {
         shoot(&canvas, "lpp_colours");
     }
 
+    /// The original's log: the pages over the darkened scene; the keys
+    /// and the buttons move through them, cancel closes it.
+    #[test]
+    fn the_log_shows_past_pages() {
+        let Some(mut game) = open() else {
+            eprintln!("LPP_GAME_DIR not set or no font, skipping");
+            return;
+        };
+        let mixer = Mixer::new(3);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        game.start(Start::Scene("F4026".into())).unwrap();
+        let n = run_until(
+            &mut game,
+            &mut canvas,
+            0,
+            60 * 60 * 5,
+            10,
+            (400, 300),
+            |e, _| e.history.len() >= 6 && matches!(e.mode, Mode::Message { .. }),
+        );
+        let last = game.engine.history.len() - 1;
+        assert!(game.open_history());
+        assert!(game.own_screen());
+        let mut number = n;
+        let mut press = |game: &mut Game, canvas: &mut Canvas, input: &[InputEvent]| {
+            step(game, &mixer, canvas, number, input);
+            number += 1;
+        };
+        press(&mut game, &mut canvas, &[InputEvent::KeyDown(Key::Up)]);
+        press(&mut game, &mut canvas, &[]);
+        assert_eq!(game.engine.log.map(|v| v.at), Some(last - 1));
+        shoot(&canvas, "lpp_log");
+        // The scene is darkened; the up button is drawn at (768, 32).
+        let scene = game.engine.shown.canvas.pixel(10, 300);
+        assert!(canvas.pixel(10, 300).r <= scene.r / 2 + 1);
+        assert_ne!(canvas.pixel(784, 48), canvas.pixel(700, 48));
+        // The "back three" button, then down past the end.
+        press(&mut game, &mut canvas, &[click_at(780, 10)]);
+        assert_eq!(game.engine.log.map(|v| v.at), Some(last - 4));
+        let down = vec![InputEvent::KeyDown(Key::Down); 9];
+        press(&mut game, &mut canvas, &down);
+        assert_eq!(game.engine.log.map(|v| v.at), Some(last));
+        press(&mut game, &mut canvas, &[InputEvent::KeyDown(Key::Escape)]);
+        assert!(!game.own_screen());
+    }
+
     /// `{spacing p}` makes the sound effects of scene F4020 larger.
     #[test]
     fn sound_words_are_larger() {
@@ -2683,7 +3157,7 @@ mod tests {
                 shoot(&canvas, &name);
                 if name.ends_with("choice") {
                     // The choices' box darkens the scene.
-                    let (x, y, w, h) = choice_rect(0, 2, 30.0);
+                    let (x, y, w, h) = game.engine.choice_rects()[0];
                     let (px, py) = ((x + w as i32 / 2) as u32, (y + h as i32 / 2) as u32);
                     let scene = game.engine.shown.canvas.pixel(px, py);
                     assert_ne!(canvas.pixel(px, py), scene, "the choices are not drawn");
@@ -3052,6 +3526,9 @@ mod tests {
     enum RouteStep {
         Map(i32),
         Answer(String),
+        /// Go where the head nurse is (`w135`, drawn by `DEFINE`
+        /// subroutine 72 for each half hour) until the end of this day.
+        Follow(i32),
     }
 
     /// The step, and when the guide has it: half hours from 11/27 0:00 for
@@ -3065,8 +3542,13 @@ mod tests {
     /// A route of `tests/data/routes.txt`.
     struct Route {
         name: String,
-        /// The ending flags, or the script it ends in.
+        /// The ending flags, `bad`, or the script it ends in.
         ending: String,
+        /// Whether it starts with the global flags the route before it
+        /// left (a playthrough after it), and the global flags it must
+        /// leave set.
+        carry: bool,
+        global: Vec<usize>,
         steps: Vec<Step>,
     }
 
@@ -3082,9 +3564,20 @@ mod tests {
                 routes.push(Route {
                     name: name.to_string(),
                     ending: String::new(),
+                    carry: false,
+                    global: Vec::new(),
                     steps: Vec::new(),
                 });
                 last = 0;
+                continue;
+            }
+            if line == "carry" {
+                routes.last_mut().unwrap().carry = true;
+                continue;
+            }
+            if let Some(flags) = line.strip_prefix("global ") {
+                let flags = flags.split(' ').map(|f| f.parse().unwrap());
+                routes.last_mut().unwrap().global = flags.collect();
                 continue;
             }
             if let Some(ending) = line.strip_prefix("ending ") {
@@ -3114,6 +3607,10 @@ mod tests {
                         what: RouteStep::Map(what.parse().unwrap()),
                     }
                 }
+                "F" => Step {
+                    at: Some(day.unwrap() * 48),
+                    what: RouteStep::Follow(what.parse().unwrap()),
+                },
                 _ => Step {
                     at: Some(day.unwrap_or(0) * 48),
                     what: RouteStep::Answer(what.to_string()),
@@ -3178,6 +3675,8 @@ mod tests {
         /// The scripts the run went through, and the last lines it showed.
         scripts: Vec<String>,
         last: Vec<String>,
+        /// The global flags at the end.
+        global: crate::system::GlobalFlags,
     }
 
     /// The flags `EPI1`, `EPI2` and `ENDING` choose their blocks by.
@@ -3190,24 +3689,33 @@ mod tests {
     const RESTS: [(&str, i32); 4] = [("3時間", 6), ("2時間", 4), ("1時間", 2), ("30分", 1)];
 
     /// Plays `steps` from a new game to the ending, with `finished`
-    /// playthroughs before it. On the map it goes
-    /// where the next place says once its time has come, resting at home
-    /// until then; at a choice it takes the first pending answer that fits.
-    fn play_route(steps: &[Step], finished: u8) -> Option<Outcome> {
+    /// playthroughs and the global flags `global` before it. On the map it
+    /// goes where the next place says once its time has come, resting at
+    /// home until then; at a choice it takes the first pending answer that
+    /// fits. The random numbers start from a fixed seed.
+    fn play_route(
+        steps: &[Step],
+        finished: u8,
+        global: Option<&crate::system::GlobalFlags>,
+    ) -> Option<Outcome> {
         let mut game = open()?;
+        if let Some(global) = global {
+            game.engine.global = global.clone();
+        }
         let mut bytes = vec![0; 512];
         bytes[crate::system::PLAYS_BYTE] = finished;
         game.engine.global.merge_plays(&bytes);
         let mixer = Mixer::new(3);
         let mut canvas = Canvas::new(WIDTH, HEIGHT);
         game.start(Start::NewGame).unwrap();
+        game.vm.vars.seed(1);
         game.engine.player.skip_unread = true;
         let mut done = vec![false; steps.len()];
         let mut log = Vec::new();
         let mut keys = std::collections::VecDeque::new();
         let mut ending = None;
         let (mut current, mut since) = (None::<String>, 0u64);
-        let is_map = |i: usize| matches!(steps[i].what, RouteStep::Map(_));
+        let is_map = |i: usize| matches!(steps[i].what, RouteStep::Map(_) | RouteStep::Follow(_));
         let (mut scripts, mut last) = (Vec::<String>::new(), Vec::<String>::new());
         for number in 0..400_000u64 {
             let kind = match &game.engine.mode {
@@ -3252,7 +3760,16 @@ mod tests {
                         let due = |i: Option<usize>| {
                             i.is_some_and(|i| steps[i].at.is_none_or(|at| at <= now))
                         };
-                        let mut place = place;
+                        for i in 0..steps.len() {
+                            if let RouteStep::Follow(until) = steps[i].what
+                                && !done[i]
+                                && now >= (until + 1) * 48
+                            {
+                                done[i] = true;
+                            }
+                        }
+                        let mut places = (0..steps.len()).filter(|&i| is_map(i) && !done[i]);
+                        let mut place = places.next();
                         let pending: Vec<usize> = (0..steps.len())
                             .filter(|&i| is_map(i) && !done[i])
                             .collect();
@@ -3276,11 +3793,21 @@ mod tests {
                                         done[j] = true;
                                     }
                                 }
-                                done[i] = true;
-                                let RouteStep::Map(value) = steps[i].what else {
-                                    unreachable!()
-                                };
-                                value
+                                match steps[i].what {
+                                    RouteStep::Follow(_) => {
+                                        let nurse = game.vm.vars.word(135);
+                                        log.push(format!(
+                                            "{now}: nurse at {nurse} (met {})",
+                                            game.vm.vars.word(134)
+                                        ));
+                                        nurse.max(0)
+                                    }
+                                    RouteStep::Map(value) => {
+                                        done[i] = true;
+                                        value
+                                    }
+                                    RouteStep::Answer(_) => unreachable!(),
+                                }
                             }
                             None => {
                                 log.push(format!("{now}: home"));
@@ -3301,10 +3828,11 @@ mod tests {
                     }
                     Mode::Choice { items, .. } => {
                         let texts: Vec<&str> = items.iter().map(|i| i.text.as_str()).collect();
-                        // Pending answers up to the place after the next.
+                        // Pending answers up to the place after the next,
+                        // not before their day.
                         let until = after.unwrap_or(steps.len());
                         let found = (0..until)
-                            .filter(|&i| !done[i] && !is_map(i))
+                            .filter(|&i| !done[i] && !is_map(i) && steps[i].at.unwrap() <= now)
                             .find_map(|i| {
                                 let RouteStep::Answer(a) = &steps[i].what else {
                                     unreachable!()
@@ -3325,7 +3853,11 @@ mod tests {
                             None => {
                                 // At home: out when the next place is due,
                                 // else the longest rest that is not too long.
-                                let wait = place.and_then(|i| steps[i].at).map(|at| at - now);
+                                // Following the nurse, the shortest rest.
+                                let wait = match place.map(|i| &steps[i].what) {
+                                    Some(RouteStep::Follow(_)) => Some(1),
+                                    _ => place.and_then(|i| steps[i].at).map(|at| at - now),
+                                };
                                 let rest = RESTS.iter().find_map(|&(name, half)| {
                                     let at = texts.iter().position(|t| fold(t).contains(name))?;
                                     wait.is_some_and(|w| w >= half).then_some(at)
@@ -3387,6 +3919,7 @@ mod tests {
                     log,
                     scripts: scripts.split_off(scripts.len().saturating_sub(8)),
                     last,
+                    global: game.engine.global.clone(),
                 });
             }
         }
@@ -3400,11 +3933,22 @@ mod tests {
     #[test]
     fn routes_of_the_walkthrough() {
         let only = std::env::var("LPP_ROUTE").ok();
-        for (finished, route) in routes().into_iter().enumerate() {
-            if only.as_ref().is_some_and(|o| *o != route.name) {
+        let routes = routes();
+        // A route that carries on from the one before plays it too.
+        let wanted = |i: usize| {
+            only.as_ref().is_none_or(|o| {
+                (i..routes.len())
+                    .take_while(|&j| j == i || routes[j].carry)
+                    .any(|j| routes[j].name == *o)
+            })
+        };
+        let mut global = None;
+        for (finished, route) in routes.iter().enumerate() {
+            if !wanted(finished) {
                 continue;
             }
-            let Some(outcome) = play_route(&route.steps, finished as u8) else {
+            let carried = global.take().filter(|_| route.carry);
+            let Some(outcome) = play_route(&route.steps, finished as u8, carried.as_ref()) else {
                 return;
             };
             let name = &route.name;
@@ -3416,11 +3960,24 @@ mod tests {
                 eprintln!("   {line}");
             }
             eprintln!("   scripts {:?}", outcome.scripts);
+            let kept: Vec<usize> = (4000..4064).filter(|&f| outcome.global.flag(f)).collect();
+            eprintln!("   global {kept:?}");
             for line in &outcome.last {
                 eprintln!("   > {}", line.replace('\n', " "));
             }
             assert_eq!(outcome.left, 0, "{name}: steps never used");
-            if route.ending.starts_with(|c: char| c.is_ascii_digit()) {
+            for &flag in &route.global {
+                assert!(
+                    outcome.global.flag(flag),
+                    "{name}: global flag {flag} not set"
+                );
+            }
+            global = Some(outcome.global.clone());
+            if route.ending == "bad" {
+                // `ENDING` without a heroine: back to the title, no roll.
+                assert_eq!(outcome.ending, Some(Vec::new()), "{name}");
+                assert!(!outcome.roll, "{name}: a staff roll");
+            } else if route.ending.starts_with(|c: char| c.is_ascii_digit()) {
                 let ending = outcome.ending.as_ref().map(|flags| {
                     flags
                         .iter()

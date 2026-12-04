@@ -270,6 +270,40 @@ heart menu (and the picture of it each phone call shows) and the staff
 roll. The original's option settings (`ConfigNN`: PonPon
 mode, per-heroine pictures, voices) are VNRevival's game options.
 
+The text looks as in the original while it fits and high contrast is
+off: the message window is the bottom of the scene darkened, with its
+soft top edge (`Config17`, `Config18`), the speaker's name and the text
+where the original puts them and the winged mark of `MESICON.ICON`
+waiting for a click; the choices are rows of the scene darkened and
+tinted blue (new) or green (taken before); the message log (the wheel
+up, or the history item of the pause menu) shows the pages over the
+darkened scene with the `MESICON2.ICON` arrows, and confirm replays a
+page's voice. A page or choice too large for the original's layout, or
+high contrast, gets VNRevival's box and history instead. The window
+title stays VNRevival's: the original's never changes.
+
+Every engine command the scripts use is implemented, and each one has
+been checked against its handler in `MAIN.EXE` (the addresses are in
+`overflow-lpp`'s `FORMATS.md`); none rests on guesses from the scripts
+alone, and playing every route of the tests reports no unknown command.
+Large PonPon is as close to the original as VNRevival makes it; the
+known differences are deliberate:
+
+- VNRevival's own load, save, extras and options screens (the original
+  title's buttons and `name_dialog` open them), and its own save
+  format.
+- The music plays through a General MIDI SoundFont, not the sound
+  card's synthesizer the original relied on.
+- Line breaking follows VNRevival's rules: wrapped lines are not spread
+  to the window's width, and the text edge is the player's setting
+  (the original's `Config19` is a shadow, which is one of them).
+- Speaker plates are shown without their 【】, and a page too tall for
+  the original window (larger text sizes) gets VNRevival's box.
+
+The behaviour comes from reading the program, not from traces of the
+original running; a difference found by playing both side by side is
+a bug.
+
 "New game" answers the title at once; the original title can be chosen
 too, and its load and extras buttons open VNRevival's. The gallery,
 music room and scene list are read from the original's extras scripts
@@ -280,14 +314,17 @@ from the original's `SAVEDATA` folder. Saves are VNRevival's own format.
 
 `follows_the_guide` plays the five-heroine chart of a published
 walkthrough from the title to its ending: every heroine's epilogue and
-the staff roll. `routes_of_the_walkthrough` plays the twelve routes of
-another walkthrough, kept in `crates/vnr-lpp/tests/data/routes.txt`
-with the ending each one reaches: るり香, 美咲, ゆかり, キリシマ and かおり
-with and without a child, 桃里, メルチナ and the five heroines. On the
-map it goes where the guide says once the time has come and rests at
-home until then; it takes the guide's answers as they come. The endings
-not checked are さつき's (four playthroughs in a row), the head nurse's
-(random meetings) and the bad ending. Some voices the scripts ask for
+the staff roll. `routes_of_the_walkthrough` plays the routes of another
+walkthrough, kept in `crates/vnr-lpp/tests/data/routes.txt` with the
+ending each one reaches: るり香, 美咲, ゆかり, キリシマ and かおり with
+and without a child, 桃里, メルチナ, the five heroines, the head nurse
+and さつき, and a route of its own to the bad ending. On the map it goes
+where the guide says once the time has come and rests at home until
+then; it takes the guide's answers as they come, not before their day.
+The random numbers start from a fixed seed, and for the head nurse it
+goes wherever she was drawn for that half hour. さつき's story takes four
+playthroughs in a row: each of her routes starts with the global flags
+the one before it left, and checks the ones it must leave. Some voices the scripts ask for
 are not in `SOUND.DAT` (gaps in the numbering, as in the original's
 files); they are skipped with a warning.
 
