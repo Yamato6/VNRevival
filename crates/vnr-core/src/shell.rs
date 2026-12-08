@@ -33,7 +33,7 @@ use crate::audio::Mixer;
 use crate::gfx::{Canvas, Color, Sprite};
 use crate::lang::{Language, Strings};
 use crate::library::Library;
-use crate::saves::{SLOTS, SlotSummary, Slots};
+use crate::saves::{QUICK, SLOTS, SlotSummary, Slots};
 use crate::session::{HistoryEntry, Pointer, Session, SessionEvent, Start};
 use crate::settings::{MAX_LEVEL, MAX_STEP, Outline, Settings, StartScreen, Upscale};
 use crate::text::{Font, FontChoice, FontFamily, TextStyle};
@@ -944,6 +944,53 @@ impl Shell {
             }
             SessionEvent::AskOptions => self.session.dismissed(),
             SessionEvent::ToggleAuto => self.set_auto(!self.auto),
+            SessionEvent::OpenSave if self.can_save() => {
+                let screen = self.slots_screen(true, true);
+                self.screens.push(screen);
+            }
+            SessionEvent::OpenSave => self.session.dismissed(),
+            SessionEvent::OpenSettings => self.screens.push(Screen::Settings {
+                tab: 0,
+                focus: None,
+            }),
+            SessionEvent::OpenHistory => {
+                if !self.session.open_history()
+                    && let Some(screen) = self.history_screen()
+                {
+                    self.screens.push(screen);
+                }
+            }
+            SessionEvent::QuickSave => {
+                if self.can_save()
+                    && let Some(slots) = &self.slots
+                {
+                    let result = self
+                        .session
+                        .save()
+                        .and_then(|data| slots.write(QUICK, &data).map_err(|e| e.to_string()));
+                    if let Err(e) = result {
+                        eprintln!("quick save: {e}");
+                    }
+                }
+            }
+            SessionEvent::QuickLoad => {
+                if self.replaying {
+                    return;
+                }
+                if let Some(slots) = &self.slots {
+                    match slots.read(QUICK) {
+                        Ok(Some(data)) => {
+                            self.session.silence();
+                            match self.session.load(&data) {
+                                Ok(()) => self.apply_settings(),
+                                Err(e) => eprintln!("quick load: {e}"),
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(e) => eprintln!("quick load: {e}"),
+                    }
+                }
+            }
             SessionEvent::Quit => self.quit = true,
         }
     }

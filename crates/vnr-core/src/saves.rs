@@ -15,6 +15,9 @@ use crate::session::SaveData;
 
 /// Slots per game.
 pub const SLOTS: usize = 10;
+/// The quick slot (`quick.json`), for games with quick save buttons; the
+/// slot list does not show it.
+pub const QUICK: usize = SLOTS;
 /// Format version of the slot files.
 pub const VERSION: u32 = 1;
 
@@ -52,6 +55,9 @@ impl Slots {
     }
 
     fn path(&self, slot: usize) -> PathBuf {
+        if slot == QUICK {
+            return self.dir.join("quick.json");
+        }
         self.dir.join(format!("slot{:02}.json", slot + 1))
     }
 

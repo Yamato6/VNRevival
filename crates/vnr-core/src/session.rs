@@ -44,6 +44,18 @@ pub enum SessionEvent {
     AskOptions,
     /// The game's own button turned auto mode on or off.
     ToggleAuto,
+    /// The game's own button asked for the save screen. If the player
+    /// closes it without saving, call [`Session::dismissed`].
+    OpenSave,
+    /// The game's own button asked for the settings.
+    OpenSettings,
+    /// The game's own button asked for the history (the interface tries
+    /// [`Session::open_history`] first).
+    OpenHistory,
+    /// The game's own button saves to the quick slot.
+    QuickSave,
+    /// The game's own button loads the quick slot, if it holds a save.
+    QuickLoad,
     Quit,
 }
 

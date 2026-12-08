@@ -1,0 +1,2190 @@
+//! 果てしなく青い running on the script machine.
+//!
+//! [`Game`] runs the program from `INIT` as `AO_VO.exe` does (`Vm_Run`,
+//! `0x416090`, and `Vm_Frame`, `0x416b50`): the machine runs the commands
+//! that only change state, and stops on the others, which [`Engine`]
+//! carries out and, for those that take time, waits for in a [`Mode`] (the
+//! original's state at `0x520210`). Each command is checked against its
+//! handler as `FORMATS.md` documents it.
+//!
+//! The message windows, their text and the choices are the original's
+//! ([`crate::window`]) while the text fits them and high contrast is off;
+//! otherwise the text goes into a box that fits it.
+
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use topcat_tcd3::script::Record;
+use topcat_tcd3::text::DialogueMessage;
+use vnr_core::ui::Surface;
+use vnr_core::{
+    BackendError, Canvas, Clip, Color, FPS, Font, FontChoice, FontFamily, Frame, GalleryEntry,
+    HistoryEntry, InputEvent, Key, MouseButton, Outline, ReplayScene, SaveData, Session,
+    SessionEvent, Settings as PlayerSettings, Sprite, Start, TextStyle, Track,
+};
+
+use crate::assets::Assets;
+use crate::cockpit::{self, Button};
+use crate::extras::{self, Extras};
+use crate::scene::{self, Content, DEFAULT_Z, FADE_STEPS, HEIGHT, OO_STEPS, Place, Scene, WIDTH};
+use crate::screens::{self, Action, Title};
+use crate::sound::{self, Playing, Sound, VOICE};
+use crate::system::System;
+use crate::text::{self, NARRATION, Page, Part, Wait};
+use crate::vm::{Choice, Machine, Pc, Program, Step, Value};
+use crate::window::{self, Look, Ui};
+
+const SAVE_VERSION: u32 = 1;
+const HISTORY_LIMIT: usize = 300;
+/// Records the machine may run in one frame before it yields.
+const STEPS_PER_FRAME: usize = 2000;
+
+/// Opcodes and subcodes of the engine commands.
+mod op {
+    pub const GL: u16 = 1;
+    pub const CL: u16 = 2;
+    pub const CF: u16 = 3;
+    pub const END: u16 = 5;
+    pub const SOUND: u16 = 6;
+    pub const SOUND_STOP: u16 = 7;
+    pub const SC: u16 = 10;
+    pub const WAIT: u16 = 14;
+    pub const EFFECT: u16 = 16;
+    pub const KEY: u16 = 17;
+    pub const REQ: u16 = 20;
+    pub const MODE: u16 = 21;
+    pub const TITLE: u16 = 26;
+}
+
+/// The `END` numbers that go back to the title (`Cmd_END`, `0x412e20`)
+/// without recording anything.
+const TO_TITLE: [i32; 3] = [998, 999, 9999];
+
+/// Where the seasons after the first start (`0x4593b0`); the first goes on
+/// from the `REQ` of `INIT`.
+const SEASON_LABELS: [&str; 7] = [
+    "",
+    "",
+    "S2-R0-00-A",
+    "S3-R0-00-A",
+    "S4-R0-00-A",
+    "S5-R0-00-A",
+    "S7-R0-00-A",
+];
+
+/// The title's music (`Snd_Play` slot 8, looping).
+const TITLE_MUSIC: &str = "BG_TITLE";
+const TITLE_CHANNEL: usize = 8;
+
+/// Set while a memory replays (`IF L(S55H) END 10` ends it).
+const REPLAY_FLAG: &str = "S55H";
+
+/// Which message window `MODE` picks (`Cmd_MODE`, `0x414020`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WindowMode {
+    /// `NOR`: the side window, frame 1 (2 when written vertically).
+    Normal,
+    /// `EVENT`: the wide bottom window, frame 3.
+    Event,
+}
+
+impl WindowMode {
+    fn frame(self) -> usize {
+        match self {
+            WindowMode::Normal => 1,
+            WindowMode::Event => 3,
+        }
+    }
+}
+
+/// A timed `EFFECT` (`Cmd_EFFECT`, `0x413520`; `Vm_Frame` state `0xC`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Effect {
+    /// `WF`: white over the screen.
+    White,
+    /// `BF`: black over the screen.
+    Black,
+    /// `QU ms, x, y`: the screen shakes by up to `x`, `y` pixels.
+    Quake(i32, i32),
+}
+
+/// Where a shown message is, to save it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct MessageRef {
+    script: usize,
+    first: usize,
+}
+
+/// What the engine waits for.
+enum Mode {
+    Running,
+    /// A message being typed or waiting for a click.
+    Message {
+        at: MessageRef,
+        parts: Vec<Part>,
+        part: usize,
+        /// The page before this part was added (for saves).
+        before: Page,
+        /// Characters of the page shown.
+        shown: usize,
+    },
+    Choice {
+        choices: Vec<Choice>,
+        hover: Option<usize>,
+    },
+    /// A `GL*`/`CL*`/`CF` fade (states 8–10).
+    Transition,
+    /// `WAIT`/`WAITM` (state `0x18`), until a frame.
+    Wait {
+        until: u64,
+    },
+    /// `KEY` (state `0xF`).
+    Click,
+    /// A sound started with `NW` (state `0x1A`).
+    Sound {
+        channel: usize,
+    },
+    /// A timed `EFFECT` (state `0xC`), until a frame.
+    Effect {
+        until: u64,
+    },
+    /// The title (state `0x11`).
+    Title(Title),
+    Ended(String),
+}
+
+/// One message of the history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Entry {
+    speaker: Option<String>,
+    text: String,
+    voice: Option<String>,
+}
+
+/// The engine side: assets, what is on screen, and the commands.
+pub struct Engine {
+    assets: Assets,
+    ui: Ui,
+    speakers: BTreeSet<String>,
+    /// Each script's messages by their first record.
+    messages: HashMap<usize, Arc<HashMap<usize, DialogueMessage>>>,
+    font: Font,
+    font_choice: Option<FontChoice>,
+    sound: Sound,
+    scene: Scene,
+    mode: Mode,
+    window_mode: WindowMode,
+    /// The message window shows (a message opened it; `GLB`, `CF`,
+    /// `MODE` and some effects close it, `0x41a130` mode 2).
+    window_open: bool,
+    page: Page,
+    /// The next message starts a new page (the last one ended in a window
+    /// that does not keep pages).
+    clear_next: bool,
+    /// `EFFECT "NE"`: the screen in negative.
+    negative: bool,
+    effect: Option<(Effect, u64)>,
+    scene_name: String,
+    history: VecDeque<Entry>,
+    player: PlayerSettings,
+    frame: u64,
+    /// When the current wait started (for the wait icon and auto mode).
+    waited_since: Option<u64>,
+    reveal: f32,
+    skipping: bool,
+    hidden: bool,
+    auto: bool,
+    event: Option<SessionEvent>,
+    scratch: Canvas,
+    /// Messages shown since the start (for tests and statistics).
+    messages_shown: usize,
+    /// Pictures shown since the game last looked, for the CGs seen.
+    shown: Vec<String>,
+    /// The cockpit button under the pointer.
+    cockpit_hover: Option<usize>,
+    /// The jump asks for confirmation (`S_SJUMP`, state `0x1D`).
+    jump_asked: bool,
+    /// A jump runs to the next choice (次の選択までジャンプ).
+    jumping: bool,
+}
+
+/// Steps of a transition code (`Arg_LookupCode` tables `0x459cd0`,
+/// `0x459d18`, `0x459d70`): `NM` and `NC` cut, `OO` takes 16 steps, the
+/// others 8 unless `speed` says otherwise. `ZI` and `WI` are shown as
+/// fades.
+fn transition(code: &str, speed: Option<i32>, skipping: bool) -> scene::Transition {
+    let code = code.trim_end_matches('#');
+    if skipping || matches!(code, "NM" | "NC") {
+        return scene::Transition::Cut;
+    }
+    let default = if code == "OO" { OO_STEPS } else { FADE_STEPS };
+    let steps = speed.filter(|&s| s > 0).map_or(default, |s| s as u32);
+    scene::Transition::Fade(steps)
+}
+
+fn int(args: &[Value], i: usize) -> Option<i32> {
+    args.get(i).and_then(Value::int)
+}
+
+fn string(args: &[Value], i: usize) -> Option<&str> {
+    args.get(i).and_then(Value::str)
+}
+
+fn frames_for(ms: u64) -> u64 {
+    (ms * u64::from(FPS)).div_ceil(1000)
+}
+
+impl Engine {
+    fn volumes(&self) -> [u16; 3] {
+        [
+            PlayerSettings::volume(self.player.music),
+            PlayerSettings::volume(self.player.voice),
+            PlayerSettings::volume(self.player.sound),
+        ]
+    }
+
+    fn messages_of(
+        &mut self,
+        program: &Program,
+        script: usize,
+    ) -> Arc<HashMap<usize, DialogueMessage>> {
+        let speakers = &self.speakers;
+        self.messages
+            .entry(script)
+            .or_insert_with(|| {
+                let found = program.codes.get(script).map_or_else(Vec::new, |c| {
+                    topcat_tcd3::text::messages(&c.script, speakers)
+                });
+                Arc::new(found.into_iter().map(|m| (m.first_record, m)).collect())
+            })
+            .clone()
+    }
+
+    fn close_window(&mut self) {
+        self.window_open = false;
+        self.page.clear();
+        self.clear_next = false;
+    }
+
+    /// The parts of message `at`, and its history entry.
+    fn message_parts(&mut self, program: &Program, at: MessageRef) -> Option<(Vec<Part>, Entry)> {
+        let messages = self.messages_of(program, at.script);
+        let msg = messages.get(&at.first)?;
+        let speaker = self.ui.speaker(&msg.speaker);
+        let names_inside = self
+            .ui
+            .frame(self.window_mode.frame())
+            .is_none_or(|f| f.names_inside);
+        let narration = msg.speaker == NARRATION;
+        let name = (names_inside && !narration).then_some(msg.speaker.as_str());
+        let parts = text::parts(&msg.lines, name, &speaker);
+        let entry = Entry {
+            speaker: (!narration).then(|| msg.speaker.clone()),
+            text: text::plain(&msg.lines),
+            voice: msg.voice.clone(),
+        };
+        Some((parts, entry))
+    }
+
+    /// Shows message `at` (`Msg_Show`, `0x4103f0`).
+    fn show_message(&mut self, program: &Program, at: MessageRef) {
+        let Some((parts, entry)) = self.message_parts(program, at) else {
+            let name = program
+                .codes
+                .get(at.script)
+                .map_or("?", |c| c.name.as_str());
+            eprintln!("{name}: no message at record {}", at.first);
+            return;
+        };
+        let speaker = entry
+            .speaker
+            .clone()
+            .unwrap_or_else(|| NARRATION.to_string());
+        if let Some(voice) = &entry.voice
+            && !self.skipping
+        {
+            self.sound.play(&mut self.assets, VOICE, voice, false, 100);
+        }
+        self.messages_shown += 1;
+        self.history.push_back(entry);
+        while self.history.len() > HISTORY_LIMIT {
+            self.history.pop_front();
+        }
+        if self.clear_next || !self.window_open {
+            self.page.clear();
+        }
+        self.clear_next = false;
+        self.window_open = true;
+        self.page.begin(&speaker);
+        self.start_part(at, parts, 0);
+    }
+
+    fn start_part(&mut self, at: MessageRef, parts: Vec<Part>, part: usize) {
+        let before = self.page.clone();
+        let shown = before.chars();
+        self.page.push(parts[part].block.clone());
+        self.reveal = 0.0;
+        self.waited_since = None;
+        self.mode = Mode::Message {
+            at,
+            parts,
+            part,
+            before,
+            shown,
+        };
+    }
+
+    /// Whether the current window keeps its page at the end of a message.
+    fn keeps_page(&self) -> bool {
+        self.ui
+            .frame(self.window_mode.frame())
+            .is_some_and(|f| f.style.keep)
+    }
+
+    /// Carries out an engine command. Leaves `mode` as `Running` when the
+    /// machine can go on.
+    fn command(&mut self, vm: &mut Machine, program: &Program, record: &Record) {
+        let args = match vm.args(record) {
+            Ok(a) => a,
+            Err(e) => {
+                eprintln!("script error: {e}");
+                return;
+            }
+        };
+        let skipping = self.skipping;
+        match (record.opcode, record.sub) {
+            (op::GL, sub) => {
+                // GLB file, tr, [speed] / GLX, GLG slot, file, tr, [speed],
+                // [x], [y], [z].
+                let (place, rest) = match sub {
+                    0 => (Place::Background, 0),
+                    1 => (Place::X(int(&args, 0).unwrap_or(1).clamp(1, 4) as u8), 1),
+                    _ => (Place::G(int(&args, 0).unwrap_or(1).clamp(1, 32) as u8), 1),
+                };
+                let file = string(&args, rest).unwrap_or_default().to_string();
+                let tr = transition(
+                    string(&args, rest + 1).unwrap_or("NM"),
+                    int(&args, rest + 2),
+                    skipping,
+                );
+                let (x, y) = (
+                    int(&args, rest + 3).unwrap_or(0),
+                    int(&args, rest + 4).unwrap_or(0),
+                );
+                let z = int(&args, rest + 5).unwrap_or(DEFAULT_Z);
+                if place == Place::Background {
+                    self.close_window();
+                }
+                self.shown.push(file.clone());
+                self.scene.show(place, &file, x, y, z, tr);
+                self.wait_scene();
+            }
+            (op::CL, sub) => {
+                // CLB tr, [speed] / CLX, CLG [slot], tr, [speed].
+                let (place, rest) = match sub {
+                    0 => (Place::Background, 0),
+                    1 => (Place::X(int(&args, 0).unwrap_or(1).clamp(1, 4) as u8), 1),
+                    _ => (Place::G(int(&args, 0).unwrap_or(1).clamp(1, 32) as u8), 1),
+                };
+                let tr = transition(
+                    string(&args, rest).unwrap_or("NM"),
+                    int(&args, rest + 1),
+                    skipping,
+                );
+                self.scene.hide(place, tr);
+                self.wait_scene();
+            }
+            (op::CF, _) => {
+                // CF tr, [speed], [file].
+                let code = string(&args, 0).unwrap_or("NM");
+                let content = match string(&args, 2) {
+                    Some(file) if !file.is_empty() => {
+                        self.shown.push(file.to_string());
+                        Content::Picture(file.to_string())
+                    }
+                    _ if code.trim_end_matches('#') == "WO" => Content::Fill(255),
+                    _ => Content::Fill(0),
+                };
+                self.close_window();
+                self.scene
+                    .cover(content, transition(code, int(&args, 1), skipping));
+                self.wait_scene();
+            }
+            (op::END, 0) => {
+                // 1, 2, 3 and 10 are the game's (see `Game::end`).
+                let n = int(&args, 0).unwrap_or(0);
+                if TO_TITLE.contains(&n) {
+                    self.sound.stop_all(0);
+                    self.mode = Mode::Ended("― END ―".into());
+                    self.event = Some(SessionEvent::ToMenu);
+                }
+            }
+            (op::SOUND, sub) => self.play_sound(sub, &args),
+            (op::SOUND_STOP, sub) => {
+                let (channel, ms) = match sub {
+                    3 => (
+                        sound::music_channel(string(&args, 0).unwrap_or("A"), false, |c| {
+                            self.sound.busy(c)
+                        }),
+                        int(&args, 1),
+                    ),
+                    4 => (
+                        int(&args, 0)
+                            .filter(|n| (1..=7).contains(n))
+                            .map(|n| n as usize),
+                        int(&args, 1),
+                    ),
+                    5 => (Some(VOICE), int(&args, 1)),
+                    _ => {
+                        self.sound.stop_all(if skipping {
+                            0
+                        } else {
+                            int(&args, 0).unwrap_or(0).max(0) as u32
+                        });
+                        return;
+                    }
+                };
+                if let Some(channel) = channel {
+                    let ms = if skipping {
+                        0
+                    } else {
+                        ms.unwrap_or(0).max(0) as u32
+                    };
+                    self.sound.stop(channel, ms);
+                }
+            }
+            (op::SC, _) => {
+                if let Some(name) = int(&args, 0)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .and_then(|n| program.label_names.get(n))
+                {
+                    self.scene_name.clone_from(name);
+                }
+            }
+            (op::WAIT, sub) => {
+                let n = int(&args, 0).unwrap_or(0).max(0) as u64;
+                let ms = if sub == 0 { n * 1000 } else { n };
+                if !skipping && ms > 0 {
+                    self.mode = Mode::Wait {
+                        until: self.frame + frames_for(ms),
+                    };
+                }
+            }
+            (op::EFFECT, _) => self.effect_command(&args),
+            (op::KEY, _) => {
+                if !skipping {
+                    self.waited_since = None;
+                    self.mode = Mode::Click;
+                }
+            }
+            (op::MODE, _) => {
+                self.close_window();
+                self.window_mode = match string(&args, 0) {
+                    Some("EVENT") => WindowMode::Event,
+                    _ => WindowMode::Normal,
+                };
+            }
+            // The title and its request are the game's (`Game::run`).
+            (op::TITLE | op::REQ, _) => {}
+            // Set-up commands (read up front, see `window`), and commands
+            // without anything to show.
+            _ => {}
+        }
+    }
+
+    fn wait_scene(&mut self) {
+        if self.scene.busy() {
+            self.mode = Mode::Transition;
+        }
+    }
+
+    /// `BGM`, `SE`, `TALK` (`Cmd_Sound`, `0x412f80`).
+    fn play_sound(&mut self, sub: u16, args: &[Value]) {
+        let name = string(args, 0).unwrap_or_default().to_string();
+        let channel = match sub {
+            0 => sound::music_channel(&name, true, |c| self.sound.busy(c)),
+            1 => int(args, 0)
+                .or_else(|| name.parse().ok())
+                .filter(|n| (1..=7).contains(n))
+                .map(|n| n as usize),
+            _ => Some(VOICE),
+        };
+        let Some(channel) = channel else {
+            eprintln!("sound slot {name} is not supported");
+            return;
+        };
+        let file = string(args, 1).unwrap_or_default().to_string();
+        let mode = string(args, 2).unwrap_or("NM");
+        let volume = int(args, 5).unwrap_or(100).clamp(0, 100) as u8;
+        if self.skipping && sub != 0 && mode != "LP" {
+            return;
+        }
+        self.sound
+            .play(&mut self.assets, channel, &file, mode == "LP", volume);
+        if mode == "NW" && !self.skipping {
+            self.mode = Mode::Sound { channel };
+        }
+    }
+
+    fn effect_command(&mut self, args: &[Value]) {
+        let code = string(args, 0).unwrap_or_default();
+        let ms = int(args, 1).unwrap_or(0).max(0) as u64;
+        let effect = match code {
+            "WF" => Effect::White,
+            "BF" => Effect::Black,
+            "QU" => {
+                self.close_window();
+                Effect::Quake(int(args, 2).unwrap_or(16), int(args, 3).unwrap_or(16))
+            }
+            "NE" => {
+                self.close_window();
+                self.negative = !self.negative;
+                return;
+            }
+            "END" => {
+                self.negative = false;
+                return;
+            }
+            other => {
+                eprintln!("EFFECT {other} is not supported");
+                return;
+            }
+        };
+        if self.skipping || ms == 0 {
+            return;
+        }
+        let until = self.frame + frames_for(ms);
+        self.effect = Some((effect, until));
+        self.mode = Mode::Effect { until };
+    }
+}
+
+/// The saved state.
+#[derive(Serialize, Deserialize)]
+struct SaveFile {
+    version: u32,
+    machine: Machine,
+    scene: Scene,
+    sound: Vec<Option<Playing>>,
+    window_mode: WindowMode,
+    window_open: bool,
+    page: Page,
+    negative: bool,
+    scene_name: String,
+    history: Vec<Entry>,
+    /// The message waiting, and which part of it; `None` at a choice.
+    message: Option<(MessageRef, usize)>,
+    /// The book and season played, and the time played in it.
+    #[serde(default)]
+    book: usize,
+    #[serde(default)]
+    season: usize,
+    #[serde(default)]
+    played_ms: u64,
+}
+
+/// The running game.
+pub struct Game {
+    title: String,
+    root: PathBuf,
+    program: Program,
+    vm: Machine,
+    e: Engine,
+    entry: Option<String>,
+    overlay: bool,
+    data_dir: Option<PathBuf>,
+    system: System,
+    /// The season played (`0x52fbfc`), 1–6, 0 before one is chosen.
+    season: usize,
+    /// The frame the season started on, for the play time (`0x52fbd8`).
+    season_from: Option<u64>,
+    /// The season the title asked for, which the `REQ` after it starts.
+    request: Option<usize>,
+    /// VNRevival's menu started the game: the title opens on the season
+    /// select, and leaving it goes back to the menu.
+    universal: bool,
+    /// The page the next `TITLE` opens on (the season select after a
+    /// season ends, `0x52ffd4 = 0xBE`).
+    title_page: Option<screens::Page>,
+    extras: Extras,
+    /// A memory of the extras is playing.
+    replaying: bool,
+}
+
+impl Game {
+    pub fn new(
+        root: &Path,
+        title: String,
+        entry: Option<&str>,
+        font: Option<PathBuf>,
+    ) -> Result<Self, BackendError> {
+        let mut assets = Assets::open(root)?;
+        let program = assets.program()?;
+        let ui = Ui::from_program(&program);
+        let speakers = ui.names.iter().map(|n| n.speaker.name.clone()).collect();
+        let (font, font_choice) = match &font {
+            Some(path) => (Font::load(path, 0)?, None),
+            None => {
+                let choice = FontChoice::default();
+                (choice.load(FontFamily::Gothic)?, Some(choice))
+            }
+        };
+        let start = program.script("INIT").ok_or("there is no INIT script")?;
+        let extras = Extras::read(&program);
+        let e = Engine {
+            assets,
+            ui,
+            speakers,
+            messages: HashMap::new(),
+            font,
+            font_choice,
+            sound: Sound::new(),
+            scene: Scene::default(),
+            mode: Mode::Running,
+            window_mode: WindowMode::Normal,
+            window_open: false,
+            page: Page::default(),
+            clear_next: false,
+            negative: false,
+            effect: None,
+            scene_name: String::new(),
+            history: VecDeque::new(),
+            player: PlayerSettings::default(),
+            frame: 0,
+            waited_since: None,
+            reveal: 0.0,
+            skipping: false,
+            hidden: false,
+            auto: false,
+            event: None,
+            scratch: Canvas::new(WIDTH, HEIGHT),
+            messages_shown: 0,
+            shown: Vec::new(),
+            cockpit_hover: None,
+            jump_asked: false,
+            jumping: false,
+        };
+        Ok(Self {
+            title,
+            root: root.to_path_buf(),
+            program,
+            vm: Machine::new(Pc {
+                script: start,
+                record: 0,
+            }),
+            e,
+            entry: entry.map(str::to_string),
+            overlay: false,
+            data_dir: None,
+            system: System::default(),
+            season: 0,
+            season_from: None,
+            request: None,
+            universal: true,
+            title_page: None,
+            extras,
+            replaying: false,
+        })
+    }
+
+    /// Where VNRevival keeps this game's data: `system.json` is read from
+    /// it (or imported from the original's `SAVE\SYSTEM.DAT`).
+    pub fn set_data_dir(&mut self, dir: Option<PathBuf>) {
+        self.system = System::open(dir.as_deref(), &self.root);
+        self.data_dir = dir;
+    }
+
+    /// A fresh machine at `INIT`, its variables defined by running
+    /// `INIT_WORK` up to its `END 0`.
+    fn fresh_machine(&self) -> Result<Machine, String> {
+        let start = self
+            .program
+            .script("INIT")
+            .ok_or("there is no INIT script")?;
+        let mut vm = Machine::new(Pc {
+            script: start,
+            record: 0,
+        });
+        // Run the definitions only: up to the `END 0` after `CALL *OMAKE`.
+        for _ in 0..10_000 {
+            match vm.step(&self.program) {
+                Step::Command(pc) => {
+                    if self.program.record(pc).is_some_and(|r| r.opcode == op::END) {
+                        return Ok(vm);
+                    }
+                }
+                other => return Err(format!("INIT_WORK stopped: {other:?}")),
+            }
+        }
+        Err("INIT_WORK does not end".into())
+    }
+
+    fn reset_engine(&mut self) {
+        let e = &mut self.e;
+        e.sound.stop_all(0);
+        e.scene = Scene::default();
+        e.mode = Mode::Running;
+        e.window_mode = WindowMode::Normal;
+        e.close_window();
+        e.negative = false;
+        e.effect = None;
+        e.history.clear();
+        e.scene_name.clear();
+    }
+
+    fn boot(&mut self, label: Option<&str>) -> Result<(), String> {
+        self.reset_engine();
+        self.vm = match label {
+            Some(name) => {
+                let mut vm = self.fresh_machine()?;
+                vm.pc = self
+                    .program
+                    .label(name)
+                    .ok_or_else(|| format!("there is no label {name}"))?;
+                vm
+            }
+            None => {
+                let start = self
+                    .program
+                    .script("INIT")
+                    .ok_or("there is no INIT script")?;
+                Machine::new(Pc {
+                    script: start,
+                    record: 0,
+                })
+            }
+        };
+        self.system.data.lend(&mut self.vm);
+        self.season = 0;
+        self.season_from = None;
+        self.request = None;
+        Ok(())
+    }
+
+    /// Marks the source line of the record at `pc` read (`Vm_NextRecord`
+    /// marks every record it reads); returns whether it was new.
+    fn mark_read(&mut self, pc: Pc) -> bool {
+        let base = self.program.line_base.get(pc.script).copied().unwrap_or(0) as usize;
+        match self.program.record(pc) {
+            Some(r) => self.system.read([base + usize::from(r.line)]),
+            None => false,
+        }
+    }
+
+    /// Ends a scene jump.
+    fn end_jump(&mut self) {
+        if self.e.jumping {
+            self.e.jumping = false;
+            self.e.skipping = false;
+        }
+    }
+
+    /// The cockpit of the window showing, if it shows.
+    fn cockpit(&self) -> Option<&'static cockpit::Set> {
+        let e = &self.e;
+        let shows = e.window_open
+            && !e.hidden
+            && !e.player.high_contrast
+            && matches!(e.mode, Mode::Message { .. } | Mode::Choice { .. });
+        shows.then_some(match e.window_mode {
+            WindowMode::Normal => &cockpit::SIDE,
+            WindowMode::Event => &cockpit::BOTTOM,
+        })
+    }
+
+    fn cockpit_state(&self) -> cockpit::State {
+        let e = &self.e;
+        cockpit::State {
+            skipping: e.skipping,
+            auto: e.auto,
+            replaying: self.replaying,
+            choice: matches!(e.mode, Mode::Choice { .. }),
+            history: !e.history.is_empty(),
+            scene_seen: self.system.data.scenes_done.contains(&e.scene_name),
+        }
+    }
+
+    /// What a cockpit button does (`0x4164e0`'s table at `0x416b20`).
+    fn press(&mut self, button: Button) {
+        let e = &mut self.e;
+        match button {
+            Button::Save => e.event = Some(SessionEvent::OpenSave),
+            Button::Load => e.event = Some(SessionEvent::OpenLoad),
+            Button::QuickSave => e.event = Some(SessionEvent::QuickSave),
+            Button::QuickLoad => e.event = Some(SessionEvent::QuickLoad),
+            Button::System => e.event = Some(SessionEvent::OpenSettings),
+            Button::Jump => e.jump_asked = true,
+            Button::Skip => e.skipping = !e.skipping,
+            Button::Auto => e.event = Some(SessionEvent::ToggleAuto),
+            Button::Log => e.event = Some(SessionEvent::OpenHistory),
+            Button::Window => e.hidden = true,
+        }
+    }
+
+    /// Marks the CGs among the pictures just shown (`CgSeen_Mark`).
+    fn mark_shown(&mut self) {
+        for file in std::mem::take(&mut self.e.shown) {
+            if let Some(i) = self.extras.cg(&file)
+                && extras::set_bit(&mut self.system.data.cg_seen, i)
+            {
+                self.system.save();
+            }
+        }
+    }
+
+    /// Keeps `Z` flags the scripts set (the memories' `FL Z61 = 1`).
+    fn keep_flags(&mut self) {
+        if self.vm.z_flags != self.system.data.z_flags {
+            self.system.data.keep(&self.vm);
+            self.system.save();
+        }
+    }
+
+    /// `TITLE`: the title, on the page asked for.
+    fn enter_title(&mut self) {
+        let book = self.system.data.book;
+        let title = match self.title_page.take() {
+            _ if self.universal => Title::seasons(book, false),
+            Some(screens::Page::Seasons) => Title::seasons(book, true),
+            _ => Title::books(book),
+        };
+        let e = &mut self.e;
+        e.close_window();
+        e.skipping = false;
+        e.sound
+            .play(&mut e.assets, TITLE_CHANNEL, TITLE_MUSIC, true, 100);
+        e.mode = Mode::Title(title);
+    }
+
+    /// `REQ` after the title: starts the season chosen (`Cmd_REQ`,
+    /// `0x415830`, requests 1 and 3).
+    fn request(&mut self) -> Result<(), String> {
+        let season = self.request.take().unwrap_or(1);
+        let book = self.system.data.book;
+        if season > 1 {
+            let label = SEASON_LABELS[season.min(6)];
+            self.vm.pc = self
+                .program
+                .label(label)
+                .ok_or_else(|| format!("there is no label {label}"))?;
+        }
+        self.system.data.start_season(&mut self.vm, book, season);
+        self.season = season;
+        self.season_from = Some(self.e.frame);
+        // The side window, across or down (`0x41a130` mode 6).
+        self.e.window_mode = WindowMode::Normal;
+        Ok(())
+    }
+
+    /// `END` 1, 2, 3 and 10 (`Cmd_END`, `0x412e20`). Returns false for
+    /// the other numbers.
+    fn end(&mut self, n: i32) -> bool {
+        match n {
+            1..=3 => {
+                // The season ends: keep what it decided, and start again
+                // on the season select (3: on the books).
+                let played = self.season_from.map_or(0, |from| {
+                    (self.e.frame.saturating_sub(from)) * 1000 / u64::from(FPS)
+                });
+                let book = self.system.data.book;
+                let season = self.season;
+                self.system
+                    .data
+                    .end_season(&mut self.vm, book, season, n != 2, played);
+                self.system.save();
+                self.e.sound.stop_all(0);
+                if n == 3 && self.universal {
+                    self.e.mode = Mode::Ended("― END ―".into());
+                    self.e.event = Some(SessionEvent::ToMenu);
+                    return true;
+                }
+                self.title_page = Some(if n == 3 {
+                    screens::Page::Books
+                } else {
+                    screens::Page::Seasons
+                });
+                if let Err(e) = self.boot(None) {
+                    self.e.mode = Mode::Ended(e);
+                }
+                true
+            }
+            10 => {
+                // The end of a memory (`IF L(S55H) END 10`): back to `INIT`
+                // at the line the replay started from (`0x5302d0`, the
+                // `TITLE`), which goes back to the extras.
+                self.e.sound.stop_all(1500);
+                self.e.close_window();
+                self.e.history.clear();
+                self.e.skipping = false;
+                if let Some(flag) = crate::vm::flag_value(REPLAY_FLAG) {
+                    self.vm.set_flag(flag, false);
+                }
+                self.system.data.keep(&self.vm);
+                self.system.save();
+                if self.replaying || self.universal {
+                    self.e.mode = Mode::Ended("― END ―".into());
+                    self.e.event = Some(SessionEvent::ToMenu);
+                    return true;
+                }
+                match self.program.label("INITIALIZE") {
+                    Some(pc) => {
+                        self.vm.pc = pc;
+                        self.vm.calls.clear();
+                        self.vm.depth = 0;
+                    }
+                    None => self.e.mode = Mode::Ended("there is no INITIALIZE".into()),
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// What the title's choice does.
+    fn title_action(&mut self, action: Action) {
+        match action {
+            Action::Start { book, season } => {
+                self.system.data.book = book;
+                self.system.save();
+                self.request = Some(season);
+                let e = &mut self.e;
+                e.sound.stop(TITLE_CHANNEL, 50);
+                e.scene = Scene::default();
+                e.history.clear();
+                e.mode = Mode::Running;
+            }
+            Action::Load { book } => {
+                self.system.data.book = book;
+                self.e.event = Some(SessionEvent::OpenLoad);
+            }
+            Action::Reset { book } => {
+                self.system.data.reset_book(book);
+                self.system.data.lend(&mut self.vm);
+                self.system.save();
+            }
+            Action::Extras(_) => self.e.event = Some(SessionEvent::OpenExtras),
+            // The original's settings screen (`CONF_*`) is not there yet:
+            // VNRevival's own are in its menu.
+            Action::Config => {}
+            Action::Quit | Action::Menu => {
+                self.e.sound.stop_all(0);
+                self.e.event = Some(SessionEvent::ToMenu);
+            }
+        }
+    }
+
+    fn run(&mut self) {
+        for _ in 0..STEPS_PER_FRAME {
+            if !matches!(self.e.mode, Mode::Running) {
+                return;
+            }
+            match self.vm.step(&self.program) {
+                Step::Command(pc) => {
+                    self.mark_read(pc);
+                    let Some(record) = self.program.record(pc) else {
+                        return;
+                    };
+                    let record = record.clone();
+                    match (record.opcode, record.sub) {
+                        (op::TITLE, _) => self.enter_title(),
+                        (op::REQ, _) => {
+                            if let Err(e) = self.request() {
+                                self.e.mode = Mode::Ended(e);
+                            }
+                        }
+                        (op::SC, _) => {
+                            // The scene before is done (`Cmd_SC`).
+                            let before = self.e.scene_name.clone();
+                            self.e.command(&mut self.vm, &self.program, &record);
+                            if before != self.e.scene_name && !before.is_empty() {
+                                if !self.system.data.scenes_done.contains(&before) {
+                                    self.system.data.scenes_done.push(before);
+                                    self.system.save();
+                                }
+                                // A jump runs to the next choice through
+                                // scenes seen before only.
+                                if !self.system.data.scenes_done.contains(&self.e.scene_name) {
+                                    self.end_jump();
+                                }
+                            }
+                        }
+                        (op::END, 0) => {
+                            let n = self.vm.args(&record).ok().and_then(|a| int(&a, 0));
+                            if !n.is_some_and(|n| self.end(n)) {
+                                self.e.command(&mut self.vm, &self.program, &record);
+                            }
+                        }
+                        _ => self.e.command(&mut self.vm, &self.program, &record),
+                    }
+                    self.mark_shown();
+                }
+                Step::Message { script, first, .. } => {
+                    // Skipping stops at text not read yet, unless the
+                    // player skips everything (`ReadFlag_MarkLine`). Only
+                    // a message's first record is marked: `Msg_Build`
+                    // reads the others past the mark.
+                    let new = self.mark_read(Pc {
+                        script,
+                        record: first,
+                    });
+                    if new && self.e.skipping && !self.e.player.skip_unread {
+                        self.e.skipping = false;
+                    }
+                    self.e
+                        .show_message(&self.program, MessageRef { script, first });
+                }
+                Step::Select(choices) => {
+                    self.end_jump();
+                    if self.e.skipping {
+                        // Skipping stops at choices (`Cmd_SEL` clears it).
+                        self.e.skipping = false;
+                    }
+                    self.e.window_open = true;
+                    self.e.mode = Mode::Choice {
+                        choices,
+                        hover: None,
+                    };
+                }
+                Step::Halt(reason) => {
+                    eprintln!("script stopped: {reason}");
+                    self.e.mode = Mode::Ended(reason);
+                }
+            }
+        }
+    }
+
+    /// The rows of the choices: (x, y, w, h) on screen.
+    fn choice_rows(&mut self, count: usize) -> Vec<(i32, i32, u32, u32)> {
+        let e = &mut self.e;
+        let Some(frame) = e.ui.frame(e.window_mode.frame()) else {
+            return Vec::new();
+        };
+        let size = e.player.text_px();
+        let (_, pitch) = frame.pitches(size, e.player.line_height(size));
+        let (_, along) = frame.room();
+        let (ox, oy) = frame.origin();
+        let first = if e.page.is_empty() {
+            0
+        } else {
+            let lines = window::layout(&mut e.font, &e.page, size, along).lines;
+            // A blank line after the text in the side windows (`0x4147e0`).
+            lines + usize::from(e.window_mode == WindowMode::Normal)
+        };
+        (0..count)
+            .map(|i| {
+                (
+                    ox as i32,
+                    (oy + (first + i) as f32 * pitch) as i32,
+                    416,
+                    pitch as u32,
+                )
+            })
+            .collect()
+    }
+
+    fn input(&mut self, frame: &Frame<'_>) {
+        let mut advance = false;
+        let mut pointer = None;
+        let mut click = None;
+        let mut dir = 0i32;
+        for event in frame.input {
+            match *event {
+                InputEvent::MouseMove { x, y } => pointer = Some((x, y)),
+                InputEvent::MouseDown {
+                    button: MouseButton::Left,
+                    x,
+                    y,
+                } => {
+                    pointer = Some((x, y));
+                    if self.e.hidden {
+                        self.e.hidden = false;
+                    } else {
+                        advance = true;
+                        click = Some((x, y));
+                    }
+                }
+                InputEvent::MouseDown {
+                    button: MouseButton::Right | MouseButton::Middle,
+                    ..
+                } => self.e.hidden = !self.e.hidden,
+                InputEvent::KeyDown(Key::Enter | Key::Space) => advance = true,
+                InputEvent::KeyDown(Key::Control) => self.e.skipping = true,
+                InputEvent::KeyUp(Key::Control) => self.e.skipping = false,
+                InputEvent::KeyDown(Key::Up) => dir = -1,
+                InputEvent::KeyDown(Key::Down) => dir = 1,
+                _ => {}
+            }
+        }
+        let now = frame.number;
+        if let Mode::Title(title) = &mut self.e.mode {
+            let back = frame.input.iter().any(|e| {
+                matches!(
+                    e,
+                    InputEvent::MouseDown {
+                        button: MouseButton::Right,
+                        ..
+                    } | InputEvent::KeyDown(Key::Escape)
+                )
+            });
+            // A right click hid the window above: undo that.
+            self.e.hidden = false;
+            let input = screens::Input {
+                pointer,
+                click: click.is_some(),
+                back,
+                confirm: advance && click.is_none(),
+                dir,
+            };
+            if let Some(action) = title.input(&self.system.data, input) {
+                self.title_action(action);
+            }
+            return;
+        }
+        if self.e.jump_asked {
+            // Left click jumps, the middle button or Backspace does not.
+            let no = frame.input.iter().any(|e| {
+                matches!(
+                    e,
+                    InputEvent::MouseDown {
+                        button: MouseButton::Middle | MouseButton::Right,
+                        ..
+                    } | InputEvent::KeyDown(Key::Backspace)
+                )
+            });
+            self.e.hidden = false;
+            if no {
+                self.e.jump_asked = false;
+            } else if advance {
+                self.e.jump_asked = false;
+                self.e.jumping = true;
+                self.e.skipping = true;
+            }
+            return;
+        }
+        if let Some(set) = self.cockpit() {
+            if let Some(p) = pointer {
+                self.e.cockpit_hover = set.at(p);
+            }
+            if let Some(i) = click.and_then(|p| set.at(p)) {
+                advance = false;
+                click = None;
+                if cockpit::enabled(self.cockpit_state())[i] {
+                    self.press(cockpit::BUTTONS[i]);
+                    return;
+                }
+            }
+        }
+        let rows = match &self.e.mode {
+            Mode::Choice { choices, .. } => {
+                let n = choices.len();
+                self.choice_rows(n)
+            }
+            _ => Vec::new(),
+        };
+        let e = &mut self.e;
+        let skip = e.skipping;
+        let cps = e.player.chars_per_second();
+        let voice_busy = e.player.wait_voice && e.sound.busy(VOICE);
+        let keeps = e.keeps_page();
+        let mut next: Option<(MessageRef, Vec<Part>, usize)> = None;
+        let mut chosen: Option<Choice> = None;
+        match &mut e.mode {
+            Mode::Message {
+                at,
+                parts,
+                part,
+                shown,
+                ..
+            } => {
+                let total = e.page.chars();
+                if *shown < total && !(advance || skip) {
+                    match cps {
+                        Some(cps) => {
+                            e.reveal += cps / FPS as f32;
+                            let n = e.reveal.floor();
+                            e.reveal -= n;
+                            *shown = (*shown + n as usize).min(total);
+                        }
+                        None => *shown = total,
+                    }
+                } else if *shown < total {
+                    *shown = total;
+                    if skip {
+                        next = Some((*at, std::mem::take(parts), *part + 1));
+                    }
+                } else {
+                    let since = *e.waited_since.get_or_insert(now);
+                    let auto = e.auto && !voice_busy && now >= since + e.player.auto_wait(total);
+                    if advance || skip || auto {
+                        next = Some((*at, std::mem::take(parts), *part + 1));
+                    }
+                }
+            }
+            Mode::Choice { choices, hover } => {
+                if let Some((x, y)) = pointer {
+                    *hover = rows.iter().position(|r| {
+                        x >= r.0 && y >= r.1 && x < r.0 + r.2 as i32 && y < r.1 + r.3 as i32
+                    });
+                }
+                if dir != 0 && !choices.is_empty() {
+                    let at = hover.map_or(if dir > 0 { -1 } else { 0 }, |h| h as i32);
+                    *hover = Some((at + dir).rem_euclid(choices.len() as i32) as usize);
+                }
+                let picked = match click {
+                    Some(_) => *hover,
+                    None if advance && pointer.is_none() => *hover,
+                    None => None,
+                };
+                if let Some(i) = picked {
+                    chosen = choices.get(i).cloned();
+                }
+            }
+            Mode::Transition => {
+                if skip || advance {
+                    e.scene.finish();
+                }
+                if !e.scene.busy() {
+                    e.mode = Mode::Running;
+                }
+            }
+            Mode::Wait { until } => {
+                if now >= *until || skip {
+                    e.mode = Mode::Running;
+                }
+            }
+            Mode::Click => {
+                let since = *e.waited_since.get_or_insert(now);
+                let auto = e.auto && now >= since + e.player.auto_wait(0);
+                if advance || skip || auto {
+                    e.mode = Mode::Running;
+                }
+            }
+            Mode::Sound { channel } => {
+                if !e.sound.busy(*channel) || skip {
+                    e.mode = Mode::Running;
+                }
+            }
+            Mode::Effect { until, .. } => {
+                if now >= *until || skip {
+                    e.effect = None;
+                    e.mode = Mode::Running;
+                }
+            }
+            Mode::Running | Mode::Title(_) | Mode::Ended(_) => {}
+        }
+        if let Some((at, parts, part)) = next {
+            // Leaving a message stops its voice (`0x410630`).
+            if part >= parts.len() || parts[part - 1].wait == Wait::Page {
+                e.sound.stop(VOICE, 0);
+            }
+            let ended = parts[part - 1].wait;
+            if part < parts.len() {
+                if ended == Wait::Page {
+                    e.page.clear();
+                }
+                e.start_part(at, parts, part);
+            } else {
+                e.clear_next = ended == Wait::Page || !keeps;
+                e.mode = Mode::Running;
+            }
+        }
+        if let Some(choice) = chosen {
+            self.vm.choose(&choice);
+            let e = &mut self.e;
+            // The window starts a new page after a choice (`0x41a130`
+            // mode 4).
+            e.page.clear();
+            e.mode = Mode::Running;
+        }
+    }
+
+    fn draw(&mut self, canvas: &mut Canvas) {
+        let e = &mut self.e;
+        if let Mode::Title(title) = &e.mode {
+            title.draw(canvas, &mut e.assets, &self.system.data);
+            return;
+        }
+        let offset = match e.effect {
+            Some((Effect::Quake(x, y), _)) => {
+                // Eight positions in turn, one a frame (`Vm_Frame` state
+                // `0xC` counts them in `0x4d9874`).
+                const STEPS: [(i32, i32); 8] = [
+                    (1, 1),
+                    (-1, -1),
+                    (1, -1),
+                    (-1, 1),
+                    (0, 1),
+                    (0, -1),
+                    (1, 0),
+                    (-1, 0),
+                ];
+                let (dx, dy) = STEPS[(e.frame % 8) as usize];
+                (dx * x / 2, dy * y / 2)
+            }
+            _ => (0, 0),
+        };
+        if offset == (0, 0) {
+            e.scene.draw(canvas, &mut e.assets);
+        } else {
+            e.scene.draw(&mut e.scratch, &mut e.assets);
+            canvas.clear(Color::BLACK);
+            let sprite = Sprite::from_rgba(WIDTH, HEIGHT, e.scratch.rgba().to_vec());
+            canvas.draw(&sprite, offset.0, offset.1, 255);
+        }
+        if e.negative {
+            for p in canvas.rgba_mut().chunks_exact_mut(4) {
+                for c in &mut p[..3] {
+                    *c = 255 - *c;
+                }
+            }
+        }
+        match e.effect {
+            Some((Effect::White, _)) => canvas.clear(Color::WHITE),
+            Some((Effect::Black, _)) => canvas.clear(Color::BLACK),
+            _ => {}
+        }
+        // The window's picture and its wait icon.
+        if e.window_open && !e.hidden && !e.player.high_contrast {
+            if let Some(frame) = e.ui.frame(e.window_mode.frame()) {
+                if let Some(pic) = frame.picture
+                    && let Some(sprite) = e.assets.picture(&pic.file)
+                {
+                    canvas.draw(&sprite, pic.x, pic.y, e.player.window_alpha());
+                }
+                let icon = match &e.mode {
+                    Mode::Message {
+                        parts, part, shown, ..
+                    } if *shown >= e.page.chars() => {
+                        let i = usize::from(parts[*part].wait == Wait::Page);
+                        frame.icons[i]
+                    }
+                    _ => None,
+                };
+                if let Some(icon) = icon {
+                    let since = e.waited_since.unwrap_or(e.frame);
+                    let ms = (e.frame - since) * 1000 / u64::from(FPS);
+                    if icon.visible(ms)
+                        && let Some(sprite) = e.assets.picture(&icon.file)
+                    {
+                        canvas.draw(&sprite, icon.x, icon.y, 255);
+                    }
+                }
+            }
+        }
+        if let Some(set) = self.cockpit() {
+            let state = self.cockpit_state();
+            let pictures = set.pictures(cockpit::enabled(state), state, self.e.cockpit_hover);
+            for (name, (x, y)) in pictures {
+                if let Some(sprite) = self.e.assets.picture(&name) {
+                    canvas.draw(&sprite, x, y, 255);
+                }
+            }
+        }
+        if self.e.jump_asked {
+            let (name, (x, y)) = cockpit::JUMP_PICTURE;
+            if let Some(sprite) = self.e.assets.picture(name) {
+                canvas.draw(&sprite, x, y, 255);
+            }
+        }
+    }
+
+    fn draw_text(&mut self, surface: &mut Surface) {
+        let rows = match &self.e.mode {
+            Mode::Choice { choices, .. } => {
+                let n = choices.len();
+                self.choice_rows(n)
+            }
+            _ => Vec::new(),
+        };
+        let e = &mut self.e;
+        if let Mode::Title(title) = &e.mode {
+            title.draw_text(surface, &mut e.font, &self.system.data);
+            return;
+        }
+        if let Mode::Ended(reason) = &e.mode {
+            let style = TextStyle::plain(18.0, Color::WHITE);
+            let reason = reason.clone();
+            surface.text(&mut e.font, 20.0, HEIGHT as f32 - 40.0, &reason, style);
+            return;
+        }
+        if !e.window_open || e.hidden {
+            return;
+        }
+        let Some(frame) = e.ui.frame(e.window_mode.frame()) else {
+            return;
+        };
+        let size = e.player.text_px();
+        let (_, line_pitch) = frame.pitches(size, e.player.line_height(size));
+        let (across, along) = frame.room();
+        let look = Look {
+            size,
+            line_pitch,
+            shadow: e.player.outline != Outline::Off,
+            outline: e.player.outline == Outline::Outline,
+            plain: e.player.high_contrast,
+        };
+        let shown = match &e.mode {
+            Mode::Message { shown, .. } => *shown,
+            _ => usize::MAX,
+        };
+        let layout = window::layout(&mut e.font, &e.page, size, along);
+        let choices = match &e.mode {
+            Mode::Choice { choices, hover } => Some((choices.clone(), *hover)),
+            _ => None,
+        };
+        let extra = choices.as_ref().map_or(0, |(c, _)| {
+            c.len() + usize::from(!e.page.is_empty() && e.window_mode == WindowMode::Normal)
+        });
+        let fits = (layout.lines + extra) as f32 * line_pitch <= across + 2.0;
+        if fits && !e.player.high_contrast {
+            window::draw(surface, &mut e.font, &layout, frame.origin(), shown, look);
+            if let Some((choices, hover)) = choices {
+                for (i, (c, r)) in choices.iter().zip(&rows).enumerate() {
+                    // White, red under the pointer (`0x4147e0`).
+                    let color = if hover == Some(i) {
+                        Color::rgb(255, 0, 0)
+                    } else {
+                        Color::WHITE
+                    };
+                    let style = TextStyle {
+                        size,
+                        color,
+                        shadow: look.shadow.then_some(Color::rgb(60, 60, 60)),
+                        outline: look.outline,
+                        bold: false,
+                    };
+                    surface.text(&mut e.font, r.0 as f32, r.1 as f32, &c.text, style);
+                }
+            }
+            return;
+        }
+        // A box that fits: the last lines of the page, and the choices.
+        let width = 720.0;
+        let layout = window::layout(&mut e.font, &e.page, size, width);
+        let line = e.player.line_height(size);
+        let max_lines = ((190.0 - 24.0) / line).floor().max(1.0) as usize;
+        let choice_lines = choices.as_ref().map_or(0, |(c, _)| c.len());
+        let keep = max_lines.saturating_sub(choice_lines).max(1);
+        let skip_lines = layout.lines.saturating_sub(keep);
+        let used = (layout.lines - skip_lines).min(keep) + choice_lines;
+        let height = (used as f32 * line + 24.0).ceil() as u32;
+        let top = HEIGHT as i32 - 10 - height as i32;
+        let alpha = if e.player.high_contrast {
+            255
+        } else {
+            e.player.window_alpha()
+        };
+        surface.fill_rect(
+            20,
+            top,
+            760,
+            height,
+            Color::rgba(0, 0, 0, 160).with_opacity(alpha),
+        );
+        let mut shifted = layout.clone();
+        shifted.items.retain(|p| p.line >= skip_lines);
+        for p in &mut shifted.items {
+            p.line -= skip_lines;
+        }
+        let look = Look {
+            line_pitch: line,
+            ..look
+        };
+        window::draw(
+            surface,
+            &mut e.font,
+            &shifted,
+            (40.0, top as f32 + 12.0),
+            shown,
+            look,
+        );
+        if let Some((choices, hover)) = choices {
+            let base = top as f32 + 12.0 + (used - choice_lines) as f32 * line;
+            for (i, c) in choices.iter().enumerate() {
+                let color = if hover == Some(i) {
+                    Color::rgb(255, 96, 96)
+                } else {
+                    Color::WHITE
+                };
+                let style = TextStyle {
+                    size,
+                    color,
+                    shadow: Some(Color::BLACK),
+                    outline: false,
+                    bold: false,
+                };
+                surface.text(&mut e.font, 40.0, base + i as f32 * line, &c.text, style);
+            }
+        }
+    }
+
+    fn save_state(&self) -> Result<(SaveFile, String), String> {
+        let e = &self.e;
+        let (message, page, excerpt) = match &e.mode {
+            Mode::Message {
+                at,
+                part,
+                before,
+                parts,
+                ..
+            } => (Some((*at, *part)), before.clone(), text_of(&parts[*part])),
+            Mode::Choice { choices, .. } => (
+                None,
+                e.page.clone(),
+                choices
+                    .iter()
+                    .map(|c| c.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" / "),
+            ),
+            _ => return Err("the game can only be saved while it waits for you".into()),
+        };
+        Ok((
+            SaveFile {
+                version: SAVE_VERSION,
+                machine: self.vm.clone(),
+                scene: e.scene.clone(),
+                sound: e.sound.playing.clone(),
+                window_mode: e.window_mode,
+                window_open: e.window_open,
+                page,
+                negative: e.negative,
+                scene_name: e.scene_name.clone(),
+                history: e.history.iter().cloned().collect(),
+                message,
+                book: self.system.data.book,
+                season: self.season,
+                played_ms: self.season_from.map_or(0, |from| {
+                    e.frame.saturating_sub(from) * 1000 / u64::from(FPS)
+                }),
+            },
+            excerpt,
+        ))
+    }
+
+    fn restore(&mut self, save: SaveFile) -> Result<(), String> {
+        self.reset_engine();
+        self.vm = save.machine;
+        // The `Z` flags and `SYS` are the system's, not the save's.
+        self.system.data.lend(&mut self.vm);
+        self.system.data.book = save.book.min(crate::system::BOOKS - 1);
+        self.season = save.season;
+        self.season_from = Some(self.e.frame.saturating_sub(frames_for(save.played_ms)));
+        self.request = None;
+        let e = &mut self.e;
+        e.scene = save.scene;
+        e.scene.finish();
+        e.sound.restore(&mut e.assets, save.sound);
+        e.window_mode = save.window_mode;
+        e.window_open = save.window_open;
+        e.page = save.page;
+        e.negative = save.negative;
+        e.scene_name = save.scene_name;
+        e.history = save.history.into();
+        match save.message {
+            Some((at, part)) => {
+                let (parts, _) = e
+                    .message_parts(&self.program, at)
+                    .ok_or("the saved message is not in the scripts")?;
+                if part >= parts.len() {
+                    return Err("the saved message has changed".into());
+                }
+                e.start_part(at, parts, part);
+                if let Mode::Message { shown, .. } = &mut e.mode {
+                    *shown = e.page.chars();
+                }
+            }
+            // The machine stands on the `SEL`: running it shows the
+            // choices again.
+            None => e.mode = Mode::Running,
+        }
+        Ok(())
+    }
+}
+
+fn text_of(part: &Part) -> String {
+    part.block
+        .spans
+        .iter()
+        .map(|s| match s {
+            text::Span::Text(t) | text::Span::Ruby { text: t, .. } | text::Span::Dots(t) => {
+                t.as_str()
+            }
+            text::Span::Break => " ",
+            text::Span::Size(_) => "",
+        })
+        .collect()
+}
+
+impl Session for Game {
+    fn title(&self) -> String {
+        self.title.clone()
+    }
+
+    fn resolution(&self) -> (u32, u32) {
+        (WIDTH, HEIGHT)
+    }
+
+    fn start(&mut self, start: Start) -> Result<(), String> {
+        if let Some(entry) = self.entry.clone() {
+            return self.boot(Some(&entry));
+        }
+        self.universal = !matches!(start, Start::OriginalTitle);
+        self.replaying = false;
+        match start {
+            Start::NewGame | Start::OriginalTitle => self.boot(None),
+            Start::Scene(id) => {
+                // A memory: its scene from its label, with `S55H` set
+                // (`0x405ce0` state `0x96`).
+                let pc = self
+                    .extras
+                    .memory_start(&self.program, &id)
+                    .ok_or_else(|| format!("there is no memory {id}"))?;
+                self.boot(None)?;
+                self.vm = self.fresh_machine()?;
+                self.vm.pc = pc;
+                self.system.data.lend(&mut self.vm);
+                if let Some(flag) = crate::vm::flag_value(REPLAY_FLAG) {
+                    self.vm.set_flag(flag, true);
+                }
+                self.replaying = true;
+                Ok(())
+            }
+        }
+    }
+
+    fn update(&mut self, frame: &mut Frame<'_>) -> SessionEvent {
+        self.e.frame = frame.number;
+        if self.e.sound.mixer.is_none() {
+            self.e.sound.mixer = Some(frame.mixer.clone());
+            let volumes = self.e.volumes();
+            self.e.sound.set_volumes(volumes);
+        }
+        self.input(frame);
+        self.run();
+        self.keep_flags();
+        self.e.scene.step();
+        if self.e.skipping {
+            self.e.scene.finish();
+        }
+        self.e.sound.tidy();
+        self.draw(frame.canvas);
+        if !self.overlay {
+            let mut surface = Surface::unscaled(frame.canvas);
+            self.draw_text(&mut surface);
+        }
+        self.e.event.take().unwrap_or(SessionEvent::Continue)
+    }
+
+    fn can_save(&self) -> bool {
+        matches!(self.e.mode, Mode::Message { .. } | Mode::Choice { .. })
+    }
+
+    fn save(&self) -> Result<SaveData, String> {
+        let (save, excerpt) = self.save_state()?;
+        Ok(SaveData {
+            payload: serde_json::to_value(save).map_err(|e| e.to_string())?,
+            chapter: self.e.scene_name.clone(),
+            excerpt,
+        })
+    }
+
+    fn load(&mut self, data: &SaveData) -> Result<(), String> {
+        let save: SaveFile = serde_json::from_value(data.payload.clone())
+            .map_err(|e| format!("this save cannot be read: {e}"))?;
+        if save.version != SAVE_VERSION {
+            return Err(format!(
+                "save format {} is not supported (expected {SAVE_VERSION})",
+                save.version
+            ));
+        }
+        self.restore(save)
+    }
+
+    fn history(&self) -> Vec<HistoryEntry> {
+        self.e
+            .history
+            .iter()
+            .map(|h| HistoryEntry {
+                speaker: h.speaker.clone(),
+                text: h.text.clone(),
+                voice: h.voice.clone(),
+            })
+            .collect()
+    }
+
+    fn play_voice(&mut self, voice: &str) {
+        let e = &mut self.e;
+        e.sound.play(&mut e.assets, VOICE, voice, false, 100);
+    }
+
+    fn apply(&mut self, settings: &PlayerSettings) {
+        self.e.player = settings.clone();
+        let volumes = self.e.volumes();
+        self.e.sound.set_volumes(volumes);
+        if self.e.font_choice.is_some_and(|c| c != settings.game_font) {
+            match settings.game_font.load(FontFamily::Gothic) {
+                Ok(font) => {
+                    self.e.font = font;
+                    self.e.font_choice = Some(settings.game_font);
+                }
+                Err(e) => eprintln!("{e}"),
+            }
+        }
+    }
+
+    fn silence(&mut self) {
+        self.e.sound.stop_all(0);
+    }
+
+    fn set_auto(&mut self, auto: bool) {
+        self.e.auto = auto;
+    }
+
+    fn set_overlay(&mut self, on: bool) {
+        self.overlay = on;
+    }
+
+    fn draw_overlay(&mut self, surface: &mut Surface) {
+        if self.overlay {
+            self.draw_text(surface);
+        }
+    }
+
+    fn gallery(&mut self) -> Vec<GalleryEntry> {
+        let seen = &self.system.data.cg_seen;
+        (0..self.extras.cgs.len())
+            .map(|i| GalleryEntry {
+                variants: vec![extras::bit(seen, i)],
+            })
+            .collect()
+    }
+
+    fn gallery_thumbnail(&mut self, index: usize) -> Option<Arc<Sprite>> {
+        let name = self.extras.cgs.get(index)?;
+        self.e.assets.picture(&format!("TH_{name}"))
+    }
+
+    fn gallery_picture(&mut self, index: usize, variant: usize) -> Option<Arc<Sprite>> {
+        if variant > 0 {
+            return None;
+        }
+        let name = self.extras.cgs.get(index)?.clone();
+        self.e.assets.picture(&name)
+    }
+
+    fn tracks(&mut self) -> Vec<Track> {
+        // The music room opens once a book has finished winter.
+        let open = !self.system.data.before_winter();
+        self.extras
+            .songs
+            .iter()
+            .map(|s| Track {
+                title: format!("{} {}", s.title, s.file.trim_start_matches("BG_")),
+                heard: open,
+            })
+            .collect()
+    }
+
+    fn track(&mut self, index: usize) -> Option<Arc<Clip>> {
+        let file = self.extras.songs.get(index)?.file.clone();
+        self.e.assets.sound(&file, false)
+    }
+
+    fn scenes(&mut self) -> Vec<ReplayScene> {
+        let mut vm = Machine::new(Pc {
+            script: 0,
+            record: 0,
+        });
+        self.system.data.lend(&mut vm);
+        self.extras
+            .memories
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                let group = Extras::memory_group(i);
+                let first = extras::MEMORY_PAGES
+                    .iter()
+                    .find(|p| p.0 == group)
+                    .map_or(0, |p| p.1);
+                ReplayScene {
+                    id: m.script.clone(),
+                    title: format!("{group} {}", i - first + 1),
+                    group: group.to_string(),
+                    unlocked: vm.flag(m.flag),
+                }
+            })
+            .collect()
+    }
+
+    fn scene_thumbnail(&mut self, index: usize) -> Option<Arc<Sprite>> {
+        let name = self.extras.memories.get(index)?.thumbnail.clone();
+        self.e.assets.picture(&name)
+    }
+
+    fn cover(&mut self) -> Option<Arc<Sprite>> {
+        self.e.assets.picture("GD\\SYS\\T_TCLOGO")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assets::tests::game_dir;
+    use vnr_core::Mixer;
+
+    fn open() -> Option<Game> {
+        let dir = game_dir()?;
+        Some(Game::new(&dir, crate::TITLE.into(), None, None).unwrap())
+    }
+
+    /// Runs frames with `input` on each, until `done` or `limit` frames.
+    fn run_until(
+        game: &mut Game,
+        canvas: &mut Canvas,
+        mixer: &Mixer,
+        limit: u64,
+        input: impl Fn(&Game) -> Vec<InputEvent>,
+        done: impl Fn(&Game) -> bool,
+    ) -> bool {
+        for _ in 0..limit {
+            if done(game) {
+                return true;
+            }
+            let events = input(game);
+            let number = game.e.frame + 1;
+            let mut frame = Frame {
+                number,
+                input: &events,
+                canvas,
+                mixer,
+            };
+            game.update(&mut frame);
+        }
+        done(game)
+    }
+
+    fn click() -> Vec<InputEvent> {
+        vec![InputEvent::MouseDown {
+            button: MouseButton::Left,
+            x: 400,
+            y: 300,
+        }]
+    }
+
+    /// Plays `seasons` of book 0 in turn with skip held, taking choices
+    /// by `pick`, each up to its end (no drawing, for speed). Returns the
+    /// choices made and where each season ended.
+    fn skip_route(pick: usize, seasons: &[usize]) -> Option<(usize, Vec<String>)> {
+        let mut game = open()?;
+        let mixer = Mixer::new(sound::CHANNELS);
+        game.e.sound.mixer = Some(mixer.clone());
+        game.e.player.skip_unread = true;
+        game.start(Start::NewGame).unwrap();
+        let mut choices = 0;
+        let mut ends = Vec::new();
+        let mut next = seasons.iter();
+        let mut last_scene = String::new();
+        for n in 1..2_000_000u64 {
+            game.e.frame = n;
+            match &game.e.mode {
+                Mode::Choice { choices: c, .. } => {
+                    // Searches loop until the right place is picked: vary
+                    // the pick along the route.
+                    let r = (pick as u64 * 2_654_435_761 + choices as u64 * 40_503) >> 7;
+                    let c = c[r as usize % c.len()].clone();
+                    game.vm.choose(&c);
+                    game.e.page.clear();
+                    game.e.mode = Mode::Running;
+                    choices += 1;
+                }
+                Mode::Title(_) => {
+                    if game.season_from.is_some() || !ends.is_empty() || choices > 0 {
+                        ends.push(last_scene.clone());
+                    }
+                    let Some(&season) = next.next() else {
+                        eprintln!(
+                            "pick {pick}: {choices} choices, {} messages, ends {ends:?}",
+                            game.e.messages_shown
+                        );
+                        return Some((choices, ends));
+                    };
+                    game.title_action(Action::Start { book: 0, season });
+                }
+                // `END 3`, the end of winter, goes back to the menu.
+                Mode::Ended(reason) if reason == "― END ―" && next.len() == 0 => {
+                    ends.push(last_scene.clone());
+                    eprintln!(
+                        "pick {pick}: {choices} choices, {} messages, ends {ends:?}",
+                        game.e.messages_shown
+                    );
+                    return Some((choices, ends));
+                }
+                Mode::Ended(reason) => {
+                    panic!("pick {pick}: ended ({reason}) in {}", game.e.scene_name)
+                }
+                _ => {}
+            }
+            if !game.e.scene_name.is_empty() {
+                last_scene.clone_from(&game.e.scene_name);
+            }
+            game.e.skipping = true;
+            let frame_input = [InputEvent::KeyDown(Key::Control)];
+            let mut canvas = Canvas::new(1, 1);
+            let frame = Frame {
+                number: n,
+                input: &frame_input,
+                canvas: &mut canvas,
+                mixer: &mixer,
+            };
+            game.input(&frame);
+            game.run();
+            game.e.scene.finish();
+        }
+        panic!("no end at {:?} in {}", game.vm.pc, game.e.scene_name);
+    }
+
+    #[test]
+    fn routes_reach_an_ending_while_skipping() {
+        for pick in 0..3 {
+            let Some((choices, ends)) = skip_route(pick, &[1, 2, 3, 4, 5]) else {
+                return;
+            };
+            assert_eq!(ends.len(), 5, "pick {pick}: {ends:?}");
+            assert!(choices > 3, "pick {pick}: {choices} choices");
+        }
+    }
+
+    /// Starts `season` of book 0 from the title.
+    fn start_season(game: &mut Game, canvas: &mut Canvas, mixer: &Mixer, season: usize) {
+        assert!(run_until(
+            game,
+            canvas,
+            mixer,
+            100,
+            |_| vec![],
+            |g| matches!(g.e.mode, Mode::Title(_))
+        ));
+        game.title_action(Action::Start { book: 0, season });
+    }
+
+    #[test]
+    fn every_memory_replays_to_its_end() {
+        let Some(mut game) = open() else { return };
+        let mixer = Mixer::new(sound::CHANNELS);
+        game.e.sound.mixer = Some(mixer.clone());
+        game.e.player.skip_unread = true;
+        let scenes = game.scenes();
+        assert_eq!(scenes.len(), 27);
+        for scene in scenes {
+            game.start(Start::Scene(scene.id.clone())).unwrap();
+            let mut ended = None;
+            for n in 1..200_000u64 {
+                game.e.frame = n;
+                if let Mode::Choice { choices, .. } = &game.e.mode {
+                    let c = choices[0].clone();
+                    game.vm.choose(&c);
+                    game.e.page.clear();
+                    game.e.mode = Mode::Running;
+                }
+                if game.e.event.take() == Some(SessionEvent::ToMenu) {
+                    ended = Some(game.e.scene_name.clone());
+                    break;
+                }
+                assert!(
+                    !matches!(game.e.mode, Mode::Title(_)),
+                    "{}: the title",
+                    scene.id
+                );
+                game.e.skipping = true;
+                let frame_input = [InputEvent::KeyDown(Key::Control)];
+                let mut canvas = Canvas::new(1, 1);
+                let frame = Frame {
+                    number: n,
+                    input: &frame_input,
+                    canvas: &mut canvas,
+                    mixer: &mixer,
+                };
+                game.input(&frame);
+                game.run();
+                game.keep_flags();
+                game.e.scene.finish();
+            }
+            assert!(ended.is_some(), "{} did not end", scene.id);
+        }
+        // The scenes showed CGs.
+        assert!(game.gallery().iter().any(GalleryEntry::seen));
+    }
+
+    #[test]
+    fn the_title_shows_the_books_and_the_seasons() {
+        let Some(mut game) = open() else { return };
+        let mixer = Mixer::new(sound::CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        game.start(Start::OriginalTitle).unwrap();
+        assert!(run_until(
+            &mut game,
+            &mut canvas,
+            &mixer,
+            100,
+            |_| vec![],
+            |g| { matches!(g.e.mode, Mode::Title(_)) }
+        ));
+        let hover = |x, y| vec![InputEvent::MouseMove { x, y }];
+        run_until(
+            &mut game,
+            &mut canvas,
+            &mixer,
+            1,
+            |_| hover(8 + 80, 71 + 60),
+            |_| false,
+        );
+        assert!(
+            game.e.sound.playing[TITLE_CHANNEL]
+                .as_ref()
+                .is_some_and(|p| p.file == TITLE_MUSIC)
+        );
+        let shot = |canvas: &Canvas, name: &str| {
+            if let Some(dir) = std::env::var_os("VNR_SHOT_DIR") {
+                canvas.save_png(&PathBuf::from(dir).join(name)).unwrap();
+            }
+        };
+        shot(&canvas, "tcd3_title.png");
+        // 最初から of the first book: the season select.
+        let press = |x, y| {
+            vec![InputEvent::MouseDown {
+                button: MouseButton::Left,
+                x,
+                y,
+            }]
+        };
+        run_until(
+            &mut game,
+            &mut canvas,
+            &mixer,
+            1,
+            |_| press(8 + 80, 71 + 60),
+            |_| false,
+        );
+        run_until(
+            &mut game,
+            &mut canvas,
+            &mixer,
+            1,
+            |_| hover(100, 100),
+            |_| false,
+        );
+        let Mode::Title(title) = &game.e.mode else {
+            panic!("left the title")
+        };
+        assert_eq!(title.page, screens::Page::Seasons);
+        shot(&canvas, "tcd3_seasons.png");
+        // The first season starts the prologue.
+        run_until(
+            &mut game,
+            &mut canvas,
+            &mixer,
+            1,
+            |_| press(100, 100),
+            |_| false,
+        );
+        assert!(run_until(
+            &mut game,
+            &mut canvas,
+            &mixer,
+            2000,
+            |_| vec![],
+            |g| { matches!(g.e.mode, Mode::Message { .. }) }
+        ));
+        assert_eq!(game.season, 1);
+    }
+
+    #[test]
+    fn plays_the_prologue() {
+        let Some(mut game) = open() else { return };
+        let mixer = Mixer::new(sound::CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        game.start(Start::NewGame).unwrap();
+        start_season(&mut game, &mut canvas, &mixer, 1);
+        // The first message: narration in the event window.
+        assert!(run_until(
+            &mut game,
+            &mut canvas,
+            &mixer,
+            2000,
+            |_| vec![],
+            |g| { matches!(g.e.mode, Mode::Message { .. }) }
+        ));
+        assert_eq!(game.e.window_mode, WindowMode::Event);
+        assert_eq!(game.e.scene.file(Place::Background), Some("BGT_SIGYOU"));
+        assert!(
+            game.e.sound.playing[14]
+                .as_ref()
+                .is_some_and(|p| p.file == "BG_GAKKOU")
+        );
+        assert_eq!(
+            game.e.history.back().unwrap().text,
+            "新しい年度、新しい年。"
+        );
+        // Clicking on reaches the side window with the names in the text.
+        assert!(run_until(
+            &mut game,
+            &mut canvas,
+            &mixer,
+            20000,
+            |g| { if g.e.frame % 2 == 0 { click() } else { vec![] } },
+            |g| g.e.page.blocks.len() >= 2 && g.e.window_mode == WindowMode::Normal
+        ));
+        let first = &game.e.page.blocks[0];
+        assert_eq!(first.spans[0], text::Span::Text("雨音".into()));
+        assert_eq!(first.color, [255, 195, 255]);
+        if let Some(dir) = std::env::var_os("VNR_SHOT_DIR") {
+            canvas
+                .save_png(&PathBuf::from(dir).join("tcd3_side_window.png"))
+                .unwrap();
+        }
+        // The cockpit: save asks for the save screen, W hides the window.
+        let press = |x, y| {
+            vec![InputEvent::MouseDown {
+                button: MouseButton::Left,
+                x,
+                y,
+            }]
+        };
+        let shown = game.e.page.clone();
+        let events = press(350, 520);
+        let mut frame = Frame {
+            number: game.e.frame + 1,
+            input: &events,
+            canvas: &mut canvas,
+            mixer: &mixer,
+        };
+        assert_eq!(game.update(&mut frame), SessionEvent::OpenSave);
+        assert_eq!(game.e.page, shown, "the click went through to the text");
+        run_until(
+            &mut game,
+            &mut canvas,
+            &mixer,
+            1,
+            |_| press(735, 550),
+            |_| false,
+        );
+        assert!(game.e.hidden);
+        run_until(
+            &mut game,
+            &mut canvas,
+            &mixer,
+            1,
+            |_| press(100, 100),
+            |_| false,
+        );
+        assert!(!game.e.hidden);
+        // Saving and loading keeps the page.
+        let save = game.save().unwrap();
+        let page = game.e.page.clone();
+        game.load(&save).unwrap();
+        assert_eq!(game.e.page, page);
+    }
+}

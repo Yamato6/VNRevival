@@ -1,0 +1,21 @@
+[package]
+name = "vnr-tcd3"
+description = "VNRevival backend for TOPCAT's TCD3 engine (果てしなく青い、この空の下で…。)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+vnr-core.workspace = true
+topcat-tcd3.workspace = true
+overflow-adv2.workspace = true
+mpeg1.workspace = true
+encoding_rs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

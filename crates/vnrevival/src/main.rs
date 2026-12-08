@@ -27,7 +27,7 @@ use vnr_core::{
 };
 
 /// Mixer channels opened for every game.
-const MIXER_CHANNELS: usize = 8;
+const MIXER_CHANNELS: usize = 16;
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -92,7 +92,11 @@ struct RunArgs {
 
 /// Every backend, in detection order.
 fn backends() -> Vec<Box<dyn Backend>> {
-    vec![Box::new(vnr_adv2::Adv2), Box::new(vnr_lpp::Lpp)]
+    vec![
+        Box::new(vnr_adv2::Adv2),
+        Box::new(vnr_lpp::Lpp),
+        Box::new(vnr_tcd3::Tcd3),
+    ]
 }
 
 fn main() -> ExitCode {

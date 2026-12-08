@@ -16,6 +16,7 @@ serde_json.workspace = true
 chrono.workspace = true
 fast_image_resize.workspace = true
 rustysynth.workspace = true
+lewton.workspace = true
 
 [lints]
 workspace = true

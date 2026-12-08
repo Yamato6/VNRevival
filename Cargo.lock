@@ -102,6 +102,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
+name = "byteorder"
+version = "1.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816"
+
+[[package]]
 name = "cc"
 version = "1.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -355,7 +361,7 @@ dependencies = [
 [[package]]
 name = "indeo"
 version = "0.1.0"
-source = "git+https://github.com/Yamato6/VNTools-rs#ec7849560c639dbfa87e9b0156f657a627a9be08"
+source = "git+https://github.com/Yamato6/VNTools-rs#3526515f310dfd79f09c4d72ee77c260f9f7b47a"
 dependencies = [
  "thiserror",
 ]
@@ -391,6 +397,17 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "lewton"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "777b48df9aaab155475a83a7df3070395ea1ac6902f5cd062b8f2b028075c030"
+dependencies = [
+ "byteorder",
+ "ogg",
+ "tinyvec",
 ]
 
 [[package]]
@@ -438,12 +455,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "mpeg1"
+version = "0.1.0"
+source = "git+https://github.com/Yamato6/VNTools-rs#3526515f310dfd79f09c4d72ee77c260f9f7b47a"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "num-traits"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "ogg"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6951b4e8bf21c8193da321bcce9c9dd2e13c858fe078bf9054a288b419ae5d6e"
+dependencies = [
+ "byteorder",
 ]
 
 [[package]]
@@ -455,7 +489,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 [[package]]
 name = "overflow-adv2"
 version = "0.1.0"
-source = "git+https://github.com/Yamato6/VNTools-rs#ec7849560c639dbfa87e9b0156f657a627a9be08"
+source = "git+https://github.com/Yamato6/VNTools-rs#3526515f310dfd79f09c4d72ee77c260f9f7b47a"
 dependencies = [
  "encoding_rs",
  "thiserror",
@@ -465,7 +499,7 @@ dependencies = [
 [[package]]
 name = "overflow-lpp"
 version = "0.1.0"
-source = "git+https://github.com/Yamato6/VNTools-rs#ec7849560c639dbfa87e9b0156f657a627a9be08"
+source = "git+https://github.com/Yamato6/VNTools-rs#3526515f310dfd79f09c4d72ee77c260f9f7b47a"
 dependencies = [
  "encoding_rs",
  "overflow-adv2",
@@ -693,6 +727,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "tinyvec"
+version = "1.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
+
+[[package]]
 name = "toml"
 version = "1.2.3+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -730,6 +770,18 @@ name = "toml_writer"
 version = "1.2.0+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
+
+[[package]]
+name = "topcat-tcd3"
+version = "0.1.0"
+source = "git+https://github.com/Yamato6/VNTools-rs#3526515f310dfd79f09c4d72ee77c260f9f7b47a"
+dependencies = [
+ "encoding_rs",
+ "mpeg1",
+ "overflow-adv2",
+ "thiserror",
+ "vntools-po",
+]
 
 [[package]]
 name = "ttf-parser"
@@ -781,6 +833,7 @@ dependencies = [
  "ab_glyph",
  "chrono",
  "fast_image_resize",
+ "lewton",
  "png",
  "rustysynth",
  "serde",
@@ -798,6 +851,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "vnr-tcd3"
+version = "0.9.0"
+dependencies = [
+ "encoding_rs",
+ "mpeg1",
+ "overflow-adv2",
+ "serde",
+ "serde_json",
+ "topcat-tcd3",
+ "vnr-core",
+]
+
+[[package]]
 name = "vnrevival"
 version = "0.9.0"
 dependencies = [
@@ -807,6 +873,7 @@ dependencies = [
  "vnr-adv2",
  "vnr-core",
  "vnr-lpp",
+ "vnr-tcd3",
  "windows-sys",
  "winresource",
 ]
@@ -814,7 +881,7 @@ dependencies = [
 [[package]]
 name = "vntools-po"
 version = "0.1.0"
-source = "git+https://github.com/Yamato6/VNTools-rs#ec7849560c639dbfa87e9b0156f657a627a9be08"
+source = "git+https://github.com/Yamato6/VNTools-rs#3526515f310dfd79f09c4d72ee77c260f9f7b47a"
 dependencies = [
  "thiserror",
 ]
