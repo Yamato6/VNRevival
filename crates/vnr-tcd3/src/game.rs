@@ -318,7 +318,15 @@ impl Engine {
             .is_none_or(|f| f.names_inside);
         let narration = msg.speaker == NARRATION;
         let name = (names_inside && !narration).then_some(msg.speaker.as_str());
-        let parts = text::parts(&msg.lines, name, &speaker);
+        let mut parts = text::parts(&msg.lines, name, &speaker);
+        // A message that ends with `@LF` waits for a page: the next one
+        // starts on a new page (`Msg_Build` keeps the window's text only
+        // after `END`).
+        if msg.page_break
+            && let Some(last) = parts.last_mut()
+        {
+            last.wait = Wait::Page;
+        }
         let entry = Entry {
             speaker: (!narration).then(|| msg.speaker.clone()),
             text: text::plain(&msg.lines),
@@ -351,6 +359,7 @@ impl Engine {
         }
         self.messages_shown += 1;
         entry.new_page = self.clear_next || !self.window_open || self.page.is_empty();
+
         entry.event = self.window_mode == WindowMode::Event;
         self.history.push_back(entry);
         while self.history.len() > HISTORY_LIMIT {
@@ -2617,8 +2626,18 @@ mod tests {
         let mut ends = Vec::new();
         let mut next = seasons.iter();
         let mut last_scene = String::new();
+        let mut last_chars = 0;
         for n in 1..2_000_000u64 {
             game.e.frame = n;
+            // The side window's pages fit it, as the original's must (it
+            // stops with an error otherwise): 13 lines of 17 characters.
+            let chars = game.e.page.chars();
+            if chars != last_chars && game.e.window_mode == WindowMode::Normal {
+                let lines =
+                    window::layout(&mut game.e.font, &game.e.page, 22.0, 400.0, false).lines;
+                assert!(lines <= 13, "{lines} lines in {}", game.e.scene_name);
+            }
+            last_chars = chars;
             match &game.e.mode {
                 Mode::Choice { choices: c, .. } => {
                     // Searches loop until the right place is picked: vary
@@ -3244,14 +3263,16 @@ mod tests {
             |g| matches!(g.e.mode, Mode::Choice { .. })
         ));
         run_until(&mut game, &mut canvas, &mixer, 2, |_| vec![], |_| false);
+        // After the text and a blank column, two columns apart.
         let rows = game.choice_rows(2);
         assert_eq!(rows[0].1, 56);
         assert_eq!(rows[0].0 - rows[1].0, 60);
+        let layout = window::layout(&mut game.e.font, &game.e.page, size, along, true);
+        assert_eq!(rows[0].0, 745 - 30 * (layout.lines as i32 + 1));
+        shot(&canvas, "tcd3_vertical_choice.png");
         // On an empty page they start in the first column.
         game.e.page.clear();
         assert_eq!(game.choice_rows(1)[0], (745, 56, 30, 416));
-        run_until(&mut game, &mut canvas, &mixer, 2, |_| vec![], |_| false);
-        shot(&canvas, "tcd3_vertical_choice.png");
     }
 
     #[test]
