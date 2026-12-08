@@ -10,8 +10,13 @@
 //! A frame is a picture (drawn at the window opacity the player chose)
 //! and a text window over it, which lays characters out from an origin
 //! with a fixed pitch and moves to the next line when the next one does
-//! not fit. Small kana and closing punctuation only need half the pitch
-//! to stay on the line (`0x419a70`, table `0x44d06c`).
+//! not fit. A character stays on the line while there is room for it and
+//! one more; small kana and closing punctuation only need room for
+//! themselves (`0x419a70`, table `0x44d06c`).
+//!
+//! The vertical frames (`NOR2`, `REC2`) write top to bottom in columns
+//! from right to left, with the Windows `@` font (`0x425b30`): ruby goes
+//! on the right of its column, the emphasis dots too (`Msg_DrawStep`).
 
 use std::collections::HashMap;
 
@@ -42,8 +47,10 @@ pub const BASE_SIZE: f32 = 22.0;
 /// case `0x0F`), for a 22-pixel font.
 const RUBY_SIZE: f32 = 10.0;
 const RUBY_RISE: f32 = 9.0;
-/// Emphasis dots: the font's `・` 16 pixels up (case `0x10`).
+/// Emphasis dots: the font's `・` 16 pixels up (case `0x10`); in a
+/// column, 18 pixels high.
 const DOT_RISE: f32 = 16.0;
+const DOT_SIZE: f32 = 18.0;
 
 /// Characters that may hang past the end of a line (half a pitch).
 const HALF: &str = "、。，．・：；？！ー」』）］｝〕〉》】～…‥っゃゅょァィゥェォッャュョぁぃぅぇぉ";
@@ -70,8 +77,10 @@ pub struct FontDef {
 /// `SET_LINE`: directions (0 +x, 1 −x, 2 +y, 3 −y), pitches and origin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LineDef {
-    pub chars: i32,
-    pub lines: i32,
+    /// The way the characters of a line go.
+    pub char_dir: i32,
+    /// The way the lines go.
+    pub line_dir: i32,
     /// Negative: absolute pixels; otherwise added to the font size.
     pub char_pitch: i32,
     pub line_pitch: i32,
@@ -84,8 +93,9 @@ impl LineDef {
         if v < 0 { -v as f32 } else { size + v as f32 }
     }
 
+    /// Whether the characters go down (and the lines across).
     pub fn vertical(&self) -> bool {
-        self.chars >= 2
+        self.char_dir >= 2
     }
 }
 
@@ -252,8 +262,8 @@ impl Ui {
                         ui.lines.insert(
                             id(&a, 0),
                             LineDef {
-                                chars: int(&a, 1),
-                                lines: int(&a, 2),
+                                char_dir: int(&a, 1),
+                                line_dir: int(&a, 2),
                                 char_pitch: int(&a, 3),
                                 line_pitch: int(&a, 4),
                                 x: int(&a, 5),
@@ -398,11 +408,15 @@ impl Frame<'_> {
         (char_pitch, line_pitch.max(line_height))
     }
 
-    /// The room for lines: across the lines, and along them.
+    /// The room for lines: across the lines (as many lines fit as line
+    /// pitches go in it), and along them.
     pub fn room(&self) -> (f32, f32) {
         if self.line.vertical() {
+            // Columns go left from the origin while the next one starts
+            // inside the window (`0x419c90`).
+            let pitch = LineDef::pitch(self.line.line_pitch, self.font.size);
             (
-                (self.window.w - self.window.w.min(self.line.x)) as f32,
+                self.line.x as f32 + pitch,
                 (self.window.h - self.line.y) as f32,
             )
         } else {
@@ -445,10 +459,18 @@ pub struct Layout {
 }
 
 /// Lays `page` out in lines `width` long, for text of `size` pixels
-/// (the window's own size is [`BASE_SIZE`]). Each character takes its
-/// width in `font`; a character that does not fit starts a new line,
-/// unless it may hang (`HALF`) and half of it fits.
-pub fn layout(font: &mut Font, page: &Page, size: f32, width: f32) -> Layout {
+/// (the window's own size is [`BASE_SIZE`]), across or (`vertical`) down.
+/// Each character takes its width in `font` (its height in a column); a
+/// character starts a new line unless there is room for it and one more,
+/// or for itself if it may hang (`HALF`).
+pub fn layout(font: &mut Font, page: &Page, size: f32, width: f32, vertical: bool) -> Layout {
+    let measure = |font: &mut Font, text: &str, size: f32| {
+        if vertical {
+            font.measure_column(text, size)
+        } else {
+            font.measure(text, size)
+        }
+    };
     let mut out = Layout {
         items: Vec::new(),
         lines: 1,
@@ -482,11 +504,11 @@ pub fn layout(font: &mut Font, page: &Page, size: f32, width: f32) -> Layout {
                     let mut run_x = x;
                     let mut run_first = at;
                     for c in text.chars() {
-                        let advance = font.measure(c.encode_utf8(&mut [0; 4]), cur);
+                        let advance = measure(font, c.encode_utf8(&mut [0; 4]), cur);
                         let need = if HALF.contains(c) {
-                            advance / 2.0
-                        } else {
                             advance
+                        } else {
+                            advance * 2.0
                         };
                         if x > 0.0 && x + need > width {
                             if !run.is_empty() {
@@ -515,7 +537,7 @@ pub fn layout(font: &mut Font, page: &Page, size: f32, width: f32) -> Layout {
                     }
                 }
                 Span::Ruby { text, .. } | Span::Dots(text) if !text.is_empty() => {
-                    let advance = font.measure(text, cur);
+                    let advance = measure(font, text, cur);
                     if x > 0.0 && x + advance > width {
                         line += 1;
                         x = 0.0;
@@ -550,6 +572,8 @@ pub struct Look {
     pub outline: bool,
     /// White text, whatever the speaker (high contrast).
     pub plain: bool,
+    /// In columns, right to left: the origin is the top-left of the first.
+    pub vertical: bool,
 }
 
 /// Draws the first `shown` characters of `layout` with the top-left of
@@ -586,6 +610,14 @@ pub fn draw(
         }
         let count = (shown - p.first).min(p.text.chars().count());
         let text: String = p.text.chars().take(count).collect();
+        if look.vertical {
+            // Larger text keeps the column's middle.
+            let x = origin.0 - p.line as f32 * look.line_pitch + (look.size - p.size) / 2.0;
+            let y = origin.1 + p.x;
+            surface.text_column(font, x, y, &text, style(p, p.size));
+            draw_column_marks(surface, font, p, &text, (x, y), scale, style(p, p.size));
+            continue;
+        }
         let x = origin.0 + p.x;
         let top = origin.1 + p.line as f32 * look.line_pitch;
         // Larger text keeps its baseline with the line's.
@@ -627,6 +659,54 @@ pub fn draw(
                     );
                     dx += w;
                 }
+            }
+        }
+    }
+}
+
+/// The ruby or the emphasis dots of a run in a column, on its right
+/// (`Msg_DrawStep` cases `0x0F`, `0x10`, with the column fonts).
+fn draw_column_marks(
+    surface: &mut Surface,
+    font: &mut Font,
+    p: &Placed,
+    text: &str,
+    (x, y): (f32, f32),
+    scale: f32,
+    style: TextStyle,
+) {
+    match &p.kind {
+        Kind::Plain => {}
+        Kind::Ruby(reading) => {
+            let size = RUBY_SIZE * scale;
+            let base = font.measure_column(&p.text, p.size);
+            let n = reading.chars().count() as f32;
+            let total = size * n;
+            let (start, step) = if total < base {
+                let gap = (base - total) / (n + 1.0);
+                (y + gap, size + gap)
+            } else {
+                (y + (base - total) / 2.0, size)
+            };
+            // One pixel inside the column's right edge.
+            let rx = x + p.size - scale;
+            for (i, c) in reading.chars().enumerate() {
+                let s = c.to_string();
+                let style = TextStyle { size, ..style };
+                surface.text_column(font, rx, start + step * i as f32, &s, style);
+            }
+        }
+        Kind::Dots => {
+            // An 18-pixel `・` 4 pixels left of the column's right edge,
+            // in the middle of each character.
+            let size = DOT_SIZE * scale;
+            let mut cy = y;
+            for c in text.chars() {
+                let h = font.measure_column(c.encode_utf8(&mut [0; 4]), p.size);
+                let style = TextStyle { size, ..style };
+                let dx = x + p.size - 4.0 * scale;
+                surface.text_column(font, dx, cy + (h - size) / 2.0, "・", style);
+                cy += h;
             }
         }
     }
@@ -684,7 +764,12 @@ mod tests {
         let event = ui.frame(3).unwrap();
         assert!(!event.style.keep);
         assert_eq!(event.room(), (92.0, 654.0));
-        assert!(ui.frame(2).unwrap().line.vertical());
+        let nor2 = ui.frame(2).unwrap();
+        assert!(nor2.line.vertical());
+        // The first column at x 745, 13 columns of 17 characters.
+        assert_eq!(nor2.origin(), (745.0, 56.0));
+        assert_eq!(nor2.room(), (413.0, 406.0));
+        assert!(ui.frame(5).unwrap().line.vertical());
         assert_eq!(ui.speaker("雨音").color, [255, 195, 255]);
         assert_eq!(ui.speaker("ＭＥＳ").shadow, [60, 60, 60]);
         assert_eq!(ui.names.len(), 93);

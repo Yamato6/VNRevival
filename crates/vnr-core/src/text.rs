@@ -5,11 +5,16 @@
 //! Japanese text has no spaces, so wrapping is per character, with the
 //! usual rule that closing punctuation never starts a line. Text with
 //! spaces (a translation) wraps between words.
+//!
+//! Text can also be written in columns, top to bottom, the way the
+//! Windows `@` fonts write it: full-width characters stand upright in
+//! their vertical forms (the font's `vert` substitutions), the rest lie on
+//! their side, turned a quarter clockwise.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use ab_glyph::{Font as _, FontVec, PxScale, VariableFont, point};
+use ab_glyph::{Font as _, FontVec, GlyphId, PxScale, VariableFont, point};
 use serde::{Deserialize, Serialize};
 
 use crate::gfx::{Canvas, Color};
@@ -289,12 +294,26 @@ struct Glyph {
     advance: f32,
 }
 
+/// A glyph for a column: its mask placed from the top-left of its cell
+/// (a square one em wide), and how far down the next one goes.
+struct ColumnGlyph {
+    mask: Option<(u32, u32, Vec<u8>)>,
+    dx: i32,
+    dy: i32,
+    advance: f32,
+}
+
 /// A loaded font with a cache of rasterised glyphs.
 pub struct Font {
     regular: FontVec,
     /// The bold weight of a variable font.
     bold: Option<FontVec>,
     cache: HashMap<(char, u32, bool), Glyph>,
+    column_cache: HashMap<(char, u32, bool), ColumnGlyph>,
+    /// The vertical forms (`vert`/`vrt2`), glyph to glyph.
+    vertical: HashMap<u16, u16>,
+    /// The top of the em box above the baseline, in font units.
+    em_top: f32,
 }
 
 impl std::fmt::Debug for Font {
@@ -342,10 +361,17 @@ impl Font {
         } else {
             None
         };
+        let (vertical, em_top) = match ttf_parser::Face::parse(bytes, index) {
+            Ok(face) => (vertical_forms(&face), em_top(&face)),
+            Err(_) => (HashMap::new(), regular.ascent_unscaled()),
+        };
         Ok(Self {
             regular,
             bold,
             cache: HashMap::new(),
+            column_cache: HashMap::new(),
+            vertical,
+            em_top,
         })
     }
 
@@ -369,6 +395,19 @@ impl Font {
             .or_insert_with(|| rasterize(font, c, size))
     }
 
+    fn column_glyph(&mut self, c: char, size: f32, bold: bool) -> &ColumnGlyph {
+        let bold = bold && self.bold.is_some();
+        let font = match (&self.bold, bold) {
+            (Some(b), true) => b,
+            _ => &self.regular,
+        };
+        let em_top = self.em_top * size / font.units_per_em().unwrap_or(1000.0);
+        let vertical = &self.vertical;
+        self.column_cache
+            .entry((c, size.to_bits(), bold))
+            .or_insert_with(|| column_glyph(font, vertical, em_top, c, size))
+    }
+
     /// Distance from the top of a line to its baseline.
     pub fn ascent(&self, size: f32) -> f32 {
         self.regular.ascent_unscaled() * size / self.units_per_em()
@@ -378,6 +417,13 @@ impl Font {
     pub fn measure(&mut self, text: &str, size: f32) -> f32 {
         text.chars()
             .map(|c| self.glyph(c, size, false).advance)
+            .sum()
+    }
+
+    /// Height of a single column of text.
+    pub fn measure_column(&mut self, text: &str, size: f32) -> f32 {
+        text.chars()
+            .map(|c| self.column_glyph(c, size, false).advance)
             .sum()
     }
 
@@ -464,6 +510,54 @@ impl Font {
     ) -> f32 {
         let step = step.max(1);
         let baseline = y + self.ascent(style.size);
+        let passes = self.passes(style);
+        let mut pen = x;
+        for c in text.chars() {
+            let glyph = self.glyph(c, style.size, style.bold);
+            if let Some((w, h, mask)) = &glyph.mask {
+                let gx = (pen + glyph.left as f32).round() as i32;
+                let gy = (baseline - glyph.top as f32).round() as i32;
+                for &(ox, oy, color) in &passes {
+                    canvas.draw_mask(*w, *h, mask, gx + ox * step, gy + oy * step, color);
+                }
+            }
+            pen += glyph.advance;
+        }
+        pen
+    }
+
+    /// Draws one column, top to bottom, in a cell `style.size` wide with
+    /// its top-left corner at `(x, y)`; returns the pen position under the
+    /// last character. `step` is as in [`Font::draw_line_with_step`].
+    pub fn draw_column_with_step(
+        &mut self,
+        canvas: &mut Canvas,
+        x: f32,
+        y: f32,
+        text: &str,
+        style: TextStyle,
+        step: i32,
+    ) -> f32 {
+        let step = step.max(1);
+        let passes = self.passes(style);
+        let mut pen = y;
+        for c in text.chars() {
+            let glyph = self.column_glyph(c, style.size, style.bold);
+            if let Some((w, h, mask)) = &glyph.mask {
+                let gx = x.round() as i32 + glyph.dx;
+                let gy = pen.round() as i32 + glyph.dy;
+                for &(ox, oy, color) in &passes {
+                    canvas.draw_mask(*w, *h, mask, gx + ox * step, gy + oy * step, color);
+                }
+            }
+            pen += glyph.advance;
+        }
+        pen
+    }
+
+    /// The shadow or outline passes and the text itself: offsets in steps,
+    /// and colours.
+    fn passes(&self, style: TextStyle) -> Vec<(i32, i32, Color)> {
         let fake_bold = style.bold && self.bold.is_none();
         let mut passes: Vec<(i32, i32, Color)> = Vec::new();
         if let Some(shadow) = style.shadow {
@@ -487,35 +581,164 @@ impl Font {
         if fake_bold {
             passes.push((1, 0, style.color));
         }
-        let mut pen = x;
-        for c in text.chars() {
-            let glyph = self.glyph(c, style.size, style.bold);
-            if let Some((w, h, mask)) = &glyph.mask {
-                let gx = (pen + glyph.left as f32).round() as i32;
-                let gy = (baseline - glyph.top as f32).round() as i32;
-                for &(ox, oy, color) in &passes {
-                    canvas.draw_mask(*w, *h, mask, gx + ox * step, gy + oy * step, color);
+        passes
+    }
+}
+
+/// The single substitutions of the font's `vert` and `vrt2` features.
+fn vertical_forms(face: &ttf_parser::Face) -> HashMap<u16, u16> {
+    use ttf_parser::gsub::{SingleSubstitution, SubstitutionSubtable};
+    use ttf_parser::opentype_layout::Coverage;
+    let mut map = HashMap::new();
+    let Some(gsub) = face.tables().gsub else {
+        return map;
+    };
+    for feature in gsub.features {
+        if &feature.tag.to_bytes() != b"vert" && &feature.tag.to_bytes() != b"vrt2" {
+            continue;
+        }
+        for index in feature.lookup_indices {
+            let Some(lookup) = gsub.lookups.get(index) else {
+                continue;
+            };
+            for sub in lookup.subtables.into_iter::<SubstitutionSubtable>() {
+                let SubstitutionSubtable::Single(single) = sub else {
+                    continue;
+                };
+                let covered: Vec<(u16, u16)> = match single.coverage() {
+                    Coverage::Format1 { glyphs } => glyphs
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, g)| (g.0, i as u16))
+                        .collect(),
+                    Coverage::Format2 { records } => records
+                        .into_iter()
+                        .flat_map(|r| {
+                            (r.start.0..=r.end.0).map(move |g| (g, r.value + (g - r.start.0)))
+                        })
+                        .collect(),
+                };
+                for (glyph, i) in covered {
+                    let to = match single {
+                        SingleSubstitution::Format1 { delta, .. } => {
+                            Some(glyph.wrapping_add_signed(delta))
+                        }
+                        SingleSubstitution::Format2 { substitutes, .. } => {
+                            substitutes.get(i).map(|g| g.0)
+                        }
+                    };
+                    if let Some(to) = to {
+                        map.entry(glyph).or_insert(to);
+                    }
                 }
             }
-            pen += glyph.advance;
         }
-        pen
+    }
+    map
+}
+
+/// The top of the em box above the baseline: the font's ascent, in
+/// proportion to its descent.
+fn em_top(face: &ttf_parser::Face) -> f32 {
+    let (ascent, descent) = match (face.typographic_ascender(), face.typographic_descender()) {
+        (Some(a), Some(d)) if a > d => (a, d),
+        _ => (face.ascender(), face.descender()),
+    };
+    let height = f32::from(ascent) - f32::from(descent);
+    if height <= 0.0 {
+        return f32::from(face.units_per_em()) * 0.88;
+    }
+    f32::from(ascent) * f32::from(face.units_per_em()) / height
+}
+
+/// Whether a character stands upright in a column: what Shift JIS writes
+/// with two bytes (everything from U+2000 on but the half-width forms).
+fn upright(c: char) -> bool {
+    c >= '\u{2000}' && !matches!(c, '\u{FF61}'..='\u{FFDC}' | '\u{FFE8}'..='\u{FFEE}')
+}
+
+/// Characters turned on their side when the font has no vertical form.
+const TURNED: &str = "ー～〜―‐－—…‥（）「」『』【】〔〕〈〉《》［］｛｝＝→←";
+/// Characters moved to the top right when the font has no vertical form.
+const RAISED: &str = "、。，．";
+const SMALL: &str = "ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ";
+
+fn column_glyph(
+    font: &FontVec,
+    vertical: &HashMap<u16, u16>,
+    em_top: f32,
+    c: char,
+    size: f32,
+) -> ColumnGlyph {
+    let id = font.glyph_id(c);
+    let form = vertical.get(&id.0).copied();
+    let turned = !upright(c) || (form.is_none() && TURNED.contains(c));
+    let (mask, left, top, advance) = rasterize_id(font, GlyphId(form.unwrap_or(id.0)), size);
+    if turned {
+        // A quarter turn clockwise: the em box's top on the cell's right.
+        let Some((w, h, mask)) = mask else {
+            return ColumnGlyph {
+                mask: None,
+                dx: 0,
+                dy: 0,
+                advance,
+            };
+        };
+        let mut turned = vec![0u8; mask.len()];
+        for j in 0..h {
+            for i in 0..w {
+                let (ti, tj) = (h - 1 - j, i);
+                turned[(tj * h + ti) as usize] = mask[(j * w + i) as usize];
+            }
+        }
+        let base = size - em_top;
+        return ColumnGlyph {
+            mask: Some((h, w, turned)),
+            dx: (base + top as f32 - h as f32).round() as i32,
+            dy: left,
+            advance: if upright(c) { size } else { advance },
+        };
+    }
+    let (mut dx, mut dy) = ((size - advance) / 2.0 + left as f32, em_top - top as f32);
+    if form.is_none() {
+        if RAISED.contains(c) {
+            dx += size * 0.6;
+            dy -= size * 0.6;
+        } else if SMALL.contains(c) {
+            dx += size * 0.1;
+            dy -= size * 0.1;
+        }
+    }
+    ColumnGlyph {
+        mask,
+        dx: dx.round() as i32,
+        dy: dy.round() as i32,
+        advance: size,
     }
 }
 
 /// Rasterises one character at `size` pixels per em.
 fn rasterize(font: &FontVec, c: char, size: f32) -> Glyph {
+    let (mask, left, top, advance) = rasterize_id(font, font.glyph_id(c), size);
+    Glyph {
+        mask,
+        left,
+        top,
+        advance,
+    }
+}
+
+/// A coverage mask, if the glyph has one.
+type Mask = Option<(u32, u32, Vec<u8>)>;
+
+/// Rasterises one glyph at `size` pixels per em: its mask, left bearing,
+/// top above the baseline and advance.
+fn rasterize_id(font: &FontVec, id: GlyphId, size: f32) -> (Mask, i32, i32, f32) {
     let upem = font.units_per_em().unwrap_or(1000.0);
-    let id = font.glyph_id(c);
     let advance = font.h_advance_unscaled(id) * size / upem;
     // ab_glyph scales by the font's height (ascent − descent), not the em.
     let scale = PxScale::from(size * font.height_unscaled() / upem);
-    let empty = Glyph {
-        mask: None,
-        left: 0,
-        top: 0,
-        advance,
-    };
+    let empty = (None, 0, 0, advance);
     let Some(outlined) = font.outline_glyph(id.with_scale_and_position(scale, point(0.0, 0.0)))
     else {
         return empty;
@@ -531,12 +754,12 @@ fn rasterize(font: &FontVec, c: char, size: f32) -> Glyph {
             mask[(y * w + x) as usize] = (coverage * 255.0).round().clamp(0.0, 255.0) as u8;
         }
     });
-    Glyph {
-        mask: Some((w, h, mask)),
-        left: bounds.min.x as i32,
-        top: -bounds.min.y as i32,
+    (
+        Some((w, h, mask)),
+        bounds.min.x as i32,
+        -bounds.min.y as i32,
         advance,
-    }
+    )
 }
 
 #[cfg(test)]
@@ -549,6 +772,30 @@ mod tests {
         let (path, index) = find_system_font(FontFamily::Gothic)
             .or_else(|| find_system_font(FontFamily::Mincho))?;
         Font::load(&path, index).ok()
+    }
+
+    #[test]
+    fn writes_columns_in_vertical_forms() {
+        let Some(mut font) = any_font() else {
+            eprintln!("no Japanese font installed, skipping");
+            return;
+        };
+        let size = 20.0;
+        // Every full-width character takes one em down the column.
+        assert_eq!(font.measure_column("あ「ー」。", size), size * 5.0);
+        // The brackets and the long vowel mark have vertical forms.
+        for c in ['「', 'ー', '、'] {
+            let id = font.regular.glyph_id(c).0;
+            assert!(font.vertical.contains_key(&id), "{c} has no vertical form");
+        }
+        // The vertical full stop sits at the top right of its cell.
+        let stop = font.column_glyph('。', size, false);
+        assert!(stop.dx >= 10 && stop.dy < 10, "{} {}", stop.dx, stop.dy);
+        // Latin letters lie on their side: wider than tall.
+        let h = font.column_glyph('H', size, false);
+        let (w, hh, _) = h.mask.as_ref().unwrap();
+        assert!(hh < w, "{w}x{hh}");
+        assert!(upright('あ') && upright('…') && !upright('A') && !upright('ｱ'));
     }
 
     #[test]

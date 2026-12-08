@@ -326,6 +326,38 @@ impl<'a> Surface<'a> {
         ));
         end
     }
+
+    /// One column of text, top to bottom, in a cell `style.size` wide with
+    /// its top-left corner at `(x, y)`. Returns the pen position under it.
+    pub fn text_column(
+        &mut self,
+        font: &mut Font,
+        x: f32,
+        y: f32,
+        text: &str,
+        style: TextStyle,
+    ) -> f32 {
+        let (sx, sy) = (self.sx, self.sy);
+        let size = style.size;
+        let style = TextStyle {
+            size: size * sx,
+            ..style
+        };
+        let step = sx.round().max(1.0) as i32;
+        let real_x = self.ox + x * sx;
+        let real_y = self.oy + y * sy;
+        let end = (font.draw_column_with_step(self.canvas, real_x, real_y, text, style, step)
+            - self.oy)
+            / sy;
+        // The column's box, with room for turned glyphs and the shadow.
+        self.touch(Rect::new(
+            x.floor() as i32 - 4,
+            y.floor() as i32 - 2,
+            (size * 1.5).ceil() as u32 + 6,
+            (end - y).ceil().max(0.0) as u32 + 6,
+        ));
+        end
+    }
 }
 
 /// How an item looks.

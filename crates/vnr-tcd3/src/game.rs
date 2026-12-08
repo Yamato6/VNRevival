@@ -100,8 +100,11 @@ pub enum WindowMode {
 }
 
 impl WindowMode {
-    fn frame(self) -> usize {
+    /// The frame shown, with the side window written vertically or not
+    /// (setting 16).
+    fn frame(self, vertical: bool) -> usize {
         match self {
+            WindowMode::Normal if vertical => 2,
             WindowMode::Normal => 1,
             WindowMode::Event => 3,
         }
@@ -311,7 +314,7 @@ impl Engine {
         let speaker = self.ui.speaker(&msg.speaker);
         let names_inside = self
             .ui
-            .frame(self.window_mode.frame())
+            .frame(self.window_mode.frame(self.options.vertical))
             .is_none_or(|f| f.names_inside);
         let narration = msg.speaker == NARRATION;
         let name = (names_inside && !narration).then_some(msg.speaker.as_str());
@@ -380,7 +383,7 @@ impl Engine {
     /// Whether the current window keeps its page at the end of a message.
     fn keeps_page(&self) -> bool {
         self.ui
-            .frame(self.window_mode.frame())
+            .frame(self.window_mode.frame(self.options.vertical))
             .is_some_and(|f| f.style.keep)
     }
 
@@ -1202,11 +1205,7 @@ impl Game {
     fn rec_page(&mut self, n: usize) -> Option<RecPage> {
         let range = self.rec_pages().get(n)?.clone();
         let event = self.e.history[range.start].event;
-        let frame = if event {
-            rec::FRAME_BOTTOM
-        } else {
-            rec::FRAME_SIDE
-        };
+        let frame = rec::frame(event, self.e.options.vertical);
         let (color, shadow) = self.e.ui.frame(frame).map_or(([200; 3], [100; 3]), |f| {
             (f.font.color, f.font.shadow_color)
         });
@@ -1290,11 +1289,7 @@ impl Game {
             .get(rec.page)
             .is_some_and(|r| self.e.history[r.start].event);
         let e = &mut self.e;
-        let frame = if event {
-            rec::FRAME_BOTTOM
-        } else {
-            rec::FRAME_SIDE
-        };
+        let frame = rec::frame(event, e.options.vertical);
         if let Some(pic) = e.ui.frame(frame).and_then(|f| f.picture).cloned()
             && let Some(sprite) = e.assets.picture(&pic.file)
         {
@@ -1329,14 +1324,16 @@ impl Game {
             return;
         };
         let e = &mut self.e;
-        let (frame_no, voice_width) = if event {
-            (rec::FRAME_BOTTOM, rec::VOICE_WIDTH_BOTTOM)
+        let frame_no = rec::frame(event, e.options.vertical);
+        let voice_width = if event {
+            rec::VOICE_WIDTH_BOTTOM
         } else {
-            (rec::FRAME_SIDE, rec::VOICE_WIDTH_SIDE)
+            rec::VOICE_WIDTH_SIDE
         };
         let Some(frame) = e.ui.frame(frame_no) else {
             return;
         };
+        let vertical = frame.line.vertical();
         let size = e.player.text_px();
         let (_, line_pitch) = frame.pitches(size, e.player.line_height(size));
         let (_, along) = frame.room();
@@ -1346,8 +1343,9 @@ impl Game {
             shadow: e.player.outline != Outline::Off,
             outline: e.player.outline == Outline::Outline,
             plain: false,
+            vertical,
         };
-        let layout = window::layout(&mut e.font, &page, size, along);
+        let layout = window::layout(&mut e.font, &page, size, along, vertical);
         let origin = frame.origin();
         window::draw(surface, &mut e.font, &layout, origin, usize::MAX, look);
         // Each voiced message's lines.
@@ -1363,17 +1361,27 @@ impl Game {
             let (Some(first), Some(last)) = (lines.clone().min(), lines.max()) else {
                 continue;
             };
-            let y = origin.1 + first as f32 * line_pitch;
-            let h = (last - first + 1) as f32 * line_pitch;
-            voices.push((
+            let rect = if vertical {
+                // The message's columns, 400 high (`0x410dc0`).
+                let x = origin.0 - last as f32 * line_pitch;
+                let w = (last - first) as f32 * line_pitch + size;
+                (
+                    x as i32 - 6,
+                    origin.1 as i32 - 6,
+                    w as u32 + 12,
+                    voice_width + 6,
+                )
+            } else {
+                let y = origin.1 + first as f32 * line_pitch;
+                let h = (last - first + 1) as f32 * line_pitch;
                 (
                     origin.0 as i32 - 6,
                     y as i32 - 6,
                     voice_width + 6,
                     h as u32 + 6,
-                ),
-                voice.clone(),
-            ));
+                )
+            };
+            voices.push((rect, voice.clone()));
         }
         if let Some(rec) = self.rec.as_mut() {
             rec.voices = voices;
@@ -1629,12 +1637,14 @@ impl Game {
         }
     }
 
-    /// The rows of the choices: (x, y, w, h) on screen.
+    /// The rows of the choices: (x, y, w, h) on screen, columns in the
+    /// vertical window. Each takes two lines (`0x4147e0`).
     fn choice_rows(&mut self, count: usize) -> Vec<(i32, i32, u32, u32)> {
         let e = &mut self.e;
-        let Some(frame) = e.ui.frame(e.window_mode.frame()) else {
+        let Some(frame) = e.ui.frame(e.window_mode.frame(e.options.vertical)) else {
             return Vec::new();
         };
+        let vertical = frame.line.vertical();
         let size = e.player.text_px();
         let (_, pitch) = frame.pitches(size, e.player.line_height(size));
         let (_, along) = frame.room();
@@ -1642,18 +1652,18 @@ impl Game {
         let first = if e.page.is_empty() {
             0
         } else {
-            let lines = window::layout(&mut e.font, &e.page, size, along).lines;
-            // A blank line after the text in the side windows (`0x4147e0`).
+            let lines = window::layout(&mut e.font, &e.page, size, along, vertical).lines;
+            // A blank line after the text in the side windows.
             lines + usize::from(e.window_mode == WindowMode::Normal)
         };
         (0..count)
             .map(|i| {
-                (
-                    ox as i32,
-                    (oy + (first + i) as f32 * pitch) as i32,
-                    416,
-                    pitch as u32,
-                )
+                let line = (first + 2 * i) as f32 * pitch;
+                if vertical {
+                    ((ox - line) as i32, oy as i32, pitch as u32, 416)
+                } else {
+                    (ox as i32, (oy + line) as i32, 416, pitch as u32)
+                }
             })
             .collect()
     }
@@ -1977,7 +1987,7 @@ impl Game {
         }
         // The window's picture and its wait icon.
         if e.window_open && !e.hidden && !e.player.high_contrast && !rec_open {
-            if let Some(frame) = e.ui.frame(e.window_mode.frame()) {
+            if let Some(frame) = e.ui.frame(e.window_mode.frame(e.options.vertical)) {
                 if let Some(pic) = frame.picture
                     && let Some(sprite) = e.assets.picture(&pic.file)
                 {
@@ -2059,9 +2069,10 @@ impl Game {
         if !e.window_open || e.hidden {
             return;
         }
-        let Some(frame) = e.ui.frame(e.window_mode.frame()) else {
+        let Some(frame) = e.ui.frame(e.window_mode.frame(e.options.vertical)) else {
             return;
         };
+        let vertical = frame.line.vertical();
         let size = e.player.text_px();
         let (_, line_pitch) = frame.pitches(size, e.player.line_height(size));
         let (across, along) = frame.room();
@@ -2071,18 +2082,20 @@ impl Game {
             shadow: e.player.outline != Outline::Off,
             outline: e.player.outline == Outline::Outline,
             plain: e.player.high_contrast,
+            vertical,
         };
         let shown = match &e.mode {
             Mode::Message { shown, .. } => *shown,
             _ => usize::MAX,
         };
-        let layout = window::layout(&mut e.font, &e.page, size, along);
+        let layout = window::layout(&mut e.font, &e.page, size, along, vertical);
         let choices = match &e.mode {
             Mode::Choice { choices, hover } => Some((choices.clone(), *hover)),
             _ => None,
         };
         let extra = choices.as_ref().map_or(0, |(c, _)| {
-            c.len() + usize::from(!e.page.is_empty() && e.window_mode == WindowMode::Normal)
+            (2 * c.len()).saturating_sub(1)
+                + usize::from(!e.page.is_empty() && e.window_mode == WindowMode::Normal)
         });
         let fits = (layout.lines + extra) as f32 * line_pitch <= across + 2.0;
         if fits && !e.player.high_contrast {
@@ -2102,14 +2115,18 @@ impl Game {
                         outline: look.outline,
                         bold: false,
                     };
-                    surface.text(&mut e.font, r.0 as f32, r.1 as f32, &c.text, style);
+                    if vertical {
+                        surface.text_column(&mut e.font, r.0 as f32, r.1 as f32, &c.text, style);
+                    } else {
+                        surface.text(&mut e.font, r.0 as f32, r.1 as f32, &c.text, style);
+                    }
                 }
             }
             return;
         }
         // A box that fits: the last lines of the page, and the choices.
         let width = 720.0;
-        let layout = window::layout(&mut e.font, &e.page, size, width);
+        let layout = window::layout(&mut e.font, &e.page, size, width, false);
         let line = e.player.line_height(size);
         let max_lines = ((190.0 - 24.0) / line).floor().max(1.0) as usize;
         let choice_lines = choices.as_ref().map_or(0, |(c, _)| c.len());
@@ -2137,6 +2154,7 @@ impl Game {
         }
         let look = Look {
             line_pitch: line,
+            vertical: false,
             ..look
         };
         window::draw(
@@ -3171,6 +3189,69 @@ mod tests {
         assert!(game.rec.is_some());
         run_until(&mut game, &mut canvas, &mixer, 1, |_| wheel(-1), |_| false);
         assert!(game.rec.is_none());
+    }
+
+    #[test]
+    fn writes_the_side_window_vertically() {
+        let Some(mut game) = open() else { return };
+        let mixer = Mixer::new(sound::CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        game.e.options.vertical = true;
+        game.start(Start::NewGame).unwrap();
+        start_season(&mut game, &mut canvas, &mixer, 1);
+        assert!(run_until(
+            &mut game,
+            &mut canvas,
+            &mixer,
+            20000,
+            |g| { if g.e.frame % 2 == 0 { click() } else { vec![] } },
+            |g| g.e.page.blocks.len() >= 2 && g.e.window_mode == WindowMode::Normal
+        ));
+        let frame = game.e.ui.frame(game.e.window_mode.frame(true)).unwrap();
+        assert_eq!(frame.window.name, "NOR2");
+        let shot = |canvas: &Canvas, name: &str| {
+            if let Some(dir) = std::env::var_os("VNR_SHOT_DIR") {
+                canvas.save_png(&PathBuf::from(dir).join(name)).unwrap();
+            }
+        };
+        shot(&canvas, "tcd3_vertical_window.png");
+        // Columns of at most 17 characters, the names in them.
+        let size = game.e.player.text_px();
+        let (_, along) = frame.room();
+        let layout = window::layout(&mut game.e.font, &game.e.page, size, along, true);
+        assert!(layout.lines >= 2);
+        let first = &layout.items[0];
+        assert_eq!((first.text.as_str(), first.line), ("雨音", 0));
+        // The history writes vertically too.
+        assert!(game.open_history());
+        run_until(&mut game, &mut canvas, &mixer, 2, |_| vec![], |_| false);
+        shot(&canvas, "tcd3_vertical_rec.png");
+        game.rec = None;
+        // The first choice, in columns.
+        game.e.player.skip_unread = true;
+        assert!(run_until(
+            &mut game,
+            &mut canvas,
+            &mixer,
+            200_000,
+            |g| {
+                if g.e.frame % 2 == 0 && !matches!(g.e.mode, Mode::Choice { .. }) {
+                    click()
+                } else {
+                    vec![]
+                }
+            },
+            |g| matches!(g.e.mode, Mode::Choice { .. })
+        ));
+        run_until(&mut game, &mut canvas, &mixer, 2, |_| vec![], |_| false);
+        let rows = game.choice_rows(2);
+        assert_eq!(rows[0].1, 56);
+        assert_eq!(rows[0].0 - rows[1].0, 60);
+        // On an empty page they start in the first column.
+        game.e.page.clear();
+        assert_eq!(game.choice_rows(1)[0], (745, 56, 30, 416));
+        run_until(&mut game, &mut canvas, &mixer, 2, |_| vec![], |_| false);
+        shot(&canvas, "tcd3_vertical_choice.png");
     }
 
     #[test]

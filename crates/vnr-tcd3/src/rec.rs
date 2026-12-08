@@ -23,11 +23,23 @@ pub const BUTTONS: [(&str, Rect); 5] = [
     ("GD\\SYS\\REC_BT_05", (691, 415, 56, 33)),
 ];
 
-/// The backlog frames: side window, bottom window.
+/// The backlog frames: side window (vertical one), bottom window.
 pub const FRAME_SIDE: usize = 4;
+pub const FRAME_SIDE_VERTICAL: usize = 5;
 pub const FRAME_BOTTOM: usize = 6;
+
+/// The frame of a page of the bottom window or not, with the side window
+/// written vertically or not (`0x410dc0`).
+pub fn frame(event: bool, vertical: bool) -> usize {
+    match (event, vertical) {
+        (true, _) => FRAME_BOTTOM,
+        (false, true) => FRAME_SIDE_VERTICAL,
+        (false, false) => FRAME_SIDE,
+    }
+}
+
 /// Width of a voice's frame (`0x410dc0`): 400 in the side window, 640 in
-/// the bottom one.
+/// the bottom one; 400 is the height in the vertical one.
 pub const VOICE_WIDTH_SIDE: u32 = 400;
 pub const VOICE_WIDTH_BOTTOM: u32 = 640;
 

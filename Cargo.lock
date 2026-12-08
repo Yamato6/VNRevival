@@ -838,6 +838,7 @@ dependencies = [
  "rustysynth",
  "serde",
  "serde_json",
+ "ttf-parser",
 ]
 
 [[package]]
