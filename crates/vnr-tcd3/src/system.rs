@@ -95,6 +95,11 @@ pub struct SystemData {
     /// (`Cmd_SC`, `0x413380`, keeps them at `0x4e74ac`).
     #[serde(default)]
     pub scenes_done: Vec<String>,
+    /// Each book's row last saved or loaded on the save screens, as page
+    /// × 10 + row (100 the quick save; the original keeps it in the
+    /// header of `SYSTEM.DAT`).
+    #[serde(default)]
+    pub last_slots: Vec<Option<usize>>,
 }
 
 /// Bytes of [`SystemData::read_lines`]: lines up to `0x3FFFF`.
@@ -102,14 +107,17 @@ pub const READ_LINES_SIZE: usize = 0x8000;
 
 impl Default for SystemData {
     fn default() -> Self {
+        let mut settings = vec![0; 100];
+        crate::config::defaults(&mut settings);
         Self {
-            settings: vec![0; 100],
+            settings,
             sys: vec![0; 50],
             z_flags: vec![0; 10],
             cg_seen: vec![0; 32],
             book: 0,
             read_lines: vec![0; READ_LINES_SIZE],
             scenes_done: Vec::new(),
+            last_slots: Vec::new(),
         }
     }
 }
@@ -126,6 +134,7 @@ impl SystemData {
             book: 0,
             read_lines: s.read_lines.clone(),
             scenes_done: Vec::new(),
+            last_slots: Vec::new(),
         })
     }
 

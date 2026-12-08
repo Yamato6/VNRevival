@@ -921,6 +921,9 @@ impl Shell {
         };
         let event = self.session.update(&mut frame);
         self.game_frame += 1;
+        if let Some(settings) = self.session.changed_settings() {
+            self.set_settings(settings);
+        }
         match event {
             SessionEvent::Continue => {}
             SessionEvent::ToMenu if self.replaying => self.end_replay(),

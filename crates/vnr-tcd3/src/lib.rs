@@ -6,10 +6,14 @@
 
 pub mod assets;
 pub mod cockpit;
+pub mod config;
 pub mod extras;
 pub mod game;
+pub mod movie;
+pub mod rec;
 pub mod scene;
 pub mod screens;
+pub mod sl;
 pub mod sound;
 pub mod system;
 pub mod text;

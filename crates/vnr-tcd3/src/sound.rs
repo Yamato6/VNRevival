@@ -71,6 +71,9 @@ pub struct Sound {
     pub playing: Vec<Option<Playing>>,
     /// Player volumes, 0–256 (music, voice, effects).
     pub volumes: [u16; 3],
+    /// Music and effects drop to 70 % while a voice plays (`0x42baf0`).
+    pub duck: bool,
+    ducked: bool,
 }
 
 impl Sound {
@@ -79,6 +82,8 @@ impl Sound {
             mixer: None,
             playing: vec![None; CHANNELS],
             volumes: [FULL_VOLUME; 3],
+            duck: false,
+            ducked: false,
         }
     }
 
@@ -91,7 +96,12 @@ impl Sound {
     }
 
     fn level(&self, channel: usize, volume: u8) -> u16 {
-        (u32::from(self.player_volume(channel)) * u32::from(volume.min(100)) / 100) as u16
+        let level = u32::from(self.player_volume(channel)) * u32::from(volume.min(100)) / 100;
+        if self.ducked && kind(channel) != Kind::Voice {
+            (level * 70 / 100) as u16
+        } else {
+            level as u16
+        }
     }
 
     /// Whether a channel is sounding.
@@ -162,12 +172,18 @@ impl Sound {
         }
     }
 
-    /// Forgets sounds that ended by themselves (played once).
+    /// Forgets sounds that ended by themselves (played once), and lowers
+    /// or restores the music and effects around a voice.
     pub fn tidy(&mut self) {
         for c in 0..CHANNELS {
             if self.playing[c].as_ref().is_some_and(|p| !p.looping) && !self.busy(c) {
                 self.playing[c] = None;
             }
+        }
+        let ducked = self.duck && self.busy(VOICE);
+        if ducked != self.ducked {
+            self.ducked = ducked;
+            self.set_volumes(self.volumes);
         }
     }
 

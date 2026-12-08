@@ -18,6 +18,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use topcat_tcd3::script::Record;
 use topcat_tcd3::text::DialogueMessage;
+use vnr_core::saves::Slots;
 use vnr_core::ui::Surface;
 use vnr_core::{
     BackendError, Canvas, Clip, Color, FPS, Font, FontChoice, FontFamily, Frame, GalleryEntry,
@@ -27,9 +28,13 @@ use vnr_core::{
 
 use crate::assets::Assets;
 use crate::cockpit::{self, Button};
+use crate::config::{self, Config, Options};
 use crate::extras::{self, Extras};
+use crate::movie::Movie;
+use crate::rec::{self, Rec};
 use crate::scene::{self, Content, DEFAULT_Z, FADE_STEPS, HEIGHT, OO_STEPS, Place, Scene, WIDTH};
 use crate::screens::{self, Action, Title};
+use crate::sl::{self, SaveLoad};
 use crate::sound::{self, Playing, Sound, VOICE};
 use crate::system::System;
 use crate::text::{self, NARRATION, Page, Part, Wait};
@@ -77,6 +82,10 @@ const SEASON_LABELS: [&str; 7] = [
 /// The title's music (`Snd_Play` slot 8, looping).
 const TITLE_MUSIC: &str = "BG_TITLE";
 const TITLE_CHANNEL: usize = 8;
+
+/// The opening movie in the scene list, and the channel of its sound.
+pub const MOVIE_SCENE: &str = "OPENING";
+const MOVIE_CHANNEL: usize = 8;
 
 /// Set while a memory replays (`IF L(S55H) END 10` ends it).
 const REPLAY_FLAG: &str = "S55H";
@@ -152,8 +161,14 @@ enum Mode {
     },
     /// The title (state `0x11`).
     Title(Title),
+    /// The opening movie; a click ends it.
+    Movie,
     Ended(String),
 }
+
+/// A page of the history built again: the page, where each message starts
+/// and its voice, and whether it is the bottom window's.
+type RecPage = (Page, Vec<(usize, Option<String>)>, bool);
 
 /// One message of the history.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,6 +176,15 @@ struct Entry {
     speaker: Option<String>,
     text: String,
     voice: Option<String>,
+    /// The message, to build its page again for the history.
+    #[serde(default)]
+    at: Option<MessageRef>,
+    /// It began a page of the window.
+    #[serde(default)]
+    new_page: bool,
+    /// In the bottom window (`MODE "EVENT"`).
+    #[serde(default)]
+    event: bool,
 }
 
 /// The engine side: assets, what is on screen, and the commands.
@@ -208,6 +232,13 @@ pub struct Engine {
     jump_asked: bool,
     /// A jump runs to the next choice (次の選択までジャンプ).
     jumping: bool,
+    movie: Option<Movie>,
+    /// Whether the movie's sound and clock have started.
+    movie_started: bool,
+    /// The settings of the original's settings screen.
+    options: Options,
+    /// Ctrl is held (skipping that a choice does not end).
+    ctrl: bool,
 }
 
 /// Steps of a transition code (`Arg_LookupCode` tables `0x459cd0`,
@@ -237,12 +268,17 @@ fn frames_for(ms: u64) -> u64 {
 }
 
 impl Engine {
+    /// Music, voice and effect volumes; a channel muted on the settings
+    /// screen is silent.
     fn volumes(&self) -> [u16; 3] {
-        [
-            PlayerSettings::volume(self.player.music),
-            PlayerSettings::volume(self.player.voice),
-            PlayerSettings::volume(self.player.sound),
-        ]
+        let levels = [self.player.music, self.player.voice, self.player.sound];
+        std::array::from_fn(|i| {
+            if self.options.mute[i] {
+                0
+            } else {
+                PlayerSettings::volume(levels[i])
+            }
+        })
     }
 
     fn messages_of(
@@ -284,13 +320,16 @@ impl Engine {
             speaker: (!narration).then(|| msg.speaker.clone()),
             text: text::plain(&msg.lines),
             voice: msg.voice.clone(),
+            at: Some(at),
+            new_page: false,
+            event: false,
         };
         Some((parts, entry))
     }
 
     /// Shows message `at` (`Msg_Show`, `0x4103f0`).
     fn show_message(&mut self, program: &Program, at: MessageRef) {
-        let Some((parts, entry)) = self.message_parts(program, at) else {
+        let Some((parts, mut entry)) = self.message_parts(program, at) else {
             let name = program
                 .codes
                 .get(at.script)
@@ -308,6 +347,8 @@ impl Engine {
             self.sound.play(&mut self.assets, VOICE, voice, false, 100);
         }
         self.messages_shown += 1;
+        entry.new_page = self.clear_next || !self.window_open || self.page.is_empty();
+        entry.event = self.window_mode == WindowMode::Event;
         self.history.push_back(entry);
         while self.history.len() > HISTORY_LIMIT {
             self.history.pop_front();
@@ -354,6 +395,8 @@ impl Engine {
             }
         };
         let skipping = self.skipping;
+        // 画面エフェクト なし: every transition is a cut.
+        let cut = skipping || self.options.no_effects;
         match (record.opcode, record.sub) {
             (op::GL, sub) => {
                 // GLB file, tr, [speed] / GLX, GLG slot, file, tr, [speed],
@@ -367,7 +410,7 @@ impl Engine {
                 let tr = transition(
                     string(&args, rest + 1).unwrap_or("NM"),
                     int(&args, rest + 2),
-                    skipping,
+                    cut,
                 );
                 let (x, y) = (
                     int(&args, rest + 3).unwrap_or(0),
@@ -391,7 +434,7 @@ impl Engine {
                 let tr = transition(
                     string(&args, rest).unwrap_or("NM"),
                     int(&args, rest + 1),
-                    skipping,
+                    cut,
                 );
                 self.scene.hide(place, tr);
                 self.wait_scene();
@@ -409,7 +452,7 @@ impl Engine {
                 };
                 self.close_window();
                 self.scene
-                    .cover(content, transition(code, int(&args, 1), skipping));
+                    .cover(content, transition(code, int(&args, 1), cut));
                 self.wait_scene();
             }
             (op::END, 0) => {
@@ -611,6 +654,16 @@ pub struct Game {
     extras: Extras,
     /// A memory of the extras is playing.
     replaying: bool,
+    /// The original's settings screen, when open.
+    config: Option<Config>,
+    /// The original's history, when open.
+    rec: Option<Rec>,
+    /// The original's save or load screen, when open, and the game's
+    /// picture behind it (for the thumbnail).
+    sl: Option<SaveLoad>,
+    sl_backdrop: Option<Canvas>,
+    /// Settings changed there, for VNRevival to keep.
+    changed_settings: Option<PlayerSettings>,
 }
 
 impl Game {
@@ -665,6 +718,10 @@ impl Game {
             cockpit_hover: None,
             jump_asked: false,
             jumping: false,
+            movie: None,
+            movie_started: false,
+            options: Options::default(),
+            ctrl: false,
         };
         Ok(Self {
             title,
@@ -686,6 +743,11 @@ impl Game {
             title_page: None,
             extras,
             replaying: false,
+            config: None,
+            rec: None,
+            sl: None,
+            sl_backdrop: None,
+            changed_settings: None,
         })
     }
 
@@ -694,6 +756,7 @@ impl Game {
     pub fn set_data_dir(&mut self, dir: Option<PathBuf>) {
         self.system = System::open(dir.as_deref(), &self.root);
         self.data_dir = dir;
+        self.take_options();
     }
 
     /// A fresh machine at `INIT`, its variables defined by running
@@ -773,6 +836,47 @@ impl Game {
         }
     }
 
+    /// Plays the opening movie.
+    fn play_movie(&mut self) -> Result<(), String> {
+        let movie = Movie::open(&self.root)?;
+        self.e.sound.stop_all(0);
+        self.e.movie = Some(movie);
+        self.e.movie_started = false;
+        self.e.mode = Mode::Movie;
+        Ok(())
+    }
+
+    /// One frame of the movie: starts it, shows the picture for its time,
+    /// and ends it when it is over or `stop`.
+    fn movie_frame(&mut self, now: u64, stop: bool) {
+        let e = &mut self.e;
+        let volume = e.volumes()[0];
+        let Some(movie) = e.movie.as_mut() else {
+            e.mode = Mode::Running;
+            return;
+        };
+        let mixer = e.sound.mixer.clone();
+        if !e.movie_started {
+            movie.start(mixer.as_ref(), MOVIE_CHANNEL, volume, now);
+            e.movie_started = true;
+        }
+        let playing = movie.advance(mixer.as_ref(), MOVIE_CHANNEL, now);
+        if playing && !stop {
+            return;
+        }
+        if let Some(mixer) = &mixer {
+            mixer.stop(MOVIE_CHANNEL);
+        }
+        e.movie = None;
+        if self.replaying {
+            e.mode = Mode::Ended(String::new());
+            e.event = Some(SessionEvent::ToMenu);
+        } else {
+            // The start-up goes on to the title.
+            e.mode = Mode::Running;
+        }
+    }
+
     /// Ends a scene jump.
     fn end_jump(&mut self) {
         if self.e.jumping {
@@ -806,15 +910,485 @@ impl Game {
         }
     }
 
+    /// Reads the engine's settings from the settings block.
+    fn take_options(&mut self) {
+        let options = Options::read(&self.system.data.settings);
+        self.e.options = options;
+        self.e.sound.duck = options.duck;
+        let volumes = self.e.volumes();
+        self.e.sound.set_volumes(volumes);
+    }
+
+    /// Opens the original's settings screen (`Vm_Frame` state `0x14`).
+    fn open_config(&mut self, title: bool) {
+        self.e.skipping = false;
+        self.e.cockpit_hover = None;
+        self.config = Some(Config::new(
+            title,
+            &self.system.data.settings,
+            &self.e.player,
+        ));
+    }
+
+    /// The settings screen's frame.
+    fn config_input(&mut self, frame: &Frame<'_>) {
+        let mut input = config::Input::default();
+        for event in frame.input {
+            match *event {
+                InputEvent::MouseMove { x, y } => input.pointer = Some((x, y)),
+                InputEvent::MouseDown {
+                    button: MouseButton::Left,
+                    x,
+                    y,
+                } => {
+                    input.pointer = Some((x, y));
+                    input.press = true;
+                }
+                InputEvent::MouseUp {
+                    button: MouseButton::Left,
+                    x,
+                    y,
+                } => {
+                    input.pointer = Some((x, y));
+                    input.release = true;
+                }
+                InputEvent::MouseDown {
+                    button: MouseButton::Right,
+                    ..
+                }
+                | InputEvent::KeyDown(Key::Escape | Key::Backspace) => input.back = true,
+                InputEvent::Wheel(steps) => input.wheel += steps,
+                _ => {}
+            }
+        }
+        let Some(config) = self.config.as_mut() else {
+            return;
+        };
+        for reply in config.input(input) {
+            self.config_reply(reply, frame.number);
+        }
+    }
+
+    fn config_reply(&mut self, reply: config::Reply, now: u64) {
+        use config::Reply;
+        match reply {
+            Reply::Changed => {
+                let Some(config) = &self.config else { return };
+                let player = config.player.clone();
+                let settings = &mut self.system.data.settings;
+                settings[1..=22].copy_from_slice(&config.values[1..=22]);
+                self.take_options();
+                self.apply(&player);
+                self.changed_settings = Some(player);
+            }
+            Reply::TestEffect => {
+                let e = &mut self.e;
+                e.sound
+                    .play(&mut e.assets, 1, config::TEST_EFFECT, false, 100);
+            }
+            Reply::TestVoice => {
+                let voices = config::TEST_VOICES;
+                let voice = voices[(now as usize) % voices.len()];
+                let e = &mut self.e;
+                e.sound.play(&mut e.assets, VOICE, voice, false, 100);
+            }
+            Reply::Close => {
+                self.config = None;
+                self.system.save();
+            }
+            Reply::ToTitle => {
+                self.config = None;
+                self.system.save();
+                self.e.sound.stop_all(0);
+                if self.universal || self.replaying {
+                    self.e.mode = Mode::Ended(String::new());
+                    self.e.event = Some(SessionEvent::ToMenu);
+                } else if let Err(e) = self.boot(None) {
+                    self.e.mode = Mode::Ended(e);
+                }
+            }
+            Reply::Quit => {
+                self.config = None;
+                self.system.save();
+                self.e.event = Some(SessionEvent::Quit);
+            }
+        }
+    }
+
+    /// Opens the original's save or load screen (`Vm_Frame` state
+    /// `0x15`): over the game, or over the title by the book.
+    fn open_sl(&mut self, saving: bool, title: bool) {
+        let book = self.system.data.book.min(crate::system::BOOKS - 1);
+        let origin = if title {
+            let (x, y) = screens::BOOK_AT[book];
+            (x + sl::TITLE_OFFSET.0, y + sl::TITLE_OFFSET.1)
+        } else {
+            sl::GAME_AT
+        };
+        let mark = self.system.data.mark(book) as usize;
+        let last = self.system.data.last_slots.get(book).copied().flatten();
+        let e = &mut self.e;
+        e.skipping = false;
+        e.jumping = false;
+        e.cockpit_hover = None;
+        if e.auto {
+            e.event = Some(SessionEvent::ToggleAuto);
+        }
+        self.sl_backdrop = None;
+        self.sl = Some(SaveLoad::new(saving, book, origin, mark, last, !title));
+        self.read_sl_page();
+    }
+
+    fn slots(&self) -> Option<Slots> {
+        self.data_dir.clone().map(Slots::new)
+    }
+
+    /// The thumbnail of `slot`, beside its file.
+    fn thumbnail_path(&self, slot: usize) -> Option<PathBuf> {
+        let name = if slot == vnr_core::saves::QUICK {
+            "quick.png".to_string()
+        } else {
+            format!("slot{:02}.png", slot + 1)
+        };
+        self.data_dir.as_ref().map(|d| d.join(name))
+    }
+
+    /// Reads the slots of the page shown.
+    fn read_sl_page(&mut self) {
+        let Some(sl) = &self.sl else { return };
+        let (book, page) = (sl.book, sl.page);
+        let mut slots = Vec::new();
+        let mut thumbnails = Vec::new();
+        for row in 0..=sl::QUICK_ROW {
+            let index = sl::slot_index(book, page, row);
+            let slot = self.slots().and_then(|s| {
+                let summary = s.summary(index)?;
+                let season = s
+                    .read(index)
+                    .ok()
+                    .flatten()
+                    .and_then(|d| d.payload.get("season").and_then(serde_json::Value::as_u64))
+                    .unwrap_or(1) as usize;
+                Some(sl::Slot::new(&summary.saved_at, season))
+            });
+            let thumbnail = slot
+                .as_ref()
+                .and_then(|_| self.thumbnail_path(index))
+                .and_then(|p| Sprite::load_png(&p).ok())
+                .map(Arc::new);
+            slots.push(slot);
+            thumbnails.push(thumbnail);
+        }
+        if let Some(sl) = self.sl.as_mut() {
+            sl.set_slots(slots, thumbnails);
+        }
+    }
+
+    /// The save or load screen's frame.
+    fn sl_input(&mut self, frame: &Frame<'_>) {
+        let mut input = sl::Input::default();
+        for event in frame.input {
+            match *event {
+                InputEvent::MouseMove { x, y } => input.pointer = Some((x, y)),
+                InputEvent::MouseDown {
+                    button: MouseButton::Left,
+                    x,
+                    y,
+                } => {
+                    input.pointer = Some((x, y));
+                    input.click = true;
+                }
+                InputEvent::MouseDown {
+                    button: MouseButton::Right,
+                    ..
+                }
+                | InputEvent::KeyDown(Key::Escape | Key::Backspace) => input.back = true,
+                InputEvent::Wheel(steps) if steps > 0 => input.turn = -1,
+                InputEvent::Wheel(steps) if steps < 0 => input.turn = 1,
+                InputEvent::KeyDown(Key::Left) => input.turn = -1,
+                InputEvent::KeyDown(Key::Right) => input.turn = 1,
+                _ => {}
+            }
+        }
+        let Some(sl) = self.sl.as_mut() else { return };
+        for reply in sl.input(input) {
+            match reply {
+                sl::Reply::Turned => self.read_sl_page(),
+                sl::Reply::Save(row) => {
+                    if let Err(e) = self.save_row(row) {
+                        eprintln!("could not save: {e}");
+                    }
+                    self.read_sl_page();
+                }
+                sl::Reply::Load(row) => {
+                    if let Err(e) = self.load_row(row) {
+                        eprintln!("could not load: {e}");
+                    }
+                }
+                sl::Reply::Close => {
+                    self.sl = None;
+                    self.sl_backdrop = None;
+                }
+            }
+        }
+    }
+
+    /// Remembers the row last used in the book.
+    fn keep_last_row(&mut self, book: usize, page: usize, row: usize) {
+        let last = &mut self.system.data.last_slots;
+        last.resize(crate::system::BOOKS, None);
+        last[book] = Some(if row == sl::QUICK_ROW {
+            100
+        } else {
+            page * 10 + row
+        });
+        self.system.save();
+    }
+
+    /// Saves to `row` of the page shown, with a thumbnail of the game.
+    fn save_row(&mut self, row: usize) -> Result<(), String> {
+        let Some(sl) = &self.sl else { return Ok(()) };
+        let (book, page) = (sl.book, sl.page);
+        let index = sl::slot_index(book, page, row);
+        let slots = self.slots().ok_or("there is no save folder")?;
+        let data = self.save()?;
+        slots.write(index, &data).map_err(|e| e.to_string())?;
+        if let (Some(backdrop), Some(path)) = (&self.sl_backdrop, self.thumbnail_path(index)) {
+            let (w, h) = sl::THUMB_SIZE;
+            let mut thumb = Canvas::new(w, h);
+            thumb.draw_scaled(backdrop, 0, 0, w, h);
+            thumb.save_png(&path).map_err(|e| e.to_string())?;
+        }
+        if let Some(sl) = self.sl.as_mut() {
+            sl.last = Some(page * 10 + row);
+        }
+        self.keep_last_row(book, page, row);
+        Ok(())
+    }
+
+    /// Loads `row` of the page shown, and closes the screen.
+    fn load_row(&mut self, row: usize) -> Result<(), String> {
+        let Some(sl) = self.sl.take() else {
+            return Ok(());
+        };
+        self.sl_backdrop = None;
+        let index = sl::slot_index(sl.book, sl.page, row);
+        let data = self
+            .slots()
+            .ok_or("there is no save folder")?
+            .read(index)
+            .map_err(|e| e.to_string())?
+            .ok_or("the slot is empty")?;
+        self.keep_last_row(sl.book, sl.page, row);
+        self.load(&data)
+    }
+
+    /// The history's pages: runs of entries, each from one that began a
+    /// page of the window.
+    fn rec_pages(&self) -> Vec<std::ops::Range<usize>> {
+        let mut pages: Vec<std::ops::Range<usize>> = Vec::new();
+        for (i, entry) in self.e.history.iter().enumerate() {
+            match pages.last_mut() {
+                Some(last) if !entry.new_page => last.end = i + 1,
+                _ => pages.push(i..i + 1),
+            }
+        }
+        pages
+    }
+
+    /// Page `n` of the history built again from its messages
+    /// (`0x410dc0`), in the backlog's colours: the page, where each
+    /// message starts and its voice, and whether it is the bottom window's.
+    fn rec_page(&mut self, n: usize) -> Option<RecPage> {
+        let range = self.rec_pages().get(n)?.clone();
+        let event = self.e.history[range.start].event;
+        let frame = if event {
+            rec::FRAME_BOTTOM
+        } else {
+            rec::FRAME_SIDE
+        };
+        let (color, shadow) = self.e.ui.frame(frame).map_or(([200; 3], [100; 3]), |f| {
+            (f.font.color, f.font.shadow_color)
+        });
+        let mut page = Page::default();
+        let mut starts = Vec::new();
+        for i in range {
+            let entry = self.e.history[i].clone();
+            let speaker = entry
+                .speaker
+                .clone()
+                .unwrap_or_else(|| NARRATION.to_string());
+            let parts = entry
+                .at
+                .and_then(|at| self.e.message_parts(&self.program, at))
+                .map(|(parts, _)| parts.into_iter().map(|p| p.block).collect::<Vec<_>>())
+                .unwrap_or_else(|| {
+                    vec![text::Block {
+                        color,
+                        shadow,
+                        spans: vec![text::Span::Text(entry.text.clone())],
+                    }]
+                });
+            page.begin(&speaker);
+            starts.push((page.chars(), entry.voice.clone()));
+            for mut block in parts {
+                block.color = color;
+                block.shadow = shadow;
+                page.push(block);
+            }
+        }
+        Some((page, starts, event))
+    }
+
+    /// The history's frame.
+    fn rec_input(&mut self, frame: &Frame<'_>) {
+        let mut input = rec::Input::default();
+        for event in frame.input {
+            match *event {
+                InputEvent::MouseMove { x, y } => input.pointer = Some((x, y)),
+                InputEvent::MouseDown {
+                    button: MouseButton::Left,
+                    x,
+                    y,
+                } => {
+                    input.pointer = Some((x, y));
+                    input.click = true;
+                }
+                InputEvent::MouseDown {
+                    button: MouseButton::Right,
+                    ..
+                }
+                | InputEvent::KeyDown(Key::Escape | Key::Backspace) => input.back = true,
+                InputEvent::Wheel(steps) if steps > 0 => input.step = -1,
+                InputEvent::Wheel(steps) if steps < 0 => input.step = 1,
+                InputEvent::KeyDown(Key::Up) => input.step = -1,
+                InputEvent::KeyDown(Key::Down) => input.step = 1,
+                _ => {}
+            }
+        }
+        let Some(rec) = self.rec.as_mut() else { return };
+        for reply in rec.input(input) {
+            match reply {
+                rec::Reply::Turned => self.e.sound.stop(VOICE, 50),
+                rec::Reply::Voice(voice) => {
+                    let e = &mut self.e;
+                    e.sound.play(&mut e.assets, VOICE, &voice, false, 100);
+                }
+                rec::Reply::Close => {
+                    self.e.sound.stop(VOICE, 50);
+                    self.rec = None;
+                }
+            }
+        }
+    }
+
+    /// The history's pictures, over the game without its window.
+    fn draw_rec(&mut self, canvas: &mut Canvas) {
+        let Some(rec) = &self.rec else { return };
+        let event = self
+            .rec_pages()
+            .get(rec.page)
+            .is_some_and(|r| self.e.history[r.start].event);
+        let e = &mut self.e;
+        let frame = if event {
+            rec::FRAME_BOTTOM
+        } else {
+            rec::FRAME_SIDE
+        };
+        if let Some(pic) = e.ui.frame(frame).and_then(|f| f.picture).cloned()
+            && let Some(sprite) = e.assets.picture(&pic.file)
+        {
+            canvas.draw(&sprite, pic.x, pic.y, pic.alpha);
+        }
+        let mut put = |name: &str, (x, y): (i32, i32)| {
+            if let Some(sprite) = e.assets.picture(name) {
+                canvas.draw(&sprite, x, y, 255);
+            }
+        };
+        put(rec::BAR.0, rec::BAR.1);
+        if let Some(b) = rec.hover {
+            let (name, (x, y, _, _)) = rec::BUTTONS[b];
+            put(name, (x, y));
+        }
+        // The frame of the voiced message under the pointer.
+        if let Some(&((x, y, w, h), _)) = rec.voice_hover.and_then(|v| rec.voices.get(v)) {
+            let color = Color::rgba(255, 255, 255, 200);
+            canvas.fill_rect(x, y, w, 3, color);
+            canvas.fill_rect(x, y + h as i32 - 3, w, 3, color);
+            canvas.fill_rect(x, y, 3, h, color);
+            canvas.fill_rect(x + w as i32 - 3, y, 3, h, color);
+        }
+    }
+
+    /// The history's page, and where its voiced messages are.
+    fn draw_rec_text(&mut self, surface: &mut Surface) {
+        let Some(n) = self.rec.as_ref().map(|r| r.page) else {
+            return;
+        };
+        let Some((page, starts, event)) = self.rec_page(n) else {
+            return;
+        };
+        let e = &mut self.e;
+        let (frame_no, voice_width) = if event {
+            (rec::FRAME_BOTTOM, rec::VOICE_WIDTH_BOTTOM)
+        } else {
+            (rec::FRAME_SIDE, rec::VOICE_WIDTH_SIDE)
+        };
+        let Some(frame) = e.ui.frame(frame_no) else {
+            return;
+        };
+        let size = e.player.text_px();
+        let (_, line_pitch) = frame.pitches(size, e.player.line_height(size));
+        let (_, along) = frame.room();
+        let look = Look {
+            size,
+            line_pitch,
+            shadow: e.player.outline != Outline::Off,
+            outline: e.player.outline == Outline::Outline,
+            plain: false,
+        };
+        let layout = window::layout(&mut e.font, &page, size, along);
+        let origin = frame.origin();
+        window::draw(surface, &mut e.font, &layout, origin, usize::MAX, look);
+        // Each voiced message's lines.
+        let mut voices = Vec::new();
+        for (i, (start, voice)) in starts.iter().enumerate() {
+            let Some(voice) = voice else { continue };
+            let end = starts.get(i + 1).map_or(usize::MAX, |s| s.0);
+            let lines = layout
+                .items
+                .iter()
+                .filter(|p| p.first >= *start && p.first < end)
+                .map(|p| p.line);
+            let (Some(first), Some(last)) = (lines.clone().min(), lines.max()) else {
+                continue;
+            };
+            let y = origin.1 + first as f32 * line_pitch;
+            let h = (last - first + 1) as f32 * line_pitch;
+            voices.push((
+                (
+                    origin.0 as i32 - 6,
+                    y as i32 - 6,
+                    voice_width + 6,
+                    h as u32 + 6,
+                ),
+                voice.clone(),
+            ));
+        }
+        if let Some(rec) = self.rec.as_mut() {
+            rec.voices = voices;
+        }
+    }
+
     /// What a cockpit button does (`0x4164e0`'s table at `0x416b20`).
     fn press(&mut self, button: Button) {
         let e = &mut self.e;
         match button {
-            Button::Save => e.event = Some(SessionEvent::OpenSave),
-            Button::Load => e.event = Some(SessionEvent::OpenLoad),
+            Button::Save => self.open_sl(true, false),
+            Button::Load => self.open_sl(false, false),
             Button::QuickSave => e.event = Some(SessionEvent::QuickSave),
             Button::QuickLoad => e.event = Some(SessionEvent::QuickLoad),
-            Button::System => e.event = Some(SessionEvent::OpenSettings),
+            Button::System => self.open_config(false),
             Button::Jump => e.jump_asked = true,
             Button::Skip => e.skipping = !e.skipping,
             Button::Auto => e.event = Some(SessionEvent::ToggleAuto),
@@ -957,7 +1531,7 @@ impl Game {
             }
             Action::Load { book } => {
                 self.system.data.book = book;
-                self.e.event = Some(SessionEvent::OpenLoad);
+                self.open_sl(false, true);
             }
             Action::Reset { book } => {
                 self.system.data.reset_book(book);
@@ -967,7 +1541,7 @@ impl Game {
             Action::Extras(_) => self.e.event = Some(SessionEvent::OpenExtras),
             // The original's settings screen (`CONF_*`) is not there yet:
             // VNRevival's own are in its menu.
-            Action::Config => {}
+            Action::Config => self.open_config(true),
             Action::Quit | Action::Menu => {
                 self.e.sound.stop_all(0);
                 self.e.event = Some(SessionEvent::ToMenu);
@@ -1085,6 +1659,18 @@ impl Game {
     }
 
     fn input(&mut self, frame: &Frame<'_>) {
+        if self.config.is_some() {
+            self.config_input(frame);
+            return;
+        }
+        if self.rec.is_some() {
+            self.rec_input(frame);
+            return;
+        }
+        if self.sl.is_some() {
+            self.sl_input(frame);
+            return;
+        }
         let mut advance = false;
         let mut pointer = None;
         let mut click = None;
@@ -1110,14 +1696,25 @@ impl Game {
                     ..
                 } => self.e.hidden = !self.e.hidden,
                 InputEvent::KeyDown(Key::Enter | Key::Space) => advance = true,
-                InputEvent::KeyDown(Key::Control) => self.e.skipping = true,
-                InputEvent::KeyUp(Key::Control) => self.e.skipping = false,
+                InputEvent::KeyDown(Key::Control) => {
+                    self.e.skipping = true;
+                    self.e.ctrl = true;
+                }
+                InputEvent::KeyUp(Key::Control) => {
+                    self.e.skipping = false;
+                    self.e.ctrl = false;
+                }
                 InputEvent::KeyDown(Key::Up) => dir = -1,
                 InputEvent::KeyDown(Key::Down) => dir = 1,
                 _ => {}
             }
         }
         let now = frame.number;
+        if matches!(self.e.mode, Mode::Movie) {
+            let skip = self.e.skipping;
+            self.movie_frame(now, advance || skip);
+            return;
+        }
         if let Mode::Title(title) = &mut self.e.mode {
             let back = frame.input.iter().any(|e| {
                 matches!(
@@ -1217,6 +1814,10 @@ impl Game {
                 } else {
                     let since = *e.waited_since.get_or_insert(now);
                     let auto = e.auto && !voice_busy && now >= since + e.player.auto_wait(total);
+                    if advance && e.auto && e.options.click_ends_auto {
+                        // 自動送り中のクリックで自動送り解除.
+                        e.event = Some(SessionEvent::ToggleAuto);
+                    }
                     if advance || skip || auto {
                         next = Some((*at, std::mem::take(parts), *part + 1));
                     }
@@ -1272,11 +1873,13 @@ impl Game {
                     e.mode = Mode::Running;
                 }
             }
-            Mode::Running | Mode::Title(_) | Mode::Ended(_) => {}
+            Mode::Running | Mode::Title(_) | Mode::Movie | Mode::Ended(_) => {}
         }
         if let Some((at, parts, part)) = next {
-            // Leaving a message stops its voice (`0x410630`).
-            if part >= parts.len() || parts[part - 1].wait == Wait::Page {
+            // Leaving a message by a click stops its voice unless the
+            // settings say otherwise (`0x410630`, setting 18).
+            let page_ends = part >= parts.len() || parts[part - 1].wait == Wait::Page;
+            if page_ends && (skip || (advance && e.options.click_stops_voice)) {
                 e.sound.stop(VOICE, 0);
             }
             let ended = parts[part - 1].wait;
@@ -1297,13 +1900,40 @@ impl Game {
             // mode 4).
             e.page.clear();
             e.mode = Mode::Running;
+            // Skipping and auto mode end after a choice unless the
+            // settings keep them (`Vm_Frame` state `0xE`, settings 19, 20).
+            if !e.options.skip_after_choice && !e.ctrl && !e.jumping {
+                e.skipping = false;
+            }
+            if !e.options.auto_after_choice && e.auto {
+                e.event = Some(SessionEvent::ToggleAuto);
+            }
         }
     }
 
     fn draw(&mut self, canvas: &mut Canvas) {
+        if let Some(sl) = self.sl.take() {
+            // What is behind it, then the notebook.
+            self.draw(canvas);
+            if sl.in_game && self.sl_backdrop.is_none() {
+                self.sl_backdrop = Some(canvas.clone());
+            }
+            sl.draw(canvas, &mut self.e.assets);
+            self.sl = Some(sl);
+            return;
+        }
+        let rec_open = self.rec.is_some();
         let e = &mut self.e;
+        if let Some(config) = &self.config {
+            config.draw(canvas, &mut e.assets);
+            return;
+        }
         if let Mode::Title(title) = &e.mode {
             title.draw(canvas, &mut e.assets, &self.system.data);
+            return;
+        }
+        if let Some(movie) = &e.movie {
+            movie.draw(canvas);
             return;
         }
         let offset = match e.effect {
@@ -1346,7 +1976,7 @@ impl Game {
             _ => {}
         }
         // The window's picture and its wait icon.
-        if e.window_open && !e.hidden && !e.player.high_contrast {
+        if e.window_open && !e.hidden && !e.player.high_contrast && !rec_open {
             if let Some(frame) = e.ui.frame(e.window_mode.frame()) {
                 if let Some(pic) = frame.picture
                     && let Some(sprite) = e.assets.picture(&pic.file)
@@ -1372,6 +2002,10 @@ impl Game {
                     }
                 }
             }
+        }
+        if rec_open {
+            self.draw_rec(canvas);
+            return;
         }
         if let Some(set) = self.cockpit() {
             let state = self.cockpit_state();
@@ -1399,8 +2033,21 @@ impl Game {
             _ => Vec::new(),
         };
         let e = &mut self.e;
+        if self.config.is_some() {
+            return;
+        }
+        if self.rec.is_some() {
+            self.draw_rec_text(surface);
+            return;
+        }
+        if self.sl.is_some() {
+            return;
+        }
         if let Mode::Title(title) = &e.mode {
             title.draw_text(surface, &mut e.font, &self.system.data);
+            return;
+        }
+        if matches!(e.mode, Mode::Movie) {
             return;
         }
         if let Mode::Ended(reason) = &e.mode {
@@ -1634,7 +2281,24 @@ impl Session for Game {
         self.universal = !matches!(start, Start::OriginalTitle);
         self.replaying = false;
         match start {
-            Start::NewGame | Start::OriginalTitle => self.boot(None),
+            Start::NewGame => self.boot(None),
+            Start::OriginalTitle => {
+                self.boot(None)?;
+                // The first start plays the opening movie (setting 0).
+                if self.system.data.settings[0] == 0 {
+                    self.system.data.settings[0] = 1;
+                    self.system.save();
+                    if let Err(e) = self.play_movie() {
+                        eprintln!("{e}");
+                    }
+                }
+                Ok(())
+            }
+            Start::Scene(id) if id == MOVIE_SCENE => {
+                self.boot(None)?;
+                self.replaying = true;
+                self.play_movie()
+            }
             Start::Scene(id) => {
                 // A memory: its scene from its label, with `S55H` set
                 // (`0x405ce0` state `0x96`).
@@ -1663,11 +2327,14 @@ impl Session for Game {
             self.e.sound.set_volumes(volumes);
         }
         self.input(frame);
-        self.run();
-        self.keep_flags();
-        self.e.scene.step();
-        if self.e.skipping {
-            self.e.scene.finish();
+        // The settings, history, save and load screens hold the game.
+        if self.config.is_none() && self.rec.is_none() && self.sl.is_none() {
+            self.run();
+            self.keep_flags();
+            self.e.scene.step();
+            if self.e.skipping {
+                self.e.scene.finish();
+            }
         }
         self.e.sound.tidy();
         self.draw(frame.canvas);
@@ -1799,29 +2466,74 @@ impl Session for Game {
             record: 0,
         });
         self.system.data.lend(&mut vm);
-        self.extras
-            .memories
-            .iter()
-            .enumerate()
-            .map(|(i, m)| {
-                let group = Extras::memory_group(i);
-                let first = extras::MEMORY_PAGES
-                    .iter()
-                    .find(|p| p.0 == group)
-                    .map_or(0, |p| p.1);
-                ReplayScene {
-                    id: m.script.clone(),
-                    title: format!("{group} {}", i - first + 1),
-                    group: group.to_string(),
-                    unlocked: vm.flag(m.flag),
-                }
-            })
-            .collect()
+        // The opening movie first, as in Pure Mail.
+        let movie = ReplayScene {
+            id: MOVIE_SCENE.into(),
+            title: "オープニング".into(),
+            group: "オープニング".into(),
+            unlocked: true,
+        };
+        let memories = self.extras.memories.iter().enumerate().map(|(i, m)| {
+            let group = Extras::memory_group(i);
+            let first = extras::MEMORY_PAGES
+                .iter()
+                .find(|p| p.0 == group)
+                .map_or(0, |p| p.1);
+            ReplayScene {
+                id: m.script.clone(),
+                title: format!("{group} {}", i - first + 1),
+                group: group.to_string(),
+                unlocked: vm.flag(m.flag),
+            }
+        });
+        std::iter::once(movie).chain(memories).collect()
     }
 
     fn scene_thumbnail(&mut self, index: usize) -> Option<Arc<Sprite>> {
+        let Some(index) = index.checked_sub(1) else {
+            return self.e.assets.picture("GD\\SYS\\T_TCLOGO");
+        };
         let name = self.extras.memories.get(index)?.thumbnail.clone();
         self.e.assets.picture(&name)
+    }
+
+    fn open_history(&mut self) -> bool {
+        let e = &self.e;
+        let at_text = matches!(e.mode, Mode::Message { .. } | Mode::Choice { .. });
+        if !at_text || e.player.high_contrast || self.rec.is_some() {
+            return false;
+        }
+        let pages = self.rec_pages().len();
+        if pages == 0 {
+            return false;
+        }
+        // Opening stops the voice, skipping and auto mode (`0x414e50`).
+        let e = &mut self.e;
+        e.sound.stop(VOICE, 50);
+        e.skipping = false;
+        e.jumping = false;
+        if e.auto {
+            e.event = Some(SessionEvent::ToggleAuto);
+        }
+        e.cockpit_hover = None;
+        self.rec = Some(Rec::new(pages));
+        true
+    }
+
+    fn own_screen(&self) -> bool {
+        self.config.is_some() || self.rec.is_some() || self.sl.is_some()
+    }
+
+    fn changed_settings(&mut self) -> Option<PlayerSettings> {
+        self.changed_settings.take()
+    }
+
+    fn freeze(&mut self, frozen: bool) {
+        if let Some(mixer) = &self.e.sound.mixer
+            && self.e.movie.is_some()
+        {
+            mixer.set_paused(MOVIE_CHANNEL, frozen);
+        }
     }
 
     fn cover(&mut self) -> Option<Arc<Sprite>> {
@@ -1977,7 +2689,7 @@ mod tests {
         game.e.sound.mixer = Some(mixer.clone());
         game.e.player.skip_unread = true;
         let scenes = game.scenes();
-        assert_eq!(scenes.len(), 27);
+        assert_eq!(scenes.len(), 28);
         for scene in scenes {
             game.start(Start::Scene(scene.id.clone())).unwrap();
             let mut ended = None;
@@ -2019,10 +2731,187 @@ mod tests {
     }
 
     #[test]
+    fn plays_the_opening_movie() {
+        let Some(mut game) = open() else { return };
+        let scenes = game.scenes();
+        assert_eq!(scenes[0].id, MOVIE_SCENE);
+        assert!(game.scene_thumbnail(0).is_some());
+        game.start(Start::Scene(MOVIE_SCENE.into())).unwrap();
+        let mixer = Mixer::new(sound::CHANNELS);
+        let mut canvas = Canvas::new(800, 600);
+        // One frame of sound per frame, as the audio device would take.
+        let mut sound = vec![0i16; 2 * 44_100 / vnr_core::FPS as usize];
+        let mut number = 0;
+        let mut run = |game: &mut Game, canvas: &mut Canvas, frames: u64, input: &[InputEvent]| {
+            let mut event = SessionEvent::Continue;
+            for _ in 0..frames {
+                number += 1;
+                let mut frame = Frame {
+                    number,
+                    input,
+                    canvas,
+                    mixer: &mixer,
+                };
+                event = game.update(&mut frame);
+                mixer.mix(&mut sound);
+                if event != SessionEvent::Continue {
+                    break;
+                }
+            }
+            event
+        };
+        run(&mut game, &mut canvas, 1, &[]);
+        assert!(matches!(game.e.mode, Mode::Movie));
+        assert!(mixer.is_playing(MOVIE_CHANNEL));
+
+        // 20 seconds in: a picture over the whole screen.
+        run(&mut game, &mut canvas, 20 * 60, &[]);
+        assert!(matches!(game.e.mode, Mode::Movie));
+        if let Some(dir) = std::env::var_os("VNR_SHOT_DIR") {
+            canvas
+                .save_png(&PathBuf::from(dir).join("tcd3_movie.png"))
+                .unwrap();
+        }
+        let lit = (0..600)
+            .step_by(20)
+            .flat_map(|y| (0..800).step_by(20).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let p = canvas.pixel(x, y);
+                p.r.max(p.g).max(p.b) > 40
+            })
+            .count();
+        assert!(lit > 100, "{lit} lit samples");
+
+        // Behind a menu the sound holds.
+        let position = mixer.position(MOVIE_CHANNEL);
+        game.freeze(true);
+        mixer.mix(&mut [0i16; 1470]);
+        assert_eq!(mixer.position(MOVIE_CHANNEL), position);
+        game.freeze(false);
+
+        // A click ends it and goes back to the menu.
+        assert_eq!(
+            run(&mut game, &mut canvas, 2, &click()),
+            SessionEvent::ToMenu
+        );
+        assert!(!mixer.is_playing(MOVIE_CHANNEL));
+    }
+
+    #[test]
+    fn the_settings_screen_changes_the_settings() {
+        let Some(mut game) = open() else { return };
+        let mixer = Mixer::new(sound::CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        game.system.data.settings[0] = 1;
+        game.start(Start::OriginalTitle).unwrap();
+        assert!(run_until(
+            &mut game,
+            &mut canvas,
+            &mixer,
+            100,
+            |_| vec![],
+            |g| matches!(g.e.mode, Mode::Title(_))
+        ));
+        let at = |x, y| {
+            vec![
+                InputEvent::MouseMove { x, y },
+                InputEvent::MouseDown {
+                    button: MouseButton::Left,
+                    x,
+                    y,
+                },
+            ]
+        };
+        // 設定 on the title.
+        run_until(
+            &mut game,
+            &mut canvas,
+            &mixer,
+            1,
+            |_| at(80, 490),
+            |_| false,
+        );
+        assert!(game.config.as_ref().is_some_and(|c| c.title));
+        assert!(game.own_screen());
+        // 縦書き, and the music muted.
+        run_until(
+            &mut game,
+            &mut canvas,
+            &mixer,
+            1,
+            |_| at(350, 160),
+            |_| false,
+        );
+        run_until(
+            &mut game,
+            &mut canvas,
+            &mixer,
+            1,
+            |_| at(730, 365),
+            |_| false,
+        );
+        assert_eq!(game.system.data.settings[16], 1);
+        assert!(game.e.options.vertical);
+        assert!(game.e.options.mute[0]);
+        assert_eq!(game.e.volumes()[0], 0);
+        // The voice slider, near its left end.
+        run_until(
+            &mut game,
+            &mut canvas,
+            &mixer,
+            1,
+            |_| at(450 + 50, 505),
+            |_| false,
+        );
+        let changed = game.changed_settings().expect("settings for VNRevival");
+        assert_eq!(changed.voice, 2);
+        run_until(
+            &mut game,
+            &mut canvas,
+            &mixer,
+            1,
+            |_| {
+                vec![InputEvent::MouseUp {
+                    button: MouseButton::Left,
+                    x: 500,
+                    y: 505,
+                }]
+            },
+            |_| false,
+        );
+        run_until(
+            &mut game,
+            &mut canvas,
+            &mixer,
+            1,
+            |_| vec![InputEvent::MouseMove { x: 650, y: 160 }],
+            |_| false,
+        );
+        if let Some(dir) = std::env::var_os("VNR_SHOT_DIR") {
+            canvas
+                .save_png(&PathBuf::from(dir).join("tcd3_config.png"))
+                .unwrap();
+        }
+        // 戻る: back to the title.
+        run_until(
+            &mut game,
+            &mut canvas,
+            &mixer,
+            1,
+            |_| at(690, 555),
+            |_| false,
+        );
+        assert!(game.config.is_none());
+        assert!(matches!(game.e.mode, Mode::Title(_)));
+    }
+
+    #[test]
     fn the_title_shows_the_books_and_the_seasons() {
         let Some(mut game) = open() else { return };
         let mixer = Mixer::new(sound::CHANNELS);
         let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        // The opening movie has played before.
+        game.system.data.settings[0] = 1;
         game.start(Start::OriginalTitle).unwrap();
         assert!(run_until(
             &mut game,
@@ -2102,6 +2991,189 @@ mod tests {
     }
 
     #[test]
+    fn the_notebook_saves_and_loads() {
+        let Some(mut game) = open() else { return };
+        let dir = std::env::temp_dir().join(format!("vnr-tcd3-sl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        game.set_data_dir(Some(dir.clone()));
+        let mixer = Mixer::new(sound::CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        game.start(Start::NewGame).unwrap();
+        start_season(&mut game, &mut canvas, &mixer, 1);
+        assert!(run_until(
+            &mut game,
+            &mut canvas,
+            &mixer,
+            20000,
+            |g| { if g.e.frame % 2 == 0 { click() } else { vec![] } },
+            |g| g.e.messages_shown >= 5 && matches!(g.e.mode, Mode::Message { .. })
+        ));
+        let at = |x, y| {
+            vec![
+                InputEvent::MouseMove { x, y },
+                InputEvent::MouseDown {
+                    button: MouseButton::Left,
+                    x,
+                    y,
+                },
+            ]
+        };
+        let (ox, oy) = sl::GAME_AT;
+        // Row 3 of the first page, confirmed.
+        game.open_sl(true, false);
+        assert!(game.own_screen());
+        run_until(&mut game, &mut canvas, &mixer, 1, |_| vec![], |_| false);
+        run_until(
+            &mut game,
+            &mut canvas,
+            &mixer,
+            1,
+            |_| at(ox + 310, oy + 30 + 32 + 4),
+            |_| false,
+        );
+        run_until(
+            &mut game,
+            &mut canvas,
+            &mixer,
+            1,
+            |_| at(320, 320),
+            |_| false,
+        );
+        assert!(dir.join("slot03.json").exists());
+        assert!(dir.join("slot03.png").exists());
+        assert_eq!(game.system.data.last_slots[0], Some(2));
+        let shown = game.e.messages_shown;
+        let text = game.e.history.back().unwrap().text.clone();
+        run_until(
+            &mut game,
+            &mut canvas,
+            &mixer,
+            1,
+            |_| {
+                vec![InputEvent::MouseMove {
+                    x: ox + 310,
+                    y: oy + 30 + 32 + 4,
+                }]
+            },
+            |_| false,
+        );
+        if let Some(out) = std::env::var_os("VNR_SHOT_DIR") {
+            canvas
+                .save_png(&PathBuf::from(out).join("tcd3_save.png"))
+                .unwrap();
+        }
+        // Out of the screen.
+        run_until(
+            &mut game,
+            &mut canvas,
+            &mixer,
+            1,
+            |_| {
+                vec![InputEvent::MouseDown {
+                    button: MouseButton::Right,
+                    x: 10,
+                    y: 10,
+                }]
+            },
+            |_| false,
+        );
+        assert!(game.sl.is_none());
+        // On a few messages, then the load screen back to the save.
+        run_until(
+            &mut game,
+            &mut canvas,
+            &mixer,
+            2000,
+            |g| {
+                if g.e.frame % 2 == 0 { click() } else { vec![] }
+            },
+            |g| g.e.messages_shown >= shown + 3 && matches!(g.e.mode, Mode::Message { .. }),
+        );
+        game.open_sl(false, false);
+        run_until(
+            &mut game,
+            &mut canvas,
+            &mixer,
+            1,
+            |_| at(ox + 310, oy + 30 + 32 + 4),
+            |_| false,
+        );
+        if let Some(out) = std::env::var_os("VNR_SHOT_DIR") {
+            canvas
+                .save_png(&PathBuf::from(out).join("tcd3_load.png"))
+                .unwrap();
+        }
+        run_until(
+            &mut game,
+            &mut canvas,
+            &mixer,
+            1,
+            |_| at(320, 320),
+            |_| false,
+        );
+        assert!(game.sl.is_none());
+        assert_eq!(game.e.history.back().unwrap().text, text);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_history_shows_the_pages_again() {
+        let Some(mut game) = open() else { return };
+        let mixer = Mixer::new(sound::CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        game.start(Start::NewGame).unwrap();
+        start_season(&mut game, &mut canvas, &mixer, 1);
+        // Into the side window, a few pages on.
+        assert!(run_until(
+            &mut game,
+            &mut canvas,
+            &mixer,
+            40000,
+            |g| { if g.e.frame % 2 == 0 { click() } else { vec![] } },
+            |g| g.rec_pages().len() >= 6
+                && g.e.window_mode == WindowMode::Normal
+                && matches!(g.e.mode, Mode::Message { .. })
+        ));
+        let pages = game.rec_pages();
+        assert!(pages.iter().all(|r| !r.is_empty()));
+        assert!(game.open_history());
+        assert!(game.own_screen());
+        assert_eq!(game.rec.as_ref().unwrap().page, pages.len() - 1);
+        // The last page is the window's.
+        let (page, starts, event) = game.rec_page(pages.len() - 1).unwrap();
+        assert!(!event);
+        assert_eq!(page.chars(), game.e.page.chars());
+        assert_eq!(starts.len(), pages.last().unwrap().len());
+        let wheel = |steps| vec![InputEvent::Wheel(steps)];
+        run_until(&mut game, &mut canvas, &mixer, 1, |_| wheel(1), |_| false);
+        assert_eq!(game.rec.as_ref().unwrap().page, pages.len() - 2);
+        // The game holds meanwhile.
+        let frame_mode = std::mem::discriminant(&game.e.mode);
+        run_until(&mut game, &mut canvas, &mixer, 30, |_| vec![], |_| false);
+        assert_eq!(std::mem::discriminant(&game.e.mode), frame_mode);
+        run_until(
+            &mut game,
+            &mut canvas,
+            &mixer,
+            1,
+            |_| vec![InputEvent::MouseMove { x: 715, y: 250 }],
+            |_| false,
+        );
+        if let Some(dir) = std::env::var_os("VNR_SHOT_DIR") {
+            let mut surface = Surface::unscaled(&mut canvas);
+            game.draw_text(&mut surface);
+            canvas
+                .save_png(&PathBuf::from(dir).join("tcd3_history.png"))
+                .unwrap();
+        }
+        // On past the last page closes it.
+        run_until(&mut game, &mut canvas, &mixer, 1, |_| wheel(-1), |_| false);
+        assert!(game.rec.is_some());
+        run_until(&mut game, &mut canvas, &mixer, 1, |_| wheel(-1), |_| false);
+        assert!(game.rec.is_none());
+    }
+
+    #[test]
     fn plays_the_prologue() {
         let Some(mut game) = open() else { return };
         let mixer = Mixer::new(sound::CHANNELS);
@@ -2161,8 +3233,10 @@ mod tests {
             canvas: &mut canvas,
             mixer: &mixer,
         };
-        assert_eq!(game.update(&mut frame), SessionEvent::OpenSave);
+        game.update(&mut frame);
+        assert!(game.sl.as_ref().is_some_and(|sl| sl.saving));
         assert_eq!(game.e.page, shown, "the click went through to the text");
+        game.sl = None;
         run_until(
             &mut game,
             &mut canvas,

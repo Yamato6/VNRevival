@@ -17,7 +17,7 @@ use crate::system::{BOOKS, SystemData};
 type Rect = (i32, i32, u32, u32);
 
 /// Top left of each book.
-const BOOK_AT: [(i32, i32); BOOKS] = [(8, 71), (145, 247), (247, 422)];
+pub const BOOK_AT: [(i32, i32); BOOKS] = [(8, 71), (145, 247), (247, 422)];
 
 /// A book's buttons, from its corner: 最初から, 続きから, 初期化.
 const BOOK_BUTTONS: [(&str, Rect); 3] = [

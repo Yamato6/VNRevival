@@ -116,20 +116,25 @@ impl Slots {
 
     /// Summaries of every slot; unreadable slots show their error.
     pub fn summaries(&self) -> Vec<Option<SlotSummary>> {
-        (0..SLOTS)
-            .map(|slot| match self.read_file(slot) {
-                Ok(file) => file.map(|f| SlotSummary {
-                    saved_at: f.saved_at,
-                    chapter: f.chapter,
-                    excerpt: f.excerpt,
-                }),
-                Err(e) => Some(SlotSummary {
-                    saved_at: String::new(),
-                    chapter: String::new(),
-                    excerpt: format!("(unreadable: {e})"),
-                }),
-            })
-            .collect()
+        (0..SLOTS).map(|slot| self.summary(slot)).collect()
+    }
+
+    /// What the list shows for `slot`, any slot number (games with save
+    /// screens of their own keep more slots than the list shows); an
+    /// unreadable slot shows its error.
+    pub fn summary(&self, slot: usize) -> Option<SlotSummary> {
+        match self.read_file(slot) {
+            Ok(file) => file.map(|f| SlotSummary {
+                saved_at: f.saved_at,
+                chapter: f.chapter,
+                excerpt: f.excerpt,
+            }),
+            Err(e) => Some(SlotSummary {
+                saved_at: String::new(),
+                chapter: String::new(),
+                excerpt: format!("(unreadable: {e})"),
+            }),
+        }
     }
 }
 

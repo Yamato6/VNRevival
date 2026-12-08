@@ -219,6 +219,12 @@ pub trait Session {
     /// Applies the player's settings (text speed, volumes, window).
     fn apply(&mut self, _settings: &Settings) {}
 
+    /// Settings the player changed on a settings screen of the game's
+    /// own since the last call, for the interface to keep and apply.
+    fn changed_settings(&mut self) -> Option<Settings> {
+        None
+    }
+
     /// Stops all sound (when leaving the game for the menu).
     fn silence(&mut self) {}
 
