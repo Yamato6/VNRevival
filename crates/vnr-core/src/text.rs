@@ -671,7 +671,14 @@ fn column_glyph(
     size: f32,
 ) -> ColumnGlyph {
     let id = font.glyph_id(c);
-    let form = vertical.get(&id.0).copied();
+    // Characters we turn ourselves keep their usual glyph: some fonts'
+    // `vrt2` (Hiragino's) maps Latin letters to forms already turned, which
+    // a second turn would leave upside down.
+    let form = if upright(c) {
+        vertical.get(&id.0).copied()
+    } else {
+        None
+    };
     let turned = !upright(c) || (form.is_none() && TURNED.contains(c));
     let (mask, left, top, advance) = rasterize_id(font, GlyphId(form.unwrap_or(id.0)), size);
     if turned {
@@ -791,8 +798,8 @@ mod tests {
         // The vertical full stop sits at the top right of its cell.
         let stop = font.column_glyph('。', size, false);
         assert!(stop.dx >= 10 && stop.dy < 10, "{} {}", stop.dx, stop.dy);
-        // Latin letters lie on their side: a tall, narrow I becomes wider
-        // than tall (H is too square in some fonts, such as Hiragino).
+        // Latin letters lie on their side, turned once: a tall, narrow I
+        // becomes wider than tall.
         let h = font.column_glyph('I', size, false);
         let (w, hh, _) = h.mask.as_ref().unwrap();
         assert!(hh < w, "{w}x{hh}");
