@@ -47,6 +47,9 @@ impl Backend for Tcd3 {
             return Ok(None);
         }
         let assets = assets::Assets::open(dir)?;
+        if assets.startup.packs().next().is_none() {
+            return Err("the start-up list names no .TCD packs".into());
+        }
         let details = assets
             .startup
             .packs()
@@ -74,5 +77,41 @@ impl Backend for Tcd3 {
         running.set_data_dir(options.saves.clone().or_else(|| vnr_core::save_dir(game)));
         running.set_mods_dir(options.mods.clone().or_else(|| vnr_core::mods_dir(game)));
         Ok(Box::new(running))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn detects_only_its_folders() {
+        let dir = std::env::temp_dir().join(format!("vnr-tcd3-detect-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(Tcd3.detect(&dir).unwrap(), None);
+        // A .TSD alone is not the start-up list: it is named after the
+        // executable beside it.
+        fs::write(dir.join("AO_VO.TSD"), b"").unwrap();
+        assert_eq!(Tcd3.detect(&dir).unwrap(), None);
+        // With the executable, a list that names no packs is an error.
+        fs::write(dir.join("ao_vo.exe"), b"").unwrap();
+        assert!(Tcd3.detect(&dir).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Runs against a real install when `TCD3_GAME_DIR` is set.
+    #[test]
+    fn detects_aozora() {
+        let Some(dir) = std::env::var_os("TCD3_GAME_DIR") else {
+            eprintln!("TCD3_GAME_DIR not set, skipping");
+            return;
+        };
+        let info = Tcd3.detect(Path::new(&dir)).unwrap().expect("not detected");
+        assert_eq!(info.engine, "tcd3");
+        assert_eq!(info.title, TITLE);
+        let packs: Vec<&str> = info.details.iter().map(|(p, _)| p.as_str()).collect();
+        assert!(packs.contains(&"DATA2.TCD"), "{packs:?}");
     }
 }

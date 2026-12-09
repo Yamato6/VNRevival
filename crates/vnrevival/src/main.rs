@@ -355,6 +355,33 @@ mod tests {
     use super::*;
     use vnr_core::{Canvas, Key};
 
+    /// Each installed game (`ADV2_GAME_DIR`, `LPP_GAME_DIR`,
+    /// `TCD3_GAME_DIR`) is claimed by its own backend and by no other.
+    #[test]
+    fn each_game_is_claimed_by_one_backend() {
+        let games = [
+            ("ADV2_GAME_DIR", "adv2"),
+            ("LPP_GAME_DIR", "lpp"),
+            ("TCD3_GAME_DIR", "tcd3"),
+        ];
+        for (var, engine) in games {
+            let Some(dir) = std::env::var_os(var) else {
+                eprintln!("{var} not set, skipping");
+                continue;
+            };
+            let claims: Vec<&str> = backends()
+                .iter()
+                .filter_map(|b| {
+                    let found = b.detect(Path::new(&dir));
+                    let found = found.unwrap_or_else(|e| panic!("{}: {e}", b.name()));
+                    found.map(|_| b.id())
+                })
+                .collect();
+            assert_eq!(claims, [engine], "{var}");
+            assert_eq!(detect(Path::new(&dir)).unwrap().unwrap().engine, engine);
+        }
+    }
+
     #[test]
     fn command_line_is_consistent() {
         use clap::CommandFactory;
