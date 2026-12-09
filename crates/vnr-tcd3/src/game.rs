@@ -2650,9 +2650,18 @@ impl Session for Game {
         self.extras
             .songs
             .iter()
-            .map(|s| Track {
-                title: format!("{} {}", s.title, s.file.trim_start_matches("BG_")),
-                heard: open,
+            .map(|s| {
+                // The number is in full-width digits (`０１`).
+                let number: String = (s.title.chars())
+                    .map(|c| match c {
+                        '０'..='９' => char::from(b'0' + (u32::from(c) - u32::from('０')) as u8),
+                        c => c,
+                    })
+                    .collect();
+                Track {
+                    title: format!("{number} {}", s.file.trim_start_matches("BG_")),
+                    heard: open,
+                }
             })
             .collect()
     }
@@ -2671,7 +2680,7 @@ impl Session for Game {
         // The opening movie first, as in Pure Mail.
         let movie = ReplayScene {
             id: MOVIE_SCENE.into(),
-            title: "オープニング".into(),
+            title: String::new(),
             group: "オープニング".into(),
             unlocked: true,
         };
@@ -2683,7 +2692,7 @@ impl Session for Game {
                 .map_or(0, |p| p.1);
             ReplayScene {
                 id: m.script.clone(),
-                title: format!("{group} {}", i - first + 1),
+                title: format!("{:02}", i - first + 1),
                 group: group.to_string(),
                 unlocked: vm.flag(m.flag),
             }

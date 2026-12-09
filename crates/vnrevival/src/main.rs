@@ -662,4 +662,107 @@ mod tests {
         shoot(&canvas, "replay");
         let _ = std::fs::remove_dir_all(scratch);
     }
+    /// Goes through the interface with 果てしなく青い: menu, a new game
+    /// from the season select, the game's options and the extras (needs
+    /// `TCD3_GAME_DIR`; screenshots go to `$VNR_SHOT_DIR` as `tcd3-*.png`).
+    #[test]
+    fn tcd3_interface_tour() {
+        let Some(dir) = std::env::var_os("TCD3_GAME_DIR") else {
+            eprintln!("TCD3_GAME_DIR not set, skipping");
+            return;
+        };
+        let scratch = std::env::temp_dir().join(format!("vnr-tcd3-tour-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        let options = LaunchOptions {
+            saves: Some(scratch.join("saves")),
+            mods: Some(scratch.join("mods")),
+            ..LaunchOptions::default()
+        };
+        let (info, session) = open(Path::new(&dir), &options).unwrap();
+        assert_eq!(info.engine, "tcd3");
+        std::fs::create_dir_all(scratch.join("data")).unwrap();
+        std::fs::write(
+            scratch.join("data/settings.json"),
+            r#"{"unlock_all": true}"#,
+        )
+        .unwrap();
+        let Ok(font) = vnr_core::shell::load_font(None) else {
+            eprintln!("no font, skipping");
+            return;
+        };
+        let mut shell = Shell::new(
+            session,
+            font,
+            ShellOptions {
+                data_dir: Some(scratch.join("data")),
+                saves: options.saves.clone(),
+                font_file: None,
+            },
+        );
+        let mixer = Mixer::new(MIXER_CHANNELS);
+        let shots = std::env::var_os("VNR_SHOT_DIR");
+        let shoot = |canvas: &Canvas, name: &str| {
+            if let Some(out) = &shots {
+                canvas
+                    .save_png(&Path::new(out).join(format!("tcd3-{name}.png")))
+                    .unwrap();
+            }
+        };
+        let click = |x, y| InputEvent::MouseDown {
+            button: MouseButton::Left,
+            x,
+            y,
+        };
+        let key = InputEvent::KeyDown;
+
+        let canvas = vnr_core::run_headless(&mut shell, &mixer, 3, &[]);
+        shoot(&canvas, "menu");
+        // A new game opens on the season select of the last book.
+        vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, click(600, 260))]);
+        assert!(shell.in_game());
+        let canvas = vnr_core::run_headless(&mut shell, &mixer, 30, &[]);
+        shoot(&canvas, "seasons");
+        // Down to 始業式 (past 戻る), and Enter.
+        let go = [
+            (0, key(Key::Down)),
+            (1, key(Key::Down)),
+            (2, key(Key::Enter)),
+        ];
+        vnr_core::run_headless(&mut shell, &mixer, 3, &go);
+        // Enter goes on until a message can be saved.
+        let mut frames = 0;
+        while !shell.session().can_save() {
+            vnr_core::run_headless(&mut shell, &mixer, 20, &[(0, key(Key::Enter))]);
+            frames += 20;
+            assert!(frames < 6000, "no message to save");
+        }
+        let canvas = vnr_core::run_headless(&mut shell, &mixer, 60, &[]);
+        shoot(&canvas, "game");
+
+        // The game's own options: the translation.
+        vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::F(4)))]);
+        let canvas = vnr_core::run_headless(&mut shell, &mixer, 2, &[(0, click(980, 160))]);
+        shoot(&canvas, "settings-game");
+        vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::Escape))]);
+        assert!(shell.in_game());
+
+        // Main menu (pause, 7th item), then the extras.
+        vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::Escape))]);
+        vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, click(600, 530))]);
+        assert!(!shell.in_game());
+        for (name, x, y) in [("gallery", 600, 390), ("viewer", 150, 250)] {
+            let canvas = vnr_core::run_headless(&mut shell, &mixer, 2, &[(0, click(x, y))]);
+            shoot(&canvas, name);
+        }
+        vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::Escape))]);
+        for (name, x) in [("music", 350), ("scenes", 520)] {
+            let canvas = vnr_core::run_headless(&mut shell, &mixer, 2, &[(0, click(x, 160))]);
+            shoot(&canvas, name);
+        }
+        // The second scene: the first memory (the first is the opening).
+        let canvas = vnr_core::run_headless(&mut shell, &mixer, 300, &[(0, click(364, 250))]);
+        assert!(shell.in_game());
+        shoot(&canvas, "replay");
+        let _ = std::fs::remove_dir_all(scratch);
+    }
 }
