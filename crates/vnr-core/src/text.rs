@@ -791,8 +791,9 @@ mod tests {
         // The vertical full stop sits at the top right of its cell.
         let stop = font.column_glyph('。', size, false);
         assert!(stop.dx >= 10 && stop.dy < 10, "{} {}", stop.dx, stop.dy);
-        // Latin letters lie on their side: wider than tall.
-        let h = font.column_glyph('H', size, false);
+        // Latin letters lie on their side: a tall, narrow I becomes wider
+        // than tall (H is too square in some fonts, such as Hiragino).
+        let h = font.column_glyph('I', size, false);
         let (w, hh, _) = h.mask.as_ref().unwrap();
         assert!(hh < w, "{w}x{hh}");
         assert!(upright('あ') && upright('…') && !upright('A') && !upright('ｱ'));
