@@ -2906,6 +2906,175 @@ mod tests {
         }
     }
 
+    /// A route of `tests/data/routes.txt`.
+    #[derive(Debug, Default)]
+    struct Route {
+        name: String,
+        book: usize,
+        seasons: Vec<usize>,
+        choices: Vec<String>,
+        heroines: Option<[u32; 5]>,
+        mark: Option<u32>,
+        extra: Option<u32>,
+    }
+
+    fn routes() -> Vec<Route> {
+        let mut routes: Vec<Route> = Vec::new();
+        for line in include_str!("../tests/data/routes.txt").lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
+            let numbers = || -> Vec<u32> {
+                rest.split_whitespace()
+                    .map(|n| n.parse().unwrap_or_else(|_| panic!("not a number: {line}")))
+                    .collect()
+            };
+            if word == "route" {
+                routes.push(Route {
+                    name: rest.to_string(),
+                    ..Route::default()
+                });
+                continue;
+            }
+            let route = routes.last_mut().expect("a line before the first route");
+            match word {
+                "book" => route.book = numbers()[0] as usize,
+                "seasons" => route.seasons = numbers().iter().map(|&n| n as usize).collect(),
+                "heroines" => route.heroines = Some(numbers().try_into().expect("five endings")),
+                "mark" => route.mark = Some(numbers()[0]),
+                "extra" => route.extra = Some(numbers()[0]),
+                _ => route.choices.push(line.to_string()),
+            }
+        }
+        routes
+    }
+
+    /// Plays `route` from the title with skip held, making its choices;
+    /// returns the scene each season ended in.
+    fn play_route(game: &mut Game, mixer: &Mixer, route: &Route) -> Vec<String> {
+        let name = &route.name;
+        let mut choices = route.choices.iter();
+        let mut made = 0;
+        let mut seasons = route.seasons.iter();
+        let mut playing = false;
+        let mut ends = Vec::new();
+        let mut last_scene = String::new();
+        for _ in 0..4_000_000u64 {
+            game.e.frame += 1;
+            match &game.e.mode {
+                Mode::Choice {
+                    choices: offered, ..
+                } => {
+                    let texts: Vec<&str> = offered
+                        .iter()
+                        .map(|c| c.text.trim_start_matches('▽'))
+                        .collect();
+                    let Some(wanted) = choices.next() else {
+                        panic!(
+                            "{name}: no choice left for {texts:?} in {}",
+                            game.e.scene_name
+                        );
+                    };
+                    let Some(i) = texts.iter().position(|t| t == wanted) else {
+                        panic!(
+                            "{name}: choice {made} {wanted:?} is not among {texts:?} in {}",
+                            game.e.scene_name
+                        );
+                    };
+                    let c = offered[i].clone();
+                    game.vm.choose(&c);
+                    game.e.page.clear();
+                    game.e.mode = Mode::Running;
+                    made += 1;
+                }
+                Mode::Title(_) => {
+                    if playing {
+                        ends.push(last_scene.clone());
+                    }
+                    let Some(&season) = seasons.next() else {
+                        assert_eq!(
+                            choices.next(),
+                            None,
+                            "{name}: choices left after {made}, ends {ends:?}"
+                        );
+                        return ends;
+                    };
+                    playing = true;
+                    game.title_action(Action::Start {
+                        book: route.book,
+                        season,
+                    });
+                }
+                Mode::Ended(reason) => {
+                    panic!("{name}: ended ({reason}) in {}", game.e.scene_name)
+                }
+                _ => {}
+            }
+            if !game.e.scene_name.is_empty() {
+                last_scene.clone_from(&game.e.scene_name);
+            }
+            game.e.skipping = true;
+            let frame_input = [InputEvent::KeyDown(Key::Control)];
+            let mut canvas = Canvas::new(1, 1);
+            let frame = Frame {
+                number: game.e.frame,
+                input: &frame_input,
+                canvas: &mut canvas,
+                mixer,
+            };
+            game.input(&frame);
+            game.run();
+            game.e.scene.finish();
+        }
+        panic!(
+            "{name}: no end at {:?} in {}",
+            game.vm.pc, game.e.scene_name
+        );
+    }
+
+    /// Plays every route of the walkthrough in turn on one game
+    /// (`TCD3_ROUTE` names the last one to play).
+    #[test]
+    fn routes_of_the_walkthrough() {
+        let Some(mut game) = open() else { return };
+        let last = std::env::var("TCD3_ROUTE").ok();
+        let mixer = Mixer::new(sound::CHANNELS);
+        game.e.sound.mixer = Some(mixer.clone());
+        game.e.player.skip_unread = true;
+        game.start(Start::NewGame).unwrap();
+        // The end of winter goes back to the books, not to the menu.
+        game.universal = false;
+        for route in routes() {
+            let ends = play_route(&mut game, &mixer, &route);
+            let data = &game.system.data;
+            let book = route.book;
+            let bits = data.heroines(book);
+            let heroines: [u32; 5] = std::array::from_fn(|k| (bits >> (2 * k)) & 3);
+            let extra = data.get(crate::system::setting::EX_SC, book);
+            eprintln!(
+                "== {}: ends {ends:?}, heroines {heroines:?}, mark {}, extra {extra}",
+                route.name,
+                data.mark(book)
+            );
+            let name = &route.name;
+            assert_eq!(ends.len(), route.seasons.len(), "{name}: {ends:?}");
+            if let Some(wanted) = route.heroines {
+                assert_eq!(heroines, wanted, "{name}: the endings");
+            }
+            if let Some(wanted) = route.mark {
+                assert_eq!(data.mark(book), wanted, "{name}: the bookmark");
+            }
+            if let Some(wanted) = route.extra {
+                assert_eq!(extra, wanted, "{name}: the extra scenarios");
+            }
+            if last.as_deref() == Some(name.as_str()) {
+                break;
+            }
+        }
+    }
+
     /// Starts `season` of book 0 from the title.
     fn start_season(game: &mut Game, canvas: &mut Canvas, mixer: &Mixer, season: usize) {
         assert!(run_until(

@@ -1,0 +1,433 @@
+# Routes through 果てしなく青い、この空の下で…。[完全版], from the walkthrough
+# 「果てしなく青い、この空の下で…。完整流程」 by 极乐fantasy on 2DFan
+# (https://2dfan.com/topics/13064, 2021), itself from メガネの殿堂.
+# The choices are written as the game spells them (without its ▽), which
+# differs here and there from the guide (……, 言う, 無い).
+#
+# The routes are played in order on one game, so what a book keeps carries
+# over: the five true endings in book 0 open the extra story (season 6)
+# and, with no bad ending seen in that book, its ？？？ (expert clear).
+#
+#   route <name>
+#   book <n>                 the book (栞) played, 0–2
+#   seasons <n> …            the seasons played in turn from the title
+#                            (1 the start, 2 spring, 3 summer, 4 autumn,
+#                            5 winter, 6 the extra story)
+#   <choice>                 every choice made, in order
+#
+# What the book must show at the end of the route:
+#
+#   heroines <n> × 5         the winter endings of 雨音, 悠夏, 藍, 明日菜
+#                            and 文乃 (H1ED–H5ED: 0 none, 1 bad, 2 true)
+#   mark <n>                 the bookmark: 0 white, 1 blue (a bad ending
+#                            seen), 2 pink (expert clear)
+#   extra <n>                the extra scenarios finished (EX_SC)
+
+route amane
+book 0
+seasons 1 2 3 4 5
+# 始業式 A
+雨音ちゃんが決める事だから
+四人で神社に行く
+車で送ってもらう
+どちらかと言うと好き
+今日は帰る
+# 春
+雨音と行く
+雨音ちゃんの方かな……
+# 夏
+悠夏に任せる
+雨音に自分も一緒に行くと言う
+# 秋
+今は取らない
+我慢する
+紫シャツに持っていく
+悪戯を止める
+断固として断る
+ペンチを使って
+ハサミを曲げる
+heroines 2 0 0 0 0
+mark 0
+
+route yuuka
+book 0
+seasons 1 2 3 4 5
+# 始業式 B
+俺もそう思うよ
+悠夏達と行く
+話したと言う
+辻夫に話を聞く
+雨音と共に帰る
+自分はそのまま帰る
+# 春
+# (without 始業式 D, the group is 悠夏 and 藍's: not asked)
+雨音とは別行動にする
+悠夏と一緒に行く
+膝枕をして貰う
+# 秋
+殺す気はない
+協力して欲しい
+悪戯を止めさせる事
+いや、いい
+奥に行く
+辺りを探す
+岩陰のあたり
+辺りを探す
+水の中
+辺りを探す
+岩陰のあたり
+辺りを探す
+水の中
+どのように歩くか話し合う
+歩いてみる
+右左右左と歩く
+# (talking again after 右左右左 opens 曲がる回数, which the guide leaves out)
+どのように歩くか話し合う
+歩いてみる
+曲がる回数を決めて歩く
+１回
+２回
+２回
+１回
+歩き出す
+悠夏と考える
+文字盤を押す
+押す
+『辰』（四時）
+『酉』（九時）
+『巳』（五時）
+heroines 2 2 0 0 0
+mark 0
+
+route ai
+book 0
+seasons 1 2 3 4 5
+# 始業式 C
+俺もそう思うよ
+やめておく
+藍と一緒に行く
+藍の机を見る
+まっすぐ帰る
+この封筒を届けに来た
+# 春
+# (without 始業式 D, the group is 悠夏 and 藍's: not asked)
+雨音とは別行動にする
+藍を探してくる
+遠慮する
+好きかな……
+# 秋
+藍をかくまって逃げる
+藍ちゃんを連れ戻す
+俺がお人好しだから
+それは避けたい
+同情した
+玄関、廊下、応接間のどれか
+玄関を探す
+玄関、廊下、応接間のどれか
+廊下を探す
+玄関、廊下、応接間のどれか
+応接間を探す
+台所、居間、洗面所のどれか
+台所を探す
+台所、居間、洗面所のどれか
+居間を探す
+台所、居間、洗面所のどれか
+洗面所を探す
+浴室、物置、子供部屋のどれか
+浴室を探す
+浴室、物置、子供部屋のどれか
+子供部屋を探す
+浴室、物置、子供部屋のどれか
+物置を探す
+heroines 2 2 2 0 0
+mark 0
+
+route asuna
+book 0
+seasons 1 2 3 4 5
+# 始業式 D (a)
+雨音ちゃんが決める事だから
+明日菜と一緒に行く
+家に帰る
+そうでもないよ……
+その方がいいかな……
+この封筒を届けに来た
+# 春
+雨音とは別行動にする
+文乃、明日菜のグループ
+知りたい
+# 夏
+ここに残る
+『愛欲の技術』を読む
+# 秋: 1日目
+ヤマノカミの神社
+安曇学園
+八車家
+松倉商店
+# 2日目
+八車家
+堂島の豪邸
+# 3日目
+ヤマノカミの神社
+heroines 2 2 2 2 0
+mark 0
+
+route fumino
+book 0
+seasons 1 2 3 4 5
+# 始業式 D (b)
+俺もそう思うよ
+やめておく
+明日菜と共に行く
+穂村神社に行く
+そのままでいい
+好きかもしれない
+# 春
+雨音とは別行動にする
+文乃、明日菜のグループ
+やめておく
+# 夏
+俺は構わない
+『女性の身体』を読む
+文乃ちゃんの家に行く
+心配している
+そうするだろうな
+# 秋
+約束を守った方がいい
+絵馬の事
+悠夏を心配して来た
+いつ頃からあるのか
+絵馬の絵は何？
+いつ頃描かれた物？
+墓場とは？
+退屈ではない
+地蔵と丸石の事
+怖いから
+手伝おうかと言う
+本当に左手法なのか聞く
+信じない
+死者の復活
+死者の安眠を守る為
+上手いと言う
+堂島の過去について
+heroines 2 2 2 2 2
+mark 2
+extra 0
+
+# The extra story opens with the five true endings; each scenario
+# opens the next.
+route extra
+book 0
+seasons 6 6 6
+女達の憂鬱
+女達の憂鬱２
+女達の決断
+# 料理対決: three ingredients, both of 雨音's
+たまご
+ほうれん草
+梅干し
+# ロープ引き: A, a, c (雨音 wins)
+藍を選ぶ
+文乃を選ぶ
+悠夏を選ぶ
+# 趣味対決
+潮騒の町
+heroines 2 2 2 2 2
+mark 2
+extra 3
+
+# The expert clear's ？？？: each heroine's after-story and 男達の憂鬱.
+route expert
+book 0
+seasons 6 6 6 6 6 6
+？？？
+雨音とのその後
+？？？
+悠夏とのその後
+？？？
+藍とのその後
+？？？
+明日菜とのその後
+？？？
+文乃とのその後
+？？？
+次のページへ
+男達の憂鬱
+mark 2
+extra 3
+
+# Bad endings, in a book of their own: one wrong choice in autumn.
+route amane-bad
+book 1
+seasons 1 2 3 4 5
+雨音ちゃんが決める事だから
+四人で神社に行く
+車で送ってもらう
+どちらかと言うと好き
+今日は帰る
+雨音と行く
+雨音ちゃんの方かな……
+悠夏に任せる
+雨音に自分も一緒に行くと言う
+ペンチを取る
+我慢する
+悪戯を止める
+断固として断る
+ペンチを使って
+heroines 1 0 0 0 0
+mark 1
+
+# A wrong hour on the dial.
+route yuuka-bad
+book 1
+seasons 1 2 3 4 5
+俺もそう思うよ
+悠夏達と行く
+話したと言う
+辻夫に話を聞く
+雨音と共に帰る
+自分はそのまま帰る
+雨音とは別行動にする
+悠夏と一緒に行く
+膝枕をして貰う
+殺す気はない
+協力して欲しい
+悪戯を止めさせる事
+いや、いい
+奥に行く
+辺りを探す
+岩陰のあたり
+辺りを探す
+水の中
+辺りを探す
+岩陰のあたり
+辺りを探す
+水の中
+どのように歩くか話し合う
+歩いてみる
+右左右左と歩く
+どのように歩くか話し合う
+歩いてみる
+曲がる回数を決めて歩く
+１回
+２回
+２回
+１回
+歩き出す
+悠夏と考える
+文字盤を押す
+押す
+『申』（八時）
+『酉』（九時）
+『巳』（五時）
+heroines 1 1 0 0 0
+mark 1
+
+# One wrong answer (S4W).
+route ai-bad
+book 1
+seasons 1 2 3 4 5
+俺もそう思うよ
+やめておく
+藍と一緒に行く
+藍の机を見る
+まっすぐ帰る
+この封筒を届けに来た
+雨音とは別行動にする
+藍を探してくる
+遠慮する
+好きかな……
+藍をかくまって逃げる
+藍ちゃんを連れ戻す
+俺が優しいから
+それは避けたい
+同情した
+玄関、廊下、応接間のどれか
+玄関を探す
+玄関、廊下、応接間のどれか
+廊下を探す
+玄関、廊下、応接間のどれか
+応接間を探す
+台所、居間、洗面所のどれか
+台所を探す
+台所、居間、洗面所のどれか
+居間を探す
+台所、居間、洗面所のどれか
+洗面所を探す
+浴室、物置、子供部屋のどれか
+浴室を探す
+浴室、物置、子供部屋のどれか
+子供部屋を探す
+浴室、物置、子供部屋のどれか
+物置を探す
+heroines 1 1 1 0 0
+mark 1
+
+# Six detours before the first place (COUNT > 5).
+route asuna-bad
+book 1
+seasons 1 2 3 4 5
+雨音ちゃんが決める事だから
+明日菜と一緒に行く
+家に帰る
+そうでもないよ……
+その方がいいかな……
+この封筒を届けに来た
+雨音とは別行動にする
+文乃、明日菜のグループ
+知りたい
+ここに残る
+『愛欲の技術』を読む
+雨音の家
+雨音の家
+雨音の家
+雨音の家
+雨音の家
+雨音の家
+ヤマノカミの神社
+安曇学園
+八車家
+松倉商店
+八車家
+堂島の豪邸
+ヤマノカミの神社
+heroines 1 1 1 1 0
+mark 1
+
+# The wrong answer to each question (FUM ≤ 5).
+route fumino-bad
+book 1
+seasons 1 2 3 4 5
+俺もそう思うよ
+やめておく
+明日菜と共に行く
+穂村神社に行く
+そのままでいい
+好きかもしれない
+雨音とは別行動にする
+文乃、明日菜のグループ
+やめておく
+俺は構わない
+『女性の身体』を読む
+文乃ちゃんの家に行く
+心配している
+そうするだろうな
+今は仕方がない時
+絵馬の事
+絵馬の事で来た
+いつ頃からあるのか
+絵馬の絵は何？
+いつ頃描かれた物？
+墓場とは？
+答えない
+地蔵と丸石の事
+歩きにくいから
+全部はめ込むのか聞く
+黙ってついていく
+信じる
+死者のお墓
+生け贄を捧げる場所
+面白くないと言う
+堂島の過去について
+heroines 1 1 1 1 1
+mark 1

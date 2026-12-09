@@ -149,7 +149,7 @@ impl SystemData {
         was
     }
 
-    fn get(&self, index: usize, book: usize) -> u32 {
+    pub fn get(&self, index: usize, book: usize) -> u32 {
         self.settings.get(index + book).copied().unwrap_or(0)
     }
 
