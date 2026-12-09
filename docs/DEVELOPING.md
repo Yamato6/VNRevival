@@ -8,6 +8,7 @@ releases are made. For playing, see the [user manual](MANUAL.md).
 * [Command line](#command-line)
 * [Pure Mail: what is implemented](#pure-mail-what-is-implemented)
 * [Large PonPon: what is implemented](#large-ponpon-what-is-implemented)
+* [果てしなく青い: what is implemented](#果てしなく青い-what-is-implemented)
 * [Release packages](#release-packages)
 * [Working on VNTools-rs at the same time](#working-on-vntools-rs-at-the-same-time)
 
@@ -18,8 +19,10 @@ VNTools-rs (format crates)      VNRevival
 ┌──────────────────────┐        ┌───────────────────────────────────────┐
 │ overflow-adv2        │──────▶ │ vnr-adv2   backend: engine → Session   │
 │   packs, LZSS, ...   │        │ vnr-lpp    backend: engine → Session   │
-│ overflow-lpp         │──────▶ │ vnr-core   runtime, interface, Backend │
-│ indeo (video)        │        │ vnrevival  the executable              │
+│ overflow-lpp         │──────▶ │ vnr-tcd3   backend: engine → Session   │
+│ topcat-tcd3          │──────▶ │ vnr-core   runtime, interface, Backend │
+│ indeo, mpeg1 (video) │        │ vnrevival  the executable              │
+│ vntools-po           │        │                                        │
 └──────────────────────┘        └───────────────────────────────────────┘
 ```
 
@@ -73,15 +76,19 @@ cargo test
 
 Tests that need real game data are skipped unless an environment variable
 points at the install: `ADV2_GAME_DIR` for Pure Mail, `LPP_GAME_DIR` for
-Large PonPon. With `VNR_SHOT_DIR` set, some of them also save screenshots
-there (`interface_tour` and `lpp_interface_tour` go through the
+Large PonPon, `TCD3_GAME_DIR` for 果てしなく青い. With `VNR_SHOT_DIR` set,
+some of them also save screenshots there (`interface_tour`,
+`lpp_interface_tour` and `tcd3_interface_tour` go through the
 interface with each game; `walks_a_route` plays a Large PonPon route
 through its choices, map and heart menu, `follows_the_guide` plays it
 to its five-heroine ending, and `routes_of_the_walkthrough` plays every
-route of a second walkthrough to its ending):
+route of a second walkthrough to its ending; 果てしなく青い has a
+`routes_of_the_walkthrough` of its own). `each_game_is_claimed_by_one_backend`
+checks that every installed game is recognised by its own backend only.
 
 ```sh
-ADV2_GAME_DIR="/path/to/PMAILDVD" LPP_GAME_DIR="/path/to/LPONPON" cargo test
+ADV2_GAME_DIR="/path/to/PMAILDVD" LPP_GAME_DIR="/path/to/LPONPON" \
+TCD3_GAME_DIR="/path/to/AO_VO" cargo test
 ```
 
 CI runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`
@@ -328,6 +335,79 @@ the one before it left, and checks the ones it must leave. Some voices the scrip
 are not in `SOUND.DAT` (gaps in the numbering, as in the original's
 files); they are skipped with a warning.
 
+## 果てしなく青い: what is implemented
+
+果てしなく青い、この空の下で…。[完全版] runs on TOPCAT's engine with `TCD3`
+packs, `AO_VO.exe`, whose formats are read by VNTools-rs's `topcat-tcd3`
+(its `FORMATS.md` documents them, with the program's addresses).
+`vnr-tcd3` finds the packs through the start-up list named after the
+executable (`AO_VO.TSD`), boots the game like the original (`INIT`, its
+variables, windows and names, then `TITLE`) at 800 × 600, and runs its
+compiled scripts on a reimplementation of the script machine (`Vm_Run`).
+
+Implemented: messages as `Msg_Build` puts them together (names copied
+into the text where the window has no name plate, the speaker's colours,
+pages kept in the side window and cleared after `@LF`), ruby and
+emphasis dots, size changes, typing one character at a time, the
+animated wait marks, voices (`@TALK`), the three message windows of
+`INIT` (the side window, also written vertically in columns from right
+to left as the original's setting does, and the bottom one for events),
+with the original's line-breaking rule; choices in the window; the
+cockpit of ten buttons under it; backgrounds and the 32 picture slots
+with their depth, fades and covers (`GLB`, `GLX`, `GLG`, `CL`, `CF`),
+the screen effects the scripts use (white and black flashes, quakes,
+negative); music, effects and voices on the engine's 24 sound slots,
+with loops and fades (Ogg Vorbis, with its loop points); and the
+original's screens: the title with its three bookmarks and the season
+select, the settings screen (`CONF`), the history (`REC`), the save and
+load notebooks, the extra story's menu and the opening movie (MPEG-1,
+decoded by VNTools-rs's `mpeg1`). The gallery, scene replay and music
+room are read from what `OMAKE` sets up (`SET_GM`, `SET_MM`, `SET_SM`).
+
+What outlives a play-through, as in the original's `SAVE/SYSTEM.DAT`
+(imported from it the first time), is kept in `system.json`: the three
+bookmarks with what each season decided, the `Z` flags and `SYS`
+variables, the settings block, the CGs seen, the lines read and the
+scenes finished. Saves are VNRevival's own format.
+
+Every command the scripts use is implemented, and each one has been
+checked against its handler in `AO_VO.exe` (the addresses are in
+`topcat-tcd3`'s `FORMATS.md` and in the crate's comments); playing every
+route of the tests prints no warning. The known differences are
+deliberate:
+
+- VNRevival's own save format; the original's saves (`SAVEnnn.DAT`) are
+  not read. Its save and load notebooks show VNRevival's slots (the
+  first page of the first bookmark is the interface's ten slots, the
+  quick row its quick save).
+- The settings VNRevival also has (screen mode, volumes, text speed,
+  auto mode, window opacity, skipping unread text, waiting for the
+  voice) are VNRevival's, shown and changed on both screens; F2, F3, F4
+  and the pause menu open VNRevival's screens, the cockpit and the title
+  the original's.
+- The opening movie plays the first time the original title is shown,
+  not before VNRevival's menu; the scene list plays it too.
+- A page too large for the original window (larger text sizes, or a
+  translation), or high contrast, gets VNRevival's box and history. The
+  original stops with an error on a page that overflows; its scripts
+  never do.
+- Translated text with spaces wraps between words; Japanese keeps the
+  original's rule.
+- The text is drawn in the font and with the edge chosen in VNRevival's
+  settings, and vertical writing uses that font's own vertical forms.
+
+The behaviour comes from reading the program, not from traces of the
+original running; a difference found by playing both side by side is
+a bug.
+
+`routes_of_the_walkthrough` plays the routes kept in
+`crates/vnr-tcd3/tests/data/routes.txt`, from a published walkthrough:
+the five heroines' true endings in one bookmark, then its extra story
+and the after-stories of the expert clear, and each heroine's bad ending
+in another bookmark, checking the endings and the bookmark's colour.
+The choices are written as the game spells them; the file notes where
+the scripts need a step the guide leaves out.
+
 ## Working on VNTools-rs at the same time
 
 The format crates are a git dependency. To use a local checkout instead,
@@ -337,7 +417,10 @@ create `.cargo/config.toml` (ignored by git) with:
 [patch."https://github.com/Yamato6/VNTools-rs"]
 overflow-adv2 = { path = "../VNTools-rs/overflow-adv2" }
 overflow-lpp = { path = "../VNTools-rs/overflow-lpp" }
+topcat-tcd3 = { path = "../VNTools-rs/topcat-tcd3" }
 indeo = { path = "../VNTools-rs/indeo" }
+mpeg1 = { path = "../VNTools-rs/mpeg1" }
+vntools-po = { path = "../VNTools-rs/vntools-po" }
 ```
 
 Comment the patch out again before committing, so that `Cargo.lock`

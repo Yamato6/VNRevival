@@ -4,13 +4,15 @@ VNRevival plays old visual novels from the files of **your own copy** of
 the game, on today's Windows, Linux and macOS. It does not come with any
 game: you need the game installed (or copied) on your computer first.
 
-Supported today: **Pure Mail** (Overflow, 2001), the DVD edition, and
-**Large PonPon** (らーじPonPon, Overflow, 1999).
+Supported today: **Pure Mail** (Overflow, 2001), the DVD edition,
+**Large PonPon** (らーじPonPon, Overflow, 1999) and
+**果てしなく青い、この空の下で…。[完全版]** (TOPCAT).
 
 * [Starting VNRevival](#starting-vnrevival)
 * [The library](#the-library)
 * [The main menu](#the-main-menu)
 * [Playing](#playing)
+* [Bookmarks and seasons](#bookmarks-and-seasons)
 * [The hero's name](#the-heros-name)
 * [Translations](#translations)
 * [Saving and loading](#saving-and-loading)
@@ -61,7 +63,8 @@ with a picture from the game and when you last played it.
 * **Add game…** opens a folder browser. Go to the folder where the game
   is installed: for Pure Mail, the one with `PMAIL.EXE`, `OF_ADV2.INI`
   and the `PACK` folder; for Large PonPon, the one with `MAIN.EXE`,
-  `MAINSYS.INI` and the `PACK` folder. When VNRevival recognises it, the game's name
+  `MAINSYS.INI` and the `PACK` folder; for 果てしなく青い, the one with
+  `AO_VO.exe`, `AO_VO.TSD` and the `DATA*.TCD` files. When VNRevival recognises it, the game's name
   appears at the bottom; click **Use this folder**. The drives are listed
   on the left (Windows); `..` goes up one folder.
 * Click a game to play it.
@@ -113,6 +116,42 @@ voice to end. A choice always waits for you.
 
 The **pause menu** has: back to the game, save, load, history, auto mode,
 settings, main menu and quit. Escape or a right click closes any screen.
+
+In **果てしなく青い** the row of buttons under the message window works
+as in the original: save, load, quick save, quick load, system (the
+game's settings), jump to the next choice, skip, auto, history and hide
+the window. Save, load and system open the original's screens; F2, F3,
+F4 and the pause menu open VNRevival's. "Jump to the next choice"
+(次の選択肢までジャンプ) asks first, and only works in scenes you have
+already finished once.
+
+## Bookmarks and seasons
+
+果てしなく青い is played in five seasons: the opening ceremony (始業式),
+spring, summer, autumn and winter, and a sixth, the extra story, opens
+once all five heroines' true endings have been seen. Each of the three
+**bookmarks** (栞) on the original title is a separate play-through that
+remembers what you decided in each season; when a season ends, you come
+back to the **season select** and can go on to the next one or replay any
+season the bookmark has reached. A bookmark turns blue once one of its
+endings was a bad one, and pink for the expert clear (every true ending
+with no bad one in between), which opens the extra story's last part.
+
+**New game** in VNRevival's menu opens the season select of the
+bookmark you used last; 戻る goes back to the menu, and so does the end
+of winter. With *System → At start* set to the game's title, the
+original title comes first: click a bookmark's 最初から to choose its
+season, 続きから to load, or 初期化 to empty it (it asks first). Its
+other buttons open VNRevival's extras and the game's own settings. The
+first time the original title is shown, the opening movie plays first,
+as in the original; it is in the scene list of the extras too.
+
+The game's own **settings** (システム設定: the cockpit's system button, or
+設定 on the title) has the original's rows and sliders. What VNRevival
+also has (full screen, volumes, text speed, auto mode, window opacity,
+skipping unread text, waiting for the voice) is VNRevival's setting
+itself: changing it on either screen changes both. Among the others is
+the original's vertical writing (縦書き) for the side window.
 
 ## The hero's name
 
@@ -231,6 +270,21 @@ Problems found while playing (a file that cannot be read, a text made
 for another version of the game) are printed in the terminal; start
 VNRevival from one to see them. Text with spaces wraps between words.
 
+For **果てしなく青い** the mods folder is `mods/tcd3/`, and the PO files
+come from its script pack:
+
+```
+vntools tcd3 text export "<game>/DATA2.TCD" --output text --lang es
+vntools tcd3 text check "<game>/DATA2.TCD" text
+```
+
+They hold the messages, the characters' names (all in `init.po`) and the
+choices. Ruby (`[reading,text]`), emphasis dots (`[text]`) and the game's
+inline commands (`@CR`, `@FS(22)`…) are explained in
+[VNTools-rs's guide](https://github.com/Yamato6/VNTools-rs/tree/main/topcat-tcd3#translating).
+Its `mod.json` needs no `names`: the names are translated in the PO
+files.
+
 ## Saving and loading
 
 Each game has **10 slots**. You can save whenever the game is waiting
@@ -240,6 +294,12 @@ a slot replaces it.
 
 Saves made with the original program cannot be loaded, and VNRevival's
 saves cannot be used by the original.
+
+果てしなく青い's own save and load screens show a notebook of ten pages of
+ten rows per bookmark, and a row for the quick save. The first page of
+the first bookmark holds VNRevival's ten slots, and the quick row its
+quick save, so both menus see the same saves there; the other pages are
+kept beside them.
 
 ## The history
 
@@ -269,6 +329,12 @@ elsewhere, Enter or Space play the page's voice again; right click or
 Escape close it. A page too large for it, or high contrast, opens
 VNRevival's history instead.
 
+果てしなく青い shows its own history too: one page of the message window
+at a time, as it was shown, with the original's bar beside it (five
+pages back, one back, one on, five on, close). Click a voiced message to
+hear it again. The wheel down past the last page, or a right click,
+closes it. With high contrast on, the history is VNRevival's.
+
 ## Extras
 
 * **Gallery**: the pictures you have seen. Click one to see it full
@@ -282,7 +348,9 @@ What you have not seen yet shows as "？". *System → Unlock all extras*
 opens everything. Progress made with the original program counts too:
 VNRevival reads its records the first time (for Pure Mail
 `SAVE\SAVEFL99.SAV`, and the options picked at choices from
-`SAVE\SAVESW99.SAV`; for Large PonPon the `SAVEDATA` folder). Large
+`SAVE\SAVESW99.SAV`; for Large PonPon the `SAVEDATA` folder; for
+果てしなく青い `SAVE\SYSTEM.DAT`, with its bookmarks). 果てしなく青い's music
+room opens, as in the original, once a bookmark has finished winter. Large
 PonPon's own copy of that folder already has everything unlocked, so its
 extras are all open from the start.
 
@@ -352,7 +420,7 @@ limited instead of distorting.
 
 **Game** appears for games with options of their own: for Pure Mail,
 [the hero's name](#the-heros-name); for Large PonPon, the names and the
-original's options (same section).
+original's options (same section); for 果てしなく青い, the translation.
 
 ## Fonts
 
@@ -396,6 +464,9 @@ In that folder:
 * `saves/<game>/`: the saves of each game, plus what belongs to that game:
   the names and the translation in use (`options.json`), what you have read (`read.json`), the music
   heard (`music.json`) and the records the extras use (`system.sav`).
+  For 果てしなく青い, `system.json` holds the bookmarks, the settings of its
+  own screen, what you have read and the extras, as the original's
+  `SAVE\SYSTEM.DAT` does.
 * `mods/<game>/`: the game's translations, one folder each (see
   [Translations](#translations)).
 * `soundfonts/` (optional): a SoundFont of your own (see
@@ -415,7 +486,8 @@ warnings VNRevival writes while it runs, start it from a terminal.
 the folder that holds the game's program and data, not one above or
 below it. For Pure Mail it must have `PMAIL.EXE`, `OF_ADV2.INI` and
 `PACK\SCRIPT.DAT`; for Large PonPon, `MAINSYS.INI` and
-`PACK\SCRIPT.DAT`.
+`PACK\SCRIPT.DAT`; for 果てしなく青い, `AO_VO.exe`, `AO_VO.TSD` and the
+`DATA*.TCD` files it lists.
 
 **There is no sound.** VNRevival still runs without a sound device. Check
 the volumes in *Settings → Sound* and that the system has an output

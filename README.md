@@ -93,7 +93,8 @@ Whatever the settings:
 * **Game options.** Pure Mail and Large PonPon ask for the hero's name at
   a new game, as the originals did, with Japanese input through your
   system's IME. Large PonPon's own options (PonPon mode, per-heroine
-  pictures, which characters are voiced) are there too.
+  pictures, which characters are voiced) are there too, and
+  果てしなく青い keeps its own settings screen next to VNRevival's.
 
 | Action | Mouse | Keyboard |
 |---|---|---|
@@ -140,6 +141,7 @@ one and how to make your own.
 |---|---|---|
 | OverflowADV2 | Pure Mail (Overflow, 2001), DVD edition | Playable from start to finish on its original scripts, including the opening movie, the in-game PC (chat, mail, letters) and the endings' staff roll. Every engine function is implemented and checked against the original program, so it plays as close to the original as it can; what differs is VNRevival's own menus (saves, extras, options) in place of the original's. |
 | Overflow `MAIN.EXE` | Large PonPon (Overflow, 1999) | Playable from start to finish on its original scripts, with the title, the map, the heart menu, the original's message window, choices and log, every transition, animated mouths and the staff roll. Every engine function is implemented and checked against the original program. Its MIDI music plays through the bundled SoundFont, so it sounds close to, not exactly like, the original's synthesizer. Automated tests play two published walkthroughs to every ending (every heroine's, with and without a child where there is one, メルチナ's, all five together, the head nurse's, and さつき's over four playthroughs in a row), with their epilogues and staff roll, and a route of their own reaches the bad ending. |
+| TOPCAT TCD3 (`AO_VO.exe`) | 果てしなく青い、この空の下で…。[完全版] (TOPCAT) | Playable from start to finish on its original scripts, with the original's own screens: the three bookmarks and the season select, the message windows (also written vertically), the buttons under them, its history, settings and save screens, the extra story and the opening movie. Every command the scripts use is implemented and checked against the original program. Automated tests play a published walkthrough to every heroine's true and bad ending, the extra story and the after-stories of the expert clear. |
 
 More engines are planned. If you would like a game supported, open a
 [game request](https://github.com/Yamato6/VNRevival/issues/new/choose).
@@ -153,7 +155,8 @@ More engines are planned. If you would like a game supported, open a
 2. Open VNRevival and click **Add game…**, then choose the folder where
    your game is installed (for Pure Mail, the one with `PMAIL.EXE` and
    the `PACK` folder; for Large PonPon, the one with `MAIN.EXE`,
-   `MAINSYS.INI` and `PACK`).
+   `MAINSYS.INI` and `PACK`; for 果てしなく青い, the one with
+   `AO_VO.exe`, `AO_VO.TSD` and the `DATA*.TCD` files).
 3. Click the game to play.
 
 The packages are not signed by Microsoft or notarised by Apple, so the
@@ -201,7 +204,10 @@ Contributions are welcome. Please read
 5. ✅ Translation mods (text). 🚧 Replacing pictures and sounds.
 6. ✅ Large PonPon complete (Overflow `MAIN.EXE`): every engine function,
    checked against the original program, and every ending played by the tests.
-7. 🚧 More engines.
+7. ✅ 果てしなく青い complete (TOPCAT TCD3): every command the scripts
+   use, checked against the original program, and every ending played by
+   the tests.
+8. 🚧 More engines.
 
 ## License
 
@@ -213,4 +219,5 @@ GeneralUser GS License v2.0.
 
 Game names, pictures and trademarks belong to their owners; the
 screenshots above show a copy of Pure Mail © Overflow. This project is
-not affiliated with Overflow or any other developer or publisher.
+not affiliated with Overflow, TOPCAT or any other developer or
+publisher.
