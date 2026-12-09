@@ -10,6 +10,7 @@ pub mod config;
 pub mod extras;
 pub mod game;
 pub mod movie;
+pub mod options;
 pub mod rec;
 pub mod scene;
 pub mod screens;
@@ -71,6 +72,7 @@ impl Backend for Tcd3 {
             options.font.clone(),
         )?;
         running.set_data_dir(options.saves.clone().or_else(|| vnr_core::save_dir(game)));
+        running.set_mods_dir(options.mods.clone().or_else(|| vnr_core::mods_dir(game)));
         Ok(Box::new(running))
     }
 }

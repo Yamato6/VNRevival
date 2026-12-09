@@ -17,13 +17,14 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use topcat_tcd3::script::Record;
-use topcat_tcd3::text::DialogueMessage;
+use topcat_tcd3::text::{self as tcd3_text, Applied, DialogueMessage, Role, Translation};
+use vnr_core::mods::{self, ModEntry};
 use vnr_core::saves::Slots;
 use vnr_core::ui::Surface;
 use vnr_core::{
     BackendError, Canvas, Clip, Color, FPS, Font, FontChoice, FontFamily, Frame, GalleryEntry,
-    HistoryEntry, InputEvent, Key, MouseButton, Outline, ReplayScene, SaveData, Session,
-    SessionEvent, Settings as PlayerSettings, Sprite, Start, TextStyle, Track,
+    GameOption, HistoryEntry, InputEvent, Key, Language, MouseButton, Outline, ReplayScene,
+    SaveData, Session, SessionEvent, Settings as PlayerSettings, Sprite, Start, TextStyle, Track,
 };
 
 use crate::assets::Assets;
@@ -31,6 +32,7 @@ use crate::cockpit::{self, Button};
 use crate::config::{self, Config, Options};
 use crate::extras::{self, Extras};
 use crate::movie::Movie;
+use crate::options::GameOptions;
 use crate::rec::{self, Rec};
 use crate::scene::{self, Content, DEFAULT_Z, FADE_STEPS, HEIGHT, OO_STEPS, Place, Scene, WIDTH};
 use crate::screens::{self, Action, Title};
@@ -195,8 +197,14 @@ pub struct Engine {
     assets: Assets,
     ui: Ui,
     speakers: BTreeSet<String>,
-    /// Each script's messages by their first record.
+    /// Each script's messages by their first record, translated.
     messages: HashMap<usize, Arc<HashMap<usize, DialogueMessage>>>,
+    /// The translation in use and its mod's id.
+    translation: Option<(String, Translation)>,
+    /// Each script's translated texts.
+    applied: HashMap<usize, Arc<Applied>>,
+    /// Translated speaker names, by the original's.
+    names: HashMap<String, String>,
     font: Font,
     font_choice: Option<FontChoice>,
     sound: Sound,
@@ -284,21 +292,95 @@ impl Engine {
         })
     }
 
+    /// The translated texts of `script` (none without a translation).
+    fn applied_of(&mut self, program: &Program, script: usize) -> Arc<Applied> {
+        let (translation, speakers) = (&self.translation, &program.speakers);
+        self.applied
+            .entry(script)
+            .or_insert_with(|| {
+                let applied = translation.as_ref().zip(program.codes.get(script)).map(
+                    |((id, translation), code)| {
+                        let (applied, _, issues) =
+                            translation.apply(&code.name, &code.script, speakers);
+                        mods::report(id, &issues);
+                        applied
+                    },
+                );
+                Arc::new(applied.unwrap_or_default())
+            })
+            .clone()
+    }
+
     fn messages_of(
         &mut self,
         program: &Program,
         script: usize,
     ) -> Arc<HashMap<usize, DialogueMessage>> {
-        let speakers = &self.speakers;
-        self.messages
-            .entry(script)
-            .or_insert_with(|| {
-                let found = program.codes.get(script).map_or_else(Vec::new, |c| {
-                    topcat_tcd3::text::messages(&c.script, speakers)
-                });
-                Arc::new(found.into_iter().map(|m| (m.first_record, m)).collect())
+        if let Some(found) = self.messages.get(&script) {
+            return found.clone();
+        }
+        let applied = self.applied_of(program, script);
+        let found = program
+            .codes
+            .get(script)
+            .map_or_else(Vec::new, |c| tcd3_text::messages(&c.script, &self.speakers));
+        let found: HashMap<_, _> = found
+            .into_iter()
+            .map(|mut m| {
+                if let Some((Role::Dialogue, lines)) = applied.texts.get(&m.offset) {
+                    m.lines.clone_from(lines);
+                }
+                (m.first_record, m)
             })
-            .clone()
+            .collect();
+        let found = Arc::new(found);
+        self.messages.insert(script, found.clone());
+        found
+    }
+
+    /// The name shown for `speaker`, translated.
+    fn shown_name<'a>(&'a self, speaker: &'a str) -> &'a str {
+        self.names.get(speaker).map_or(speaker, String::as_str)
+    }
+
+    /// Uses a translation (`(mod id, texts)`), or the original texts.
+    fn set_translation(&mut self, program: &Program, translation: Option<(String, Translation)>) {
+        if let Some((id, t)) = &translation {
+            let names = program.codes.iter().map(|c| c.name.as_str());
+            mods::report(id, &t.unknown_scripts(names));
+        }
+        self.translation = translation;
+        self.applied.clear();
+        self.messages.clear();
+        self.names.clear();
+        if self.translation.is_none() {
+            return;
+        }
+        // The names are `SET_NAME` records, all in `INIT`.
+        let Some(init) = program.script("INIT") else {
+            return;
+        };
+        let applied = self.applied_of(program, init);
+        for entry in tcd3_text::analyze(&program.codes[init].script, &program.speakers) {
+            if let (Role::Speaker, Some((_, lines))) =
+                (entry.role, applied.texts.get(&entry.offset))
+            {
+                self.names.insert(entry.text, text::plain(lines));
+            }
+        }
+    }
+
+    /// `choices` of the `SEL` in `script`, translated.
+    fn translate_choices(&mut self, program: &Program, script: usize, choices: &mut [Choice]) {
+        if self.translation.is_none() {
+            return;
+        }
+        let applied = self.applied_of(program, script);
+        for c in choices {
+            if let Some((Role::Choice, lines)) = applied.texts.get(&c.offset) {
+                c.text = text::plain(lines);
+            }
+        }
     }
 
     fn close_window(&mut self) {
@@ -317,7 +399,8 @@ impl Engine {
             .frame(self.window_mode.frame(self.options.vertical))
             .is_none_or(|f| f.names_inside);
         let narration = msg.speaker == NARRATION;
-        let name = (names_inside && !narration).then_some(msg.speaker.as_str());
+        let shown = self.shown_name(&msg.speaker).to_string();
+        let name = (names_inside && !narration).then_some(shown.as_str());
         let mut parts = text::parts(&msg.lines, name, &speaker);
         // A message that ends with `@LF` waits for a page: the next one
         // starts on a new page (`Msg_Build` keeps the window's text only
@@ -328,7 +411,7 @@ impl Engine {
             last.wait = Wait::Page;
         }
         let entry = Entry {
-            speaker: (!narration).then(|| msg.speaker.clone()),
+            speaker: (!narration).then_some(shown),
             text: text::plain(&msg.lines),
             voice: msg.voice.clone(),
             at: Some(at),
@@ -676,7 +759,19 @@ pub struct Game {
     sl_backdrop: Option<Canvas>,
     /// Settings changed there, for VNRevival to keep.
     changed_settings: Option<PlayerSettings>,
+    /// VNRevival's own options for the game.
+    game_options: GameOptions,
+    /// The folder of the game's mods, and the mods in it.
+    mods_dir: Option<PathBuf>,
+    mods: Vec<Tcd3Mod>,
 }
+
+/// A translation mod (its `names` are not used: the names are texts of
+/// the scripts).
+type Tcd3Mod = ModEntry<serde::de::IgnoredAny>;
+
+/// The id of the translation option.
+const TRANSLATION_OPTION: &str = "translation";
 
 impl Game {
     pub fn new(
@@ -703,6 +798,9 @@ impl Game {
             ui,
             speakers,
             messages: HashMap::new(),
+            translation: None,
+            applied: HashMap::new(),
+            names: HashMap::new(),
             font,
             font_choice,
             sound: Sound::new(),
@@ -760,6 +858,9 @@ impl Game {
             sl: None,
             sl_backdrop: None,
             changed_settings: None,
+            game_options: GameOptions::default(),
+            mods_dir: None,
+            mods: Vec::new(),
         })
     }
 
@@ -767,8 +868,80 @@ impl Game {
     /// it (or imported from the original's `SAVE\SYSTEM.DAT`).
     pub fn set_data_dir(&mut self, dir: Option<PathBuf>) {
         self.system = System::open(dir.as_deref(), &self.root);
+        self.game_options = dir.as_deref().map(GameOptions::load).unwrap_or_default();
         self.data_dir = dir;
         self.take_options();
+        self.load_translation();
+    }
+
+    /// Sets the folder of the game's mods and uses the translation the
+    /// options name.
+    pub fn set_mods_dir(&mut self, dir: Option<PathBuf>) {
+        self.mods = dir.as_deref().map(mods::list).unwrap_or_default();
+        self.mods_dir = dir;
+        self.load_translation();
+    }
+
+    fn load_translation(&mut self) {
+        if self.mods_dir.is_none() {
+            return;
+        }
+        let wanted = self.game_options.translation.clone();
+        if let Err(e) = self.use_translation(wanted.as_deref()) {
+            eprintln!("could not use the translation: {e}");
+            self.use_translation(None).ok();
+        }
+    }
+
+    /// Shows the texts of mod `id`, or the original ones. The message on
+    /// screen keeps its text; the next ones are translated.
+    fn use_translation(&mut self, id: Option<&str>) -> Result<(), String> {
+        let loaded = match id {
+            Some(id) => {
+                let dir = self.mods_dir.as_deref().ok_or("there is no mods folder")?;
+                if !self.mods.iter().any(|m| m.id == id) {
+                    return Err(format!("there is no mod {id} in {}", dir.display()));
+                }
+                let (translation, issues) = Translation::load_dir(&mods::text_dir(&dir.join(id)))
+                    .map_err(|e| e.to_string())?;
+                mods::report(id, &issues);
+                Some((id.to_string(), translation))
+            }
+            None => None,
+        };
+        self.e.set_translation(&self.program, loaded);
+        Ok(())
+    }
+
+    fn translation_option(&self, language: Language) -> GameOption {
+        let (label, original) = match language {
+            Language::English => ("Translation", "Original (Japanese)"),
+            Language::Spanish => ("Traducción", "Original (japonés)"),
+            Language::Japanese => ("翻訳", "オリジナル（日本語）"),
+        };
+        let mut choices = vec![(String::new(), original.to_string())];
+        choices.extend(self.mods.iter().map(|m| (m.id.clone(), m.label())));
+        let value = (self.game_options.translation.as_ref())
+            .filter(|id| choices.iter().any(|(c, _)| c == *id))
+            .cloned()
+            .unwrap_or_default();
+        let hint = self.mods_dir.as_ref().map(|d| {
+            let folder = d.display();
+            match language {
+                Language::English => format!("Translations are installed in {folder}"),
+                Language::Spanish => format!("Las traducciones se instalan en {folder}"),
+                Language::Japanese => format!("翻訳は {folder} に入れます"),
+            }
+        });
+        GameOption {
+            id: TRANSLATION_OPTION.into(),
+            label: label.into(),
+            value,
+            default: String::new(),
+            max_chars: 0,
+            hint,
+            choices,
+        }
     }
 
     /// A fresh machine at `INIT`, its variables defined by running
@@ -1626,7 +1799,9 @@ impl Game {
                     self.e
                         .show_message(&self.program, MessageRef { script, first });
                 }
-                Step::Select(choices) => {
+                Step::Select(mut choices) => {
+                    self.e
+                        .translate_choices(&self.program, self.vm.pc.script, &mut choices);
                     self.end_jump();
                     if self.e.skipping {
                         // Skipping stops at choices (`Cmd_SEL` clears it).
@@ -2555,6 +2730,31 @@ impl Session for Game {
         self.changed_settings.take()
     }
 
+    fn options(&mut self, language: Language) -> Vec<GameOption> {
+        if let Some(dir) = &self.mods_dir {
+            self.mods = mods::list(dir);
+        }
+        vec![self.translation_option(language)]
+    }
+
+    fn set_option(&mut self, id: &str, value: &str) -> Result<(), String> {
+        if id != TRANSLATION_OPTION {
+            return Err(format!("there is no option {id}"));
+        }
+        let wanted = (!value.is_empty()).then_some(value);
+        if let Err(e) = self.use_translation(wanted) {
+            self.load_translation();
+            return Err(e);
+        }
+        self.game_options.translation = wanted.map(str::to_string);
+        if let Some(dir) = &self.data_dir
+            && let Err(e) = self.game_options.store(dir)
+        {
+            eprintln!("could not keep the options: {e}");
+        }
+        Ok(())
+    }
+
     fn freeze(&mut self, frozen: bool) {
         if let Some(mixer) = &self.e.sound.mixer
             && self.e.movie.is_some()
@@ -3273,6 +3473,92 @@ mod tests {
         // On an empty page they start in the first column.
         game.e.page.clear();
         assert_eq!(game.choice_rows(1)[0], (745, 56, 30, 416));
+    }
+
+    #[test]
+    fn a_translation_changes_messages_names_and_choices() {
+        let Some(mut game) = open() else { return };
+        let mods = std::env::temp_dir().join(format!("vnr-tcd3-mods-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&mods);
+        let text_dir = mods.join("en").join(mods::TEXT_DIR);
+        std::fs::create_dir_all(&text_dir).unwrap();
+        std::fs::write(
+            mods.join("en").join(mods::INFO_FILE),
+            r#"{"name": "English"}"#,
+        )
+        .unwrap();
+        // A choice of some script, and the scripts with the texts below.
+        let program = &game.program;
+        let (choice_script, choice) = (program.codes.iter().enumerate())
+            .find_map(|(i, c)| {
+                tcd3_text::analyze(&c.script, &program.speakers)
+                    .into_iter()
+                    .find(|e| e.role == Role::Choice)
+                    .map(|e| (i, e))
+            })
+            .unwrap();
+        for (i, code) in program.codes.iter().enumerate() {
+            let mut catalog = tcd3_text::export(&code.name, &code.script, &program.speakers, "en");
+            let mut any = false;
+            for m in &mut catalog.messages {
+                m.string = match m.id.as_str() {
+                    "雨音" => "Amane".into(),
+                    "新しい年度、新しい年。" => "A new school year, a new year.".into(),
+                    id if i == choice_script && id == choice.text => "Choice one".into(),
+                    _ => continue,
+                };
+                any = true;
+            }
+            if any {
+                let file = format!("{}.po", tcd3_text::script_key(&code.name));
+                std::fs::write(text_dir.join(file), catalog.write()).unwrap();
+            }
+        }
+        game.set_mods_dir(Some(mods.clone()));
+        let option = &game.options(Language::English)[0];
+        assert_eq!(option.value, "");
+        assert!(
+            option
+                .choices
+                .iter()
+                .any(|(id, label)| id == "en" && label == "English")
+        );
+        game.set_option(TRANSLATION_OPTION, "en").unwrap();
+        assert_eq!(game.e.shown_name("雨音"), "Amane");
+        assert_eq!(game.e.shown_name("ＭＥＳ"), "ＭＥＳ");
+        let mut choices = vec![Choice {
+            text: choice.text.clone(),
+            offset: choice.offset,
+            to: Pc {
+                script: choice_script,
+                record: 0,
+            },
+        }];
+        game.e
+            .translate_choices(&game.program, choice_script, &mut choices);
+        assert_eq!(choices[0].text, "Choice one");
+
+        let mixer = Mixer::new(sound::CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        game.start(Start::NewGame).unwrap();
+        start_season(&mut game, &mut canvas, &mixer, 1);
+        assert!(run_until(
+            &mut game,
+            &mut canvas,
+            &mixer,
+            2000,
+            |_| vec![],
+            |g| { matches!(g.e.mode, Mode::Message { .. }) }
+        ));
+        assert_eq!(
+            game.e.history.back().unwrap().text,
+            "A new school year, a new year."
+        );
+        // Back to the original; an unknown mod is refused.
+        game.set_option(TRANSLATION_OPTION, "").unwrap();
+        assert_eq!(game.e.shown_name("雨音"), "雨音");
+        assert!(game.set_option(TRANSLATION_OPTION, "missing").is_err());
+        let _ = std::fs::remove_dir_all(&mods);
     }
 
     #[test]

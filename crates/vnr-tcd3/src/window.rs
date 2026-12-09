@@ -458,6 +458,12 @@ pub struct Layout {
     pub lines: usize,
 }
 
+/// Whether `c` is part of a word kept whole at the end of a line: a
+/// character of the scripts that separate words with spaces.
+fn is_word_char(c: char) -> bool {
+    !c.is_whitespace() && u32::from(c) < 0x2e80
+}
+
 /// Lays `page` out in lines `width` long, for text of `size` pixels
 /// (the window's own size is [`BASE_SIZE`]), across or (`vertical`) down.
 /// Each character takes its width in `font` (its height in a column); a
@@ -478,6 +484,8 @@ pub fn layout(font: &mut Font, page: &Page, size: f32, width: f32, vertical: boo
     let mut x = 0.0f32;
     let mut line = 0usize;
     let mut at = 0usize;
+    // The current line began where the previous one ran out of room.
+    let mut wrapped = false;
     for block in &page.blocks {
         let mut cur = size;
         for span in &block.spans {
@@ -495,21 +503,47 @@ pub fn layout(font: &mut Font, page: &Page, size: f32, width: f32, vertical: boo
                 Span::Break => {
                     line += 1;
                     x = 0.0;
+                    wrapped = false;
                 }
                 Span::Size(s) => {
                     cur = s.map_or(size, |s| f32::from(s) * size / BASE_SIZE);
                 }
                 Span::Text(text) => {
+                    let chars: Vec<char> = text.chars().collect();
                     let mut run = String::new();
                     let mut run_x = x;
                     let mut run_first = at;
-                    for c in text.chars() {
+                    // Chars left of a word that moved whole to a new line.
+                    let mut in_word = 0usize;
+                    for (i, &c) in chars.iter().enumerate() {
+                        // A line that the one before ran out of room for
+                        // does not start with a space.
+                        if wrapped && x == 0.0 && c == ' ' {
+                            at += 1;
+                            continue;
+                        }
                         let advance = measure(font, c.encode_utf8(&mut [0; 4]), cur);
-                        let need = if HALF.contains(c) {
+                        let mut need = if HALF.contains(c) {
                             advance
                         } else {
                             advance * 2.0
                         };
+                        // Words of scripts written with spaces (translations)
+                        // go whole to the next line, unless longer than one.
+                        if in_word > 0 {
+                            in_word -= 1;
+                            need = 0.0;
+                        } else if is_word_char(c)
+                            && chars.get(i + 1).is_some_and(|&n| is_word_char(n))
+                        {
+                            let len = chars[i..].iter().take_while(|&&n| is_word_char(n)).count();
+                            let word: String = chars[i..i + len].iter().collect();
+                            let word_width = measure(font, &word, cur);
+                            if word_width <= width {
+                                need = word_width;
+                                in_word = len - 1;
+                            }
+                        }
                         if x > 0.0 && x + need > width {
                             if !run.is_empty() {
                                 out.items.push(place(
@@ -522,6 +556,11 @@ pub fn layout(font: &mut Font, page: &Page, size: f32, width: f32, vertical: boo
                             }
                             line += 1;
                             x = 0.0;
+                            wrapped = true;
+                            if c == ' ' {
+                                at += 1;
+                                continue;
+                            }
                         }
                         if run.is_empty() {
                             run_x = x;
@@ -722,6 +761,48 @@ mod tests {
     fn colours_are_decimal() {
         assert_eq!(decimal_rgb(255255255), [255, 255, 255]);
         assert_eq!(decimal_rgb(100100100), [100, 100, 100]);
+    }
+
+    fn page_of(text: &str) -> Page {
+        Page {
+            blocks: vec![crate::text::Block {
+                color: [255; 3],
+                shadow: [0; 3],
+                spans: vec![Span::Text(text.into())],
+            }],
+            ..Page::default()
+        }
+    }
+
+    #[test]
+    fn words_move_whole_to_the_next_line() {
+        let Ok(mut font) = vnr_core::FontChoice::default().load(vnr_core::FontFamily::Gothic)
+        else {
+            return;
+        };
+        let text = "the quick brown fox jumps over the lazy dog again and again";
+        let width = font.measure("the quick brown fox", 20.0) + 1.0;
+        let laid = layout(&mut font, &page_of(text), 20.0, width, false);
+        assert!(laid.lines > 1);
+        let mut lines = vec![String::new(); laid.lines];
+        for item in &laid.items {
+            lines[item.line].push_str(&item.text);
+        }
+        for line in &lines {
+            assert!(!line.starts_with(' '), "{lines:?}");
+            assert!(font.measure(line.trim_end(), 20.0) <= width, "{lines:?}");
+        }
+        // No word was cut, and every character is counted once.
+        let words: Vec<&str> = lines.iter().flat_map(|l| l.split_whitespace()).collect();
+        assert_eq!(words, text.split(' ').collect::<Vec<_>>());
+        let last = laid.items.last().unwrap();
+        assert_eq!(last.first + last.text.chars().count(), text.chars().count());
+
+        // Japanese keeps the original's rule: any character may start a line.
+        let japanese = "あいうえおかきくけこさしすせそ";
+        let width = font.measure("あいうえお", 20.0) + 1.0;
+        let laid = layout(&mut font, &page_of(japanese), 20.0, width, false);
+        assert_eq!(laid.lines, 4);
     }
 
     #[test]
