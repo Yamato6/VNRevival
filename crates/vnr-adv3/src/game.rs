@@ -24,10 +24,10 @@ use vnr_adv2::transition::Effect;
 use vnr_core::{
     BackendError, Canvas, Color, Ducking, FPS, FontFamily, Frame, HistoryEntry, InputEvent, Key,
     Mixer, MouseButton, SaveData, Session, SessionEvent, Settings as PlayerSettings, Start,
-    TextStyle,
 };
 
 use crate::assets::{Assets, Placed};
+use crate::choice::{self, Kind};
 use crate::ini::Ini;
 use crate::map::{self, MapView};
 use crate::message::{self, Message, State};
@@ -59,9 +59,6 @@ const FADE_MS: u64 = 1000;
 const TITLE_FINISHED_FLAG: u16 = 0xcb;
 /// Pause after the title's first fade (`FUN_0043fc51(500)`).
 const TITLE_PAUSE_MS: u64 = 500;
-/// Rows of a choice in the message window.
-const CHOICE_TOP: i32 = window::TOP + 20;
-const CHOICE_ROW: i32 = 32;
 
 /// Where the game is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,8 +72,12 @@ enum Mode {
         items: Vec<String>,
         /// The values to store, by item.
         values: Vec<i32>,
+        kinds: Vec<Kind>,
+        layout: choice::Layout,
         target: Option<u32>,
         hover: Option<usize>,
+        /// Where the arrow keys start when nothing is lit.
+        last: usize,
     },
     /// `sys 21`: until this frame, or a click.
     Wait { until: u64 },
@@ -376,8 +377,16 @@ impl Engine {
     }
 
     /// A choice of the text log's entries (`sys 07`, `09`, `0b`):
-    /// `values` gives what to store for each, `None` the 1-based index.
-    fn choose_from_log(&mut self, vm: &mut Machine, args: &[u32], by_value: bool) -> Flow {
+    /// `by_value` stores the number after each entry, else its 1-based
+    /// index. `sys 09` starts the arrow keys at the item the variable
+    /// holds and lights its items in teal.
+    fn choose_from_log(
+        &mut self,
+        vm: &mut Machine,
+        args: &[u32],
+        by_value: bool,
+        store: bool,
+    ) -> Flow {
         let library = vm.library().clone();
         let mut items = Vec::new();
         let mut values = Vec::new();
@@ -393,14 +402,38 @@ impl Engine {
         if items.is_empty() {
             return Flow::Continue;
         }
-        self.choice(items, values, target(args))
+        let target = target(args);
+        let (kind, start) = if store {
+            (Kind::Store, target.map_or(1, |t| vm.value(self, t)))
+        } else {
+            // Read tracking is not kept yet: nothing was picked before.
+            (Kind::Plain, 1)
+        };
+        let kinds = vec![kind; items.len()];
+        self.choice(items, values, kinds, target, start)
     }
 
-    fn choice(&mut self, items: Vec<String>, values: Vec<i32>, target: Option<u32>) -> Flow {
-        self.window_shown = true;
+    /// `choice_menu_run`: the window goes away and the items show as
+    /// bars (see [`choice`]).
+    fn choice(
+        &mut self,
+        items: Vec<String>,
+        values: Vec<i32>,
+        kinds: Vec<Kind>,
+        target: Option<u32>,
+        start: i32,
+    ) -> Flow {
+        let widths = (items.iter())
+            .map(|s| choice::text_width(&mut self.fonts, &self.ini, s))
+            .collect();
+        let layout = choice::Layout::new(widths, (stage::WIDTH as i32, stage::HEIGHT as i32));
+        self.window_shown = false;
         self.mode = Mode::Choice {
+            last: (start.max(1) as usize - 1).min(items.len() - 1),
             items,
             values,
+            kinds,
+            layout,
             target,
             hover: None,
         };
@@ -621,8 +654,9 @@ impl Host for Engine {
                 self.text_mode = num(0);
                 self.speaker = strings(vm, args).pop().unwrap_or_default();
             }
-            0x07 => return self.choose_from_log(vm, args, false),
-            0x09 | 0x0b => return self.choose_from_log(vm, args, true),
+            0x07 => return self.choose_from_log(vm, args, false, false),
+            0x09 => return self.choose_from_log(vm, args, true, true),
+            0x0b => return self.choose_from_log(vm, args, true, false),
             0x02 => self.window_shown = self.message.is_some(),
             0x03 => self.window_shown = false,
             // Chapter and scene titles (shown in the window title).
@@ -762,7 +796,9 @@ impl Host for Engine {
                 return self.choice(
                     (1..=3).map(|i| i.to_string()).collect(),
                     vec![1, 2, 3],
+                    vec![Kind::Plain; 3],
                     target(args),
+                    1,
                 );
             }
             0xe1 => {
@@ -823,6 +859,11 @@ impl Game {
     /// Where VNRevival keeps this game's saves.
     pub fn set_saves_dir(&mut self, dir: Option<PathBuf>) {
         self.engine.saves_dir = dir;
+    }
+
+    /// A choice menu waits for the player.
+    pub fn on_choice(&self) -> bool {
+        matches!(self.engine.mode, Mode::Choice { .. })
     }
 
     /// The title menu waits for the player (`sys d5`).
@@ -911,6 +952,7 @@ impl Game {
         let mut mouse_moved = false;
         let mut place: Option<usize> = None;
         let mut title: Option<usize> = None;
+        let mut letter: Option<usize> = None;
         for event in frame.input {
             match event {
                 InputEvent::KeyDown(Key::Control) => e.skipping = true,
@@ -926,8 +968,8 @@ impl Game {
                 } => {
                     e.pointer = (*x, *y);
                     match &e.mode {
-                        Mode::Choice { items, .. } => {
-                            pick = choice_at(items.len(), *x, *y);
+                        Mode::Choice { layout, .. } => {
+                            pick = layout.item_at(*x, *y);
                             continue;
                         }
                         Mode::Select3 { .. } => {
@@ -978,8 +1020,19 @@ impl Game {
                 InputEvent::KeyDown(Key::Down) => moved = Some(1),
                 InputEvent::KeyDown(Key::Left) => moved = Some(-1),
                 InputEvent::KeyDown(Key::Right) => moved = Some(1),
-                InputEvent::Wheel(n) if *n > 0 && !matches!(e.mode, Mode::Choice { .. }) => {
+                // On a choice the wheel moves through the items; up with
+                // none lit opens the history.
+                InputEvent::Wheel(n) if matches!(e.mode, Mode::Choice { hover: Some(_), .. }) => {
+                    moved = Some(if *n > 0 { -1 } else { 1 });
+                }
+                InputEvent::Wheel(n) if *n < 0 && matches!(e.mode, Mode::Choice { .. }) => {
+                    moved = Some(1);
+                }
+                InputEvent::Wheel(n) if *n > 0 => {
                     e.event = Some(SessionEvent::OpenHistory);
+                }
+                InputEvent::KeyDown(Key::Char(c @ 'a'..='i')) => {
+                    letter = Some(*c as usize - 'a' as usize);
                 }
                 InputEvent::Wheel(n) if *n < 0 => advance = true,
                 _ => {}
@@ -1023,15 +1076,24 @@ impl Game {
                 e.set_title_hover(hover);
             }
         }
-        if let Mode::Choice { items, hover, .. } = &mut e.mode {
+        if let Mode::Choice {
+            items,
+            layout,
+            hover,
+            last,
+            ..
+        } = &mut e.mode
+        {
             let n = items.len();
-            if let Some(d) = moved {
-                let at = hover.map_or(if d > 0 { 0 } else { n - 1 }, |h| {
-                    (h as i32 + d).rem_euclid(n as i32) as usize
-                });
-                *hover = Some(at);
-            } else if let Some(h) = choice_at(n, e.pointer.0, e.pointer.1) {
-                *hover = Some(h);
+            if let Some(i) = letter.filter(|&i| i < n) {
+                *hover = Some(i);
+            } else if let Some(d) = moved {
+                *hover = Some(choice::step(*hover, *last, n, d));
+            } else if mouse_moved {
+                *hover = layout.item_at(e.pointer.0, e.pointer.1);
+            }
+            if let Some(h) = *hover {
+                *last = h;
             }
         }
         e.clicked = advance;
@@ -1239,6 +1301,30 @@ impl Game {
 
     fn draw(&mut self, canvas: &mut Canvas) {
         let e = &mut self.engine;
+        if e.wipe.is_none()
+            && let Mode::Choice {
+                items,
+                kinds,
+                layout,
+                hover,
+                ..
+            } = &e.mode
+        {
+            canvas.blend_from(&e.shown_canvas, 255);
+            let bar = e.assets.picture("SELH.CHD");
+            choice::draw(
+                canvas,
+                &mut e.fonts,
+                bar.as_ref(),
+                &e.ini,
+                layout,
+                items,
+                kinds,
+                *hover,
+                e.player.high_contrast,
+            );
+            return;
+        }
         match &e.wipe {
             Some(w) => w.draw(&e.shown_canvas, canvas, e.frame),
             None => {
@@ -1259,39 +1345,8 @@ impl Game {
         }
         let Some(skin) = &e.skin else { return };
         let high_contrast = e.player.high_contrast;
-        match &e.mode {
-            Mode::Choice { items, hover, .. } => {
-                skin.draw(canvas, e.auto, e.hover);
-                let style = e.ini.style(0);
-                for (i, item) in items.iter().enumerate() {
-                    let lit = *hover == Some(i);
-                    let color = if lit {
-                        style.color
-                    } else {
-                        Color::rgb(150, 150, 150)
-                    };
-                    let font = e.fonts.get(style.family);
-                    let (x, y) = (window::TEXT_FRAME.left, CHOICE_TOP + i as i32 * CHOICE_ROW);
-                    let text = TextStyle {
-                        size: window::GLYPH_SIZE as f32,
-                        color: if high_contrast { Color::WHITE } else { color },
-                        shadow: None,
-                        outline: false,
-                        bold: style.bold,
-                    };
-                    let shadow = TextStyle {
-                        color: Color::BLACK,
-                        ..text
-                    };
-                    font.draw_line(canvas, (x + 2) as f32, (y + 2) as f32, item, shadow);
-                    font.draw_line(canvas, x as f32, y as f32, item, text);
-                }
-            }
-            _ => {
-                if let Some(m) = &e.message {
-                    m.draw(canvas, &mut e.fonts, skin, e.auto, e.hover, high_contrast);
-                }
-            }
+        if let Some(m) = &e.message {
+            m.draw(canvas, &mut e.fonts, skin, e.auto, e.hover, high_contrast);
         }
     }
 
@@ -1337,15 +1392,6 @@ impl Game {
         e.event = None;
         Ok(())
     }
-}
-
-/// The row of a choice of `count` items under `(x, y)`.
-fn choice_at(count: usize, x: i32, y: i32) -> Option<usize> {
-    if !(window::TEXT_FRAME.left..800 - window::TEXT_FRAME.left).contains(&x) || y < CHOICE_TOP {
-        return None;
-    }
-    let row = ((y - CHOICE_TOP) / CHOICE_ROW) as usize;
-    (row < count).then_some(row)
 }
 
 fn load_fonts(player: &PlayerSettings) -> Result<Fonts, BackendError> {
@@ -1489,14 +1535,6 @@ impl Session for Game {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn choice_rows() {
-        assert_eq!(choice_at(3, 100, CHOICE_TOP + 1), Some(0));
-        assert_eq!(choice_at(3, 100, CHOICE_TOP + CHOICE_ROW * 2 + 5), Some(2));
-        assert_eq!(choice_at(3, 100, CHOICE_TOP + CHOICE_ROW * 3 + 5), None);
-        assert_eq!(choice_at(3, 10, CHOICE_TOP + 1), None);
-    }
 
     #[test]
     fn brackets_go() {

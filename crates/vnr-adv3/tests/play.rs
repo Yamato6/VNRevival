@@ -90,6 +90,10 @@ fn plays_the_opening() {
     // On through the messages.
     let mut saved = None;
     for i in 0..60 {
+        if p.game.on_choice() {
+            p.step(&[InputEvent::KeyDown(Key::Char('a'))]);
+            p.step(&[InputEvent::KeyDown(Key::Enter)]);
+        }
         p.click(100, 470);
         p.idle(40);
         if i == 20 {
@@ -126,8 +130,17 @@ fn reaches_the_map() {
     // Skip on, taking the first item of any choice, to the map.
     p.step(&[InputEvent::KeyDown(Key::Control)]);
     let mut frames = 0;
+    let mut choices = 0;
     while !p.game.on_map() {
         assert!(frames < 60 * 600, "no map in ten minutes");
+        if p.game.on_choice() {
+            p.step(&[InputEvent::KeyDown(Key::Char('a'))]);
+            if choices == 0 {
+                p.shot("09-choice.png");
+            }
+            choices += 1;
+            p.step(&[InputEvent::KeyDown(Key::Enter)]);
+        }
         p.click(100, 470);
         p.idle(8);
         frames += 10;

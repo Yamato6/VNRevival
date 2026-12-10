@@ -5,6 +5,7 @@
 //! whose `FORMATS.md` documents the engine this backend follows.
 
 pub mod assets;
+pub mod choice;
 pub mod game;
 pub mod ini;
 pub mod map;
