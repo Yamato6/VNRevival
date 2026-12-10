@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/vnr-core", "crates/vnr-adv2", "crates/vnr-lpp", "crates/vnr-tcd3", "crates/vnrevival"]
+members = ["crates/vnr-core", "crates/vnr-adv2", "crates/vnr-lpp", "crates/vnr-tcd3", "crates/vnr-adv3", "crates/vnrevival"]
 
 [workspace.package]
 version = "0.10.0"
@@ -15,6 +15,7 @@ vnr-core = { path = "crates/vnr-core" }
 vnr-adv2 = { path = "crates/vnr-adv2" }
 vnr-lpp = { path = "crates/vnr-lpp" }
 vnr-tcd3 = { path = "crates/vnr-tcd3" }
+vnr-adv3 = { path = "crates/vnr-adv3" }
 # Format readers live in VNTools-rs. To work on both repos at once, see
 # "Working on VNTools-rs at the same time" in the README.
 overflow-adv2 = { git = "https://github.com/Yamato6/VNTools-rs" }
@@ -22,6 +23,7 @@ indeo = { git = "https://github.com/Yamato6/VNTools-rs" }
 overflow-lpp = { git = "https://github.com/Yamato6/VNTools-rs" }
 topcat-tcd3 = { git = "https://github.com/Yamato6/VNTools-rs" }
 mpeg1 = { git = "https://github.com/Yamato6/VNTools-rs" }
+overflow-adv3 = { git = "https://github.com/Yamato6/VNTools-rs" }
 clap = { version = "4.5", features = ["derive"] }
 sdl2 = { version = "0.39", features = ["bundled", "static-link"] }
 ab_glyph = "0.2.32"
