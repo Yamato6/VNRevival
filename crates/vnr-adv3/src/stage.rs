@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use vnr_core::{Canvas, Color};
 
 use crate::assets::{Assets, Overlay};
+use crate::map::MapView;
 use crate::window::tinted;
 
 pub const WIDTH: u32 = 800;
@@ -43,6 +44,8 @@ pub enum Op {
         layer: i32,
         tint: [i32; 3],
     },
+    /// `sys db`: the map selection, as it shows.
+    Map(MapView),
 }
 
 /// The steps since the stage was last cleared.
@@ -104,6 +107,7 @@ impl Stage {
                         canvas.draw(&p.sprite, p.x + x, p.y + y, 255);
                     }
                 }
+                Op::Map(view) => view.paint(canvas, assets),
             }
         }
     }

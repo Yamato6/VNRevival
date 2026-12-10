@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use vnr_adv3::game::Game;
-use vnr_core::{Canvas, Frame, InputEvent, Mixer, MouseButton, Session, Start};
+use vnr_core::{Canvas, Frame, InputEvent, Key, Mixer, MouseButton, Session, Start};
 
 fn game_dir() -> Option<PathBuf> {
     std::env::var_os("ADV3_GAME_DIR").map(PathBuf::from)
@@ -102,6 +102,44 @@ fn plays_the_opening() {
     p.shot("05-loaded.png");
     assert!(p.game.can_save());
     assert!(!p.game.history().is_empty());
+}
+
+#[test]
+fn reaches_the_map() {
+    let Some(dir) = game_dir() else {
+        eprintln!("ADV3_GAME_DIR not set, skipping");
+        return;
+    };
+    let mut game = Game::new(&dir, "Snow Radish Vacation".into()).unwrap();
+    game.start(Start::NewGame).unwrap();
+    let mut p = Player {
+        game,
+        canvas: Canvas::new(800, 600),
+        mixer: Mixer::new(3),
+        frame: 0,
+    };
+    p.idle(120);
+    p.click(400, 300);
+    // Skip on, taking the first item of any choice, to the map.
+    p.step(&[InputEvent::KeyDown(Key::Control)]);
+    let mut frames = 0;
+    while !p.game.on_map() {
+        assert!(frames < 60 * 600, "no map in ten minutes");
+        p.click(100, 470);
+        p.idle(8);
+        frames += 10;
+    }
+    p.step(&[InputEvent::KeyUp(Key::Control)]);
+    p.idle(90);
+    p.shot("10-map.png");
+    p.step(&[InputEvent::KeyDown(Key::Right)]);
+    p.idle(2);
+    p.shot("11-map-lit.png");
+    p.step(&[InputEvent::KeyDown(Key::Enter)]);
+    p.idle(2);
+    assert!(!p.game.on_map());
+    p.idle(120);
+    p.shot("12-after-map.png");
 }
 
 #[test]

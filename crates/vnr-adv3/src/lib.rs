@@ -7,6 +7,7 @@
 pub mod assets;
 pub mod game;
 pub mod ini;
+pub mod map;
 pub mod message;
 pub mod stage;
 pub mod text;

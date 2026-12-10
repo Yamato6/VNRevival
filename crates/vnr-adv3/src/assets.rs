@@ -137,6 +137,17 @@ impl Assets {
         frames
     }
 
+    /// The `(x, y)` of a sprite's header (`.chd`): where the engine
+    /// takes its corner to be (`FUN_004228c8`, `FUN_004228f3`).
+    pub fn origin(&mut self, name: &str) -> Option<(i32, i32)> {
+        let data = self.read(name)?;
+        let word = |at: usize| {
+            data.get(at..at + 4)
+                .map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        };
+        Some((word(4)?, word(8)?))
+    }
+
     /// The overlay animation `name` (`.anm`, overlay layout), `None` if
     /// the pack has none. Raw frames go where their track says; sprite
     /// frames (`.char` with the sprite header) are placed like a `.chd`,

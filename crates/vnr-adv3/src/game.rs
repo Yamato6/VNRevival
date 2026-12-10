@@ -11,9 +11,9 @@
 //! original (a message, a wait, a transition) ask the machine to wait and
 //! the game resumes it once the wait is over.
 //!
-//! The game's own screens (the title menu, the three-way and map
-//! selections, the gallery) are not drawn yet: the title hands over to
-//! VNRevival's menu, and the selections show their items as a choice.
+//! The game's own screens are partly drawn: the uniform and map
+//! selections are; the title hands over to VNRevival's menu and the
+//! gallery to its extras.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -29,8 +29,9 @@ use vnr_core::{
 
 use crate::assets::{Assets, Placed};
 use crate::ini::Ini;
+use crate::map::{self, MapView};
 use crate::message::{self, Message, State};
-use crate::stage::{self, Stage};
+use crate::stage::{self, Op, Stage};
 use crate::vm::{Flow, Host, KIND_STRING, KIND_VARIABLE, Machine, Snapshot, Stop, kind};
 use crate::window::{self, Button, Fonts, Skin};
 use crate::wipe::{self, Mask, Wipe};
@@ -85,6 +86,9 @@ enum Mode {
         hover: Option<usize>,
         target: Option<u32>,
     },
+    /// `sys db`: the map (the last op of the stage); the place picked
+    /// goes to `target`.
+    Map { target: Option<u32> },
     /// `sys 40`: until the transition is over.
     Transition,
     /// The interface has a screen of its own open (load, extras).
@@ -434,6 +438,54 @@ impl Engine {
         Flow::Wait
     }
 
+    /// `select_screen_with_time` (`0x401468`): the map fades in (effect
+    /// 1, speed 1) over a stage with no sprites left. The arguments are
+    /// where the five heroines are, one unused value, the places that can
+    /// be picked, the time and the variable for the place picked.
+    fn map(&mut self, vm: &mut Machine, args: &[u32]) -> Flow {
+        let target_at = args.iter().rposition(|a| kind(*a) == KIND_VARIABLE);
+        let values: Vec<i32> = args[..target_at.unwrap_or(args.len())]
+            .iter()
+            .map(|a| vm.value(self, *a))
+            .collect();
+        let value = |i: usize| values.get(i).copied().unwrap_or(0);
+        let view = MapView {
+            heroines: [0, 1, 2, 3, 4].map(value),
+            places: value(6) as u32,
+            time: value(7),
+            affection: map::AFFECTION.map(|n| vm.get(self, 0x3000 + n)),
+            hover: None,
+        };
+        self.stage.ops = vec![Op::Map(view)];
+        let old = self.shown_canvas.clone();
+        let wait = self.ini.wipe_wait;
+        let wipe = (self.ini.wipes && wait > 0)
+            .then(|| Wipe::adv2(Effect::Fade, old, self.frame, wipe::step(1), wait));
+        self.present(wipe);
+        self.mode = Mode::Map {
+            target: target_at.map(|i| args[i]),
+        };
+        Flow::Wait
+    }
+
+    /// The map on the stage, if it is there.
+    fn map_view(&self) -> Option<MapView> {
+        match self.stage.ops.last() {
+            Some(Op::Map(view)) => Some(view.clone()),
+            _ => None,
+        }
+    }
+
+    /// Lights place `hover` of the map.
+    fn set_map_hover(&mut self, hover: Option<usize>) {
+        for stage in [&mut self.stage, &mut self.shown] {
+            if let Some(Op::Map(view)) = stage.ops.last_mut() {
+                view.hover = hover;
+            }
+        }
+        self.repaint();
+    }
+
     fn report(&mut self, id: u8) {
         if !self.unknown.contains(&id) {
             self.unknown.push(id);
@@ -668,7 +720,8 @@ impl Host for Engine {
                 self.mode = Mode::Paused;
                 return Flow::Wait;
             }
-            0xdb | 0xd4 | 0xde => {
+            0xdb => return self.map(vm, args),
+            0xd4 | 0xde => {
                 if let Some(t) = target(args) {
                     vm.store(t, 1);
                 }
@@ -707,6 +760,11 @@ pub struct Game {
 }
 
 impl Game {
+    /// The map selection waits for the player (`sys db`).
+    pub fn on_map(&self) -> bool {
+        matches!(self.engine.mode, Mode::Map { .. })
+    }
+
     pub fn new(root: &Path, title: String) -> Result<Self, BackendError> {
         let library = crate::library(root)?;
         let assets = Assets::open(root)?;
@@ -780,6 +838,7 @@ impl Game {
         let mut pick: Option<usize> = None;
         let mut moved: Option<i32> = None;
         let mut mouse_moved = false;
+        let mut place: Option<usize> = None;
         for event in frame.input {
             match event {
                 InputEvent::KeyDown(Key::Control) => e.skipping = true,
@@ -803,6 +862,12 @@ impl Game {
                             pick = (e.select_art.clone().flatten()).and_then(|a| a.at(*x, *y));
                             continue;
                         }
+                        Mode::Map { .. } => {
+                            place = (e.map_view())
+                                .and_then(|v| v.place_at(&mut e.assets, *x, *y))
+                                .or(place);
+                            continue;
+                        }
                         _ => {}
                     }
                     let button = e
@@ -819,6 +884,9 @@ impl Game {
                 InputEvent::KeyDown(Key::Enter) => match &e.mode {
                     Mode::Choice { hover: Some(h), .. } | Mode::Select3 { hover: Some(h), .. } => {
                         pick = Some(*h)
+                    }
+                    Mode::Map { .. } => {
+                        place = e.map_view().and_then(|v| v.hover).or(place);
                     }
                     _ => advance = true,
                 },
@@ -848,6 +916,18 @@ impl Game {
                 *hover = art.at(e.pointer.0, e.pointer.1);
             }
         }
+        if matches!(e.mode, Mode::Map { .. })
+            && let Some(view) = e.map_view()
+        {
+            let hover = match moved {
+                Some(d) => view.step(d),
+                None if mouse_moved => view.place_at(&mut e.assets, e.pointer.0, e.pointer.1),
+                None => view.hover,
+            };
+            if hover != view.hover {
+                e.set_map_hover(hover);
+            }
+        }
         if let Mode::Choice { items, hover, .. } = &mut e.mode {
             let n = items.len();
             if let Some(d) = moved {
@@ -863,6 +943,22 @@ impl Game {
         if let Some(i) = pick {
             self.pick(i);
         }
+        if let Some(p) = place {
+            self.pick_place(p);
+        }
+    }
+
+    /// Leaves the map with `place`, lit, staying on the stage.
+    fn pick_place(&mut self, place: usize) {
+        let Mode::Map { target } = self.engine.mode else {
+            return;
+        };
+        if let Some(t) = target {
+            self.vm.store(t, place as i32);
+        }
+        self.engine.wipe = None;
+        self.engine.set_map_hover(Some(place));
+        self.resume();
     }
 
     /// The player picked item `i` of the choice.
@@ -971,6 +1067,11 @@ impl Game {
                 if e.wipe.as_ref().is_none_or(|w| w.done(e.frame)) {
                     e.wipe = None;
                     self.resume();
+                }
+            }
+            Mode::Map { .. } => {
+                if e.wipe.as_ref().is_some_and(|w| w.done(e.frame)) {
+                    e.wipe = None;
                 }
             }
             Mode::Running | Mode::Choice { .. } | Mode::Select3 { .. } | Mode::Paused => {}
