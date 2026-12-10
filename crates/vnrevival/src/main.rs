@@ -94,6 +94,7 @@ struct RunArgs {
 fn backends() -> Vec<Box<dyn Backend>> {
     vec![
         Box::new(vnr_adv2::Adv2),
+        Box::new(vnr_adv3::Adv3),
         Box::new(vnr_lpp::Lpp),
         Box::new(vnr_tcd3::Tcd3),
     ]

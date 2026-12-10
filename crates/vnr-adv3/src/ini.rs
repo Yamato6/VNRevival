@@ -50,6 +50,13 @@ pub struct Ini {
     /// `ReturnMode`, `SpaceMode`: Enter and Space move the text on.
     pub return_mode: bool,
     pub space_mode: bool,
+    /// `GrpWipeWait`: milliseconds per transition step (0 turns effects
+    /// off, as does `GrpWipeFlag=0`).
+    pub wipe_wait: u32,
+    /// `GrpWipeFlag`.
+    pub wipes: bool,
+    /// `BgmWithVoiceVol50p`: music at half volume while a voice plays.
+    pub duck_music: bool,
 }
 
 impl Default for Ini {
@@ -120,6 +127,9 @@ impl Ini {
             no_read_skip: int("NoReadSkip", 0) != 0,
             return_mode: int("ReturnMode", 1) != 0,
             space_mode: int("SpaceMode", 1) != 0,
+            wipe_wait: int("GrpWipeWait", 15).max(0) as u32,
+            wipes: int("GrpWipeFlag", 1) != 0,
+            duck_music: int("BgmWithVoiceVol50p", 1) != 0,
         }
     }
 

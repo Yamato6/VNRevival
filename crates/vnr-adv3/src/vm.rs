@@ -442,6 +442,14 @@ impl Machine {
         self.variables[usize::from(operand)] = v;
     }
 
+    /// `vm_clear_operand_table` (`sys 11`): zeroes the first 0x10000 bytes
+    /// of the variable table, the variables of classes 0 to 3.
+    pub fn clear_variables(&mut self) {
+        self.variables[..VARIABLES / 4]
+            .iter_mut()
+            .for_each(|v| *v = 0);
+    }
+
     /// The value a `sys` argument stands for: an immediate is itself, a
     /// variable reference is read.
     pub fn value(&self, host: &impl Host, arg: u32) -> i32 {

@@ -52,6 +52,13 @@ impl Backend for Adv2 {
         // OF_ADV2.INI is written by every OverflowADV2 game; SCRIPT.DAT is
         // required to play. Either one marks the folder as ours.
         let has_ini = find_ci(dir, "OF_ADV2.INI").is_some();
+        // ADV3 (Snow Radish Vacation) keeps packs this reader opens too;
+        // its folders go to its own backend.
+        if !has_ini
+            && (find_ci(dir, "OF_ADV3.EXE").is_some() || find_ci(dir, "OF_ADV3.INI").is_some())
+        {
+            return Ok(None);
+        }
         let Some(script) = resolve_ci(dir, "PACK/SCRIPT.DAT") else {
             if has_ini {
                 return Err("OF_ADV2.INI found but PACK/SCRIPT.DAT is missing".into());
@@ -151,6 +158,14 @@ mod tests {
         let info = Adv2.detect(Path::new(&dir)).unwrap().expect("not detected");
         assert_eq!(info.title, "Pure Mail");
         assert_eq!(info.details[0], ("SCRIPT.DAT".into(), "385 entries".into()));
+    }
+
+    #[test]
+    fn leaves_adv3_folders_alone() {
+        let dir = scratch_dir("adv3");
+        fs::write(dir.join("OF_ADV3.INI"), "[0verflowADV3]\n").unwrap();
+        assert_eq!(Adv2.detect(&dir).unwrap(), None);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     /// Large PonPon also has a PACK/SCRIPT.DAT, in another format.

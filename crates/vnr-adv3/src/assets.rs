@@ -7,10 +7,12 @@ use std::io::BufReader;
 use std::path::Path;
 use std::sync::Arc;
 
+use overflow_adv2::anim::{Anim, FrameEncoding};
+use overflow_adv2::audio;
 use overflow_adv2::image::{Image, PixelFormat};
 use overflow_adv3::Pack;
 use overflow_adv3::graphic;
-use vnr_core::{BackendError, Color, Sprite};
+use vnr_core::{BackendError, Clip, Color, Sprite};
 
 type PackFile = Pack<BufReader<File>>;
 
@@ -30,6 +32,25 @@ pub struct Assets {
     voice: Option<PackFile>,
     pictures: HashMap<String, Option<Placed>>,
     animations: HashMap<String, Option<Arc<Vec<Placed>>>>,
+    overlays: HashMap<String, Option<Arc<Overlay>>>,
+    music: HashMap<String, Option<Arc<Clip>>>,
+}
+
+/// One track of an overlay animation (`.anm` next to an `.evd` or a
+/// `.chd`): the mouth of the character whose text mode is `id`.
+#[derive(Debug, Clone)]
+pub struct Track {
+    /// The text mode (`sys 05`) whose voice moves it.
+    pub id: u32,
+    /// Slots 1 to 3, the mouth closed to open; `None` where the file has
+    /// none.
+    pub frames: [Option<Placed>; 3],
+}
+
+/// The tracks of an overlay animation.
+#[derive(Debug, Clone, Default)]
+pub struct Overlay {
+    pub tracks: Vec<Track>,
 }
 
 fn open_pack(root: &Path, name: &str) -> Result<Option<PackFile>, BackendError> {
@@ -49,6 +70,8 @@ impl Assets {
             voice: open_pack(root, "VOICE.DAT")?,
             pictures: HashMap::new(),
             animations: HashMap::new(),
+            overlays: HashMap::new(),
+            music: HashMap::new(),
         })
     }
 
@@ -112,6 +135,102 @@ impl Assets {
         }
         self.animations.insert(key, frames.clone());
         frames
+    }
+
+    /// The overlay animation `name` (`.anm`, overlay layout), `None` if
+    /// the pack has none. Raw frames go where their track says; sprite
+    /// frames (`.char` with the sprite header) are placed like a `.chd`,
+    /// from the screen's corner.
+    pub fn overlay(&mut self, name: &str) -> Option<Arc<Overlay>> {
+        let key = name.to_ascii_lowercase();
+        if let Some(o) = self.overlays.get(&key) {
+            return o.clone();
+        }
+        let overlay = (|| {
+            let data = self.read(name)?;
+            let anim = Anim::parse(&data).ok()?;
+            let mut tracks: Vec<Track> = anim
+                .tracks
+                .iter()
+                .map(|t| Track {
+                    id: t.unknown,
+                    frames: [None, None, None],
+                })
+                .collect();
+            for frame in &anim.frames {
+                let Some(slot) = frame.slot.checked_sub(1).filter(|s| *s < 3) else {
+                    continue;
+                };
+                let Some(track) = tracks.get_mut(frame.track) else {
+                    continue;
+                };
+                let placed = match frame.encoding {
+                    FrameEncoding::Bgr => {
+                        let rect = anim.tracks[frame.track].rect;
+                        let image = anim.decode_frame(&data, frame).ok()?;
+                        let mut p = placed(image);
+                        p.x += rect.x as i32;
+                        p.y += rect.y as i32;
+                        p
+                    }
+                    FrameEncoding::Char => {
+                        let bytes = data.get(frame.offset..frame.offset + frame.size)?;
+                        placed(graphic::decode_sprite(bytes).ok()?)
+                    }
+                };
+                track.frames[slot] = Some(placed);
+            }
+            Some(Arc::new(Overlay { tracks }))
+        })();
+        self.overlays.insert(key, overlay.clone());
+        overlay
+    }
+
+    /// A grey picture (`.ALPF` rule): width, height and one byte a pixel.
+    pub fn gray(&mut self, name: &str) -> Option<(u32, u32, Vec<u8>)> {
+        let entry = self.graphic.find(name)?.clone();
+        let data = self.graphic.read(&entry).ok()?;
+        let image = overflow_adv2::graphic::decode(&entry.name, &data)
+            .ok()?
+            .into_iter()
+            .next()?
+            .image;
+        (image.format == PixelFormat::Gray8).then_some((image.width, image.height, image.pixels))
+    }
+
+    /// Sound `name` of the sound pack (`.ADPS`), looping after its intro
+    /// when `looping`.
+    pub fn sound(&mut self, name: &str, looping: bool) -> Option<Arc<Clip>> {
+        let key = format!("{}|{looping}", name.to_ascii_lowercase());
+        if let Some(c) = self.music.get(&key) {
+            return c.clone();
+        }
+        let clip = (|| {
+            let data = self.sound_data(&format!("{name}.ADPS"))?;
+            let music = audio::decode_adps(&data).ok()?;
+            let start = music.intro.len() / 2;
+            let mut samples = music.intro;
+            samples.extend_from_slice(&music.looped);
+            let clip = Clip::stereo(samples).lossy();
+            Some(Arc::new(if looping {
+                clip.looping_from(start)
+            } else {
+                clip
+            }))
+        })();
+        if clip.is_none() {
+            eprintln!("adv3: missing or undecodable sound {name}");
+        }
+        self.music.insert(key, clip.clone());
+        clip
+    }
+
+    /// Voice `name` of the voice pack (`.ADP4`).
+    pub fn voice(&mut self, name: &str) -> Option<Arc<Clip>> {
+        let data = self.voice_data(&format!("{name}.ADP4"))?;
+        Some(Arc::new(
+            Clip::mono(&audio::decode_adp4(&data).ok()?).lossy(),
+        ))
     }
 
     /// The bytes of `name` in the sound pack.

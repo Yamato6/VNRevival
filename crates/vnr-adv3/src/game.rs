@@ -1,0 +1,1294 @@
+//! Snow Radish Vacation running on the script machine.
+//!
+//! [`Game`] boots like `OF_ADV3.EXE`: the machine starts with `sub.obj`,
+//! `lib.obj` and `start.obj` loaded, and runs `start.obj` again whenever
+//! a script halts (`FUN_00436500`). A new game goes straight to
+//! `main.obj`, as the title's first item does.
+//!
+//! [`Engine`] is the machine's host: it implements the `sys` commands the
+//! scripts use, each from its handler in `OF_ADV3.EXE` (the table of
+//! `sys_init_handlers`, `0x432043`). The handlers that block in the
+//! original (a message, a wait, a transition) ask the machine to wait and
+//! the game resumes it once the wait is over.
+//!
+//! The game's own screens (the title menu, the three-way and map
+//! selections, the gallery) are not drawn yet: the title hands over to
+//! VNRevival's menu, and the selections show their items as a choice.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use vnr_adv2::character::{MOUTH_PERIOD, MOUTH_WINDOW, mouth_frame};
+use vnr_adv2::transition::Effect;
+use vnr_core::{
+    BackendError, Canvas, Color, Ducking, FPS, FontFamily, Frame, HistoryEntry, InputEvent, Key,
+    Mixer, MouseButton, SaveData, Session, SessionEvent, Settings as PlayerSettings, Start,
+    TextStyle,
+};
+
+use crate::assets::{Assets, Placed};
+use crate::ini::Ini;
+use crate::message::{self, Message, State};
+use crate::stage::{self, Stage};
+use crate::vm::{Flow, Host, KIND_STRING, KIND_VARIABLE, Machine, Snapshot, Stop, kind};
+use crate::window::{self, Button, Fonts, Skin};
+use crate::wipe::{self, Mask, Wipe};
+
+/// Mixer channels.
+pub const CHANNEL_MUSIC: usize = 0;
+pub const CHANNEL_SOUND: usize = 1;
+pub const CHANNEL_VOICE: usize = 2;
+const CHANNELS: usize = 3;
+
+const START: &str = "start.obj";
+const MAIN: &str = "main.obj";
+/// Instructions run per frame at most.
+const STEP_BUDGET: usize = 100_000;
+const SAVE_VERSION: u32 = 1;
+/// History entries kept.
+const HISTORY_LIMIT: usize = 300;
+/// Music stays lowered this long after a voice (stereo frames).
+const DUCK_HOLD_FRAMES: usize = 44_100 / 2;
+/// Fade of `sys 74` and `sys 64` at mode 0 (`audio_scale_by_mode` halves,
+/// doubles or quarters it for modes 1 to 4).
+const FADE_MS: u64 = 1000;
+/// Rows of a choice in the message window.
+const CHOICE_TOP: i32 = window::TOP + 20;
+const CHOICE_ROW: i32 = 32;
+
+/// Where the game is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Mode {
+    /// The machine runs.
+    Running,
+    /// A message (`sys 01`) is on screen.
+    Message,
+    /// A choice waits for the player; the result goes to `target`.
+    Choice {
+        items: Vec<String>,
+        /// The values to store, by item.
+        values: Vec<i32>,
+        target: Option<u32>,
+        hover: Option<usize>,
+    },
+    /// `sys 21`: until this frame, or a click.
+    Wait { until: u64 },
+    /// `sys 65`, `83`, `85`: while the channel plays (a click ends the
+    /// skippable ones).
+    WaitChannel { channel: usize, skippable: bool },
+    /// `sys 20`: a click.
+    Click,
+    /// `sys dc`: the uniform selection; the pick (1 to 3) goes to
+    /// `target`.
+    Select3 {
+        hover: Option<usize>,
+        target: Option<u32>,
+    },
+    /// `sys 40`: until the transition is over.
+    Transition,
+    /// The interface has a screen of its own open (load, extras).
+    Paused,
+}
+
+/// One line of the history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Entry {
+    speaker: Option<String>,
+    text: String,
+    voice: Option<String>,
+}
+
+/// What a save keeps.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SaveFile {
+    version: u32,
+    vm: Snapshot,
+    stage: Stage,
+    shown: Stage,
+    /// Track and whether it loops.
+    music: Option<(i32, bool)>,
+    /// A looping sound.
+    sound: Option<String>,
+    text_mode: i32,
+    speaker: String,
+    chapter: String,
+    history: Vec<Entry>,
+}
+
+/// The host of the machine: everything but the machine itself.
+pub struct Engine {
+    root: PathBuf,
+    assets: Assets,
+    ini: Ini,
+    fonts: Fonts,
+    skin: Option<Skin>,
+    player: PlayerSettings,
+    mixer: Option<Mixer>,
+    frame: u64,
+    mode: Mode,
+    event: Option<SessionEvent>,
+    /// Started at the original title rather than with a new game.
+    original_title: bool,
+
+    stage: Stage,
+    shown: Stage,
+    shown_canvas: Canvas,
+    wipe: Option<Wipe>,
+    welcome: Option<Option<Arc<[Mask; 2]>>>,
+    select_art: Option<Option<Arc<SelectArt>>>,
+    mouths: Vec<stage::Mouths>,
+    mouth: usize,
+    mouth_step: usize,
+
+    /// `sys 05`: text mode and speaker.
+    text_mode: i32,
+    speaker: String,
+    message: Option<Message>,
+    window_shown: bool,
+    hover: Option<Button>,
+    pointer: (i32, i32),
+    chapter: String,
+
+    music: Option<(i32, bool)>,
+    sound: Option<String>,
+
+    skipping: bool,
+    auto: bool,
+    /// Frames the current message has waited at its end (auto mode).
+    end_wait: u64,
+    clicked: bool,
+    history: Vec<Entry>,
+    /// Unknown commands, reported once.
+    unknown: Vec<u8>,
+}
+
+impl Engine {
+    fn channel_volume(&self, channel: usize) -> u16 {
+        PlayerSettings::volume(match channel {
+            CHANNEL_MUSIC => self.player.music,
+            CHANNEL_SOUND => self.player.sound,
+            _ => self.player.voice,
+        })
+    }
+
+    fn apply_volumes(&self) {
+        if let Some(mixer) = &self.mixer {
+            for channel in 0..CHANNELS {
+                mixer.set_volume(channel, self.channel_volume(channel));
+            }
+        }
+    }
+
+    fn play(&self, channel: usize, clip: Option<Arc<vnr_core::Clip>>) {
+        let Some(mixer) = &self.mixer else { return };
+        match clip {
+            Some(clip) => mixer.play(channel, clip, self.channel_volume(channel)),
+            None => mixer.stop(channel),
+        }
+    }
+
+    fn stop(&self, channel: usize) {
+        if let Some(mixer) = &self.mixer {
+            mixer.stop(channel);
+        }
+    }
+
+    fn playing(&self, channel: usize) -> bool {
+        self.mixer.as_ref().is_some_and(|m| m.is_playing(channel))
+    }
+
+    fn fade(&self, channel: usize, mode: i32) {
+        let ms = match mode {
+            1 => FADE_MS / 2,
+            2 => FADE_MS * 2,
+            3 => FADE_MS / 4,
+            4 => FADE_MS * 4,
+            _ => FADE_MS,
+        };
+        if let Some(mixer) = &self.mixer {
+            mixer.fade_out(channel, (ms * 44_100 / 1000) as usize);
+        }
+    }
+
+    /// `bgm_play_track`: `sr%03d.ADPS`, looping unless `looping` is 0.
+    fn play_music(&mut self, track: i32, looping: bool) {
+        self.music = Some((track, looping));
+        let clip = self.assets.sound(&format!("sr{track:03}"), looping);
+        self.play(CHANNEL_MUSIC, clip);
+    }
+
+    fn play_sound(&mut self, name: &str, looping: bool) {
+        self.sound = looping.then(|| name.to_string());
+        if self.skipping && !looping {
+            return;
+        }
+        let clip = self.assets.sound(name, looping);
+        self.play(CHANNEL_SOUND, clip);
+    }
+
+    fn play_voice(&mut self, name: &str) {
+        if name.is_empty() || self.skipping {
+            return;
+        }
+        let clip = self.assets.voice(name);
+        self.play(CHANNEL_VOICE, clip);
+    }
+
+    fn stop_all(&mut self) {
+        if let Some(mixer) = &self.mixer {
+            mixer.stop_all();
+        }
+    }
+
+    /// Paints the shown stage into its canvas and finds its mouths.
+    fn repaint(&mut self) {
+        self.shown.paint(&mut self.shown_canvas, &mut self.assets);
+        self.mouths = self.shown.mouths(&mut self.assets);
+    }
+
+    /// Shows the stage through `effect`: the window goes away, as at the
+    /// start of every effect (`screen_present_mode` 2).
+    fn present(&mut self, wipe: Option<Wipe>) {
+        self.window_shown = false;
+        self.shown = self.stage.clone();
+        self.repaint();
+        self.wipe = if self.skipping { None } else { wipe };
+    }
+
+    fn welcome_masks(&mut self) -> Option<Arc<[Mask; 2]>> {
+        if let Some(m) = &self.welcome {
+            return m.clone();
+        }
+        let mut mask = |name: &str| {
+            let p = self.assets.picture(name)?;
+            let s = &p.sprite;
+            Some(Mask {
+                width: s.width as usize,
+                gray: s.pixels.chunks_exact(4).map(|px| px[0]).collect(),
+            })
+        };
+        let masks = mask("welcome2.img")
+            .zip(mask("welcome3.img"))
+            .map(|(a, b)| Arc::new([a, b]));
+        self.welcome = Some(masks.clone());
+        masks
+    }
+
+    /// `sys 40 (effect, mode, speed)`.
+    fn transition(&mut self, effect: i32, mode: i32, speed: i32) -> Flow {
+        let wait = self.ini.wipe_wait;
+        let effect = if !self.ini.wipes || wait == 0 {
+            0
+        } else {
+            effect
+        };
+        let old = self.shown_canvas.clone();
+        let step = wipe::step(speed);
+        let wipe = match effect {
+            0 => None,
+            2 => {
+                let rule =
+                    vnr_adv2::transition::pattern_file(mode).and_then(|f| self.assets.gray(f));
+                Some(Wipe::adv2(
+                    Effect::pattern(mode, rule),
+                    old,
+                    self.frame,
+                    step,
+                    wait,
+                ))
+            }
+            12 => match self.welcome_masks() {
+                Some(masks) => Some(Wipe::welcome(masks, old, self.frame, step, wait)),
+                None => Some(Wipe::adv2(Effect::Fade, old, self.frame, step, wait)),
+            },
+            _ => Some(Wipe::adv2(Effect::Fade, old, self.frame, step, wait)),
+        };
+        self.present(wipe);
+        if self.wipe.is_some() {
+            self.mode = Mode::Transition;
+            Flow::Wait
+        } else {
+            Flow::Continue
+        }
+    }
+
+    /// `text_show_entries`: the message of the text log.
+    fn show_text(&mut self, vm: &mut Machine) -> Flow {
+        let Some(&(table, index)) = vm.text_log().first() else {
+            return Flow::Continue;
+        };
+        let library = vm.library().clone();
+        let text = library.text(table, index);
+        let voice = library.text(table, index + 1);
+        vm.clear_text();
+        let speaker = if self.text_mode == 1 {
+            String::new()
+        } else {
+            self.speaker.clone()
+        };
+        let voice = (!voice.is_empty()).then_some(voice);
+        let message = Message::new(
+            &mut self.fonts,
+            &self.ini,
+            self.text_mode,
+            &speaker,
+            &text,
+            voice.clone(),
+        );
+        let plain: String = crate::text::parse(&text, window::GLYPH_SIZE, 0)
+            .iter()
+            .map(|g| if g.newline { '\n' } else { g.ch })
+            .collect();
+        self.history.push(Entry {
+            speaker: (!speaker.is_empty()).then(|| strip_brackets(&speaker)),
+            text: plain,
+            voice: voice.clone(),
+        });
+        if self.history.len() > HISTORY_LIMIT {
+            self.history.remove(0);
+        }
+        let style = self.ini.style(Ini::style_index(self.text_mode));
+        match &voice {
+            Some(v) if style.voice => self.play_voice(v),
+            _ => self.stop(CHANNEL_VOICE),
+        }
+        self.message = Some(message);
+        self.window_shown = true;
+        self.end_wait = 0;
+        self.mode = Mode::Message;
+        Flow::Wait
+    }
+
+    /// A choice of the text log's entries (`sys 07`, `09`, `0b`):
+    /// `values` gives what to store for each, `None` the 1-based index.
+    fn choose_from_log(&mut self, vm: &mut Machine, args: &[u32], by_value: bool) -> Flow {
+        let library = vm.library().clone();
+        let mut items = Vec::new();
+        let mut values = Vec::new();
+        for (i, &(table, index)) in vm.text_log().iter().enumerate() {
+            items.push(library.text(table, index));
+            values.push(if by_value {
+                library.text(table, index + 1).trim().parse().unwrap_or(0)
+            } else {
+                i as i32 + 1
+            });
+        }
+        vm.clear_text();
+        if items.is_empty() {
+            return Flow::Continue;
+        }
+        self.choice(items, values, target(args))
+    }
+
+    fn choice(&mut self, items: Vec<String>, values: Vec<i32>, target: Option<u32>) -> Flow {
+        self.window_shown = true;
+        self.mode = Mode::Choice {
+            items,
+            values,
+            target,
+            hover: None,
+        };
+        Flow::Wait
+    }
+
+    fn select_art(&mut self) -> Option<Arc<SelectArt>> {
+        if let Some(a) = &self.select_art {
+            return a.clone();
+        }
+        let art = (|| {
+            let base = self.assets.picture("selbase.evd")?;
+            let items = [1, 2, 3].map(|i| self.assets.picture(&format!("stsel{i}a.chd")));
+            Some(Arc::new(SelectArt { base, items }))
+        })();
+        self.select_art = Some(art.clone());
+        art
+    }
+
+    /// `select3_screen` (`0x4027dd`): `selbase.evd` fades in (effect 1,
+    /// speed 3) and the uniform under the pointer shows in colour
+    /// (`stsel1a`–`3a.chd`, hit by their own pixels).
+    fn select3(&mut self, target: Option<u32>) -> Flow {
+        let Some(art) = self.select_art() else {
+            return Flow::Continue;
+        };
+        let old = self.shown_canvas.clone();
+        self.shown_canvas.clear(Color::BLACK);
+        self.shown_canvas
+            .draw(&art.base.sprite, art.base.x, art.base.y, 255);
+        self.mouths.clear();
+        self.window_shown = false;
+        self.wipe = (!self.skipping).then(|| {
+            Wipe::adv2(
+                Effect::Fade,
+                old,
+                self.frame,
+                wipe::step(3),
+                self.ini.wipe_wait.max(1),
+            )
+        });
+        self.mode = Mode::Select3 {
+            hover: None,
+            target,
+        };
+        Flow::Wait
+    }
+
+    fn report(&mut self, id: u8) {
+        if !self.unknown.contains(&id) {
+            self.unknown.push(id);
+            eprintln!("adv3: sys {id:02x} is not implemented");
+        }
+    }
+}
+
+/// The pictures of the uniform selection.
+#[derive(Debug)]
+struct SelectArt {
+    base: Placed,
+    items: [Option<Placed>; 3],
+}
+
+impl SelectArt {
+    /// The uniform under `(x, y)`.
+    fn at(&self, x: i32, y: i32) -> Option<usize> {
+        self.items
+            .iter()
+            .position(|p| p.as_ref().is_some_and(|p| window::covers(p, x, y)))
+    }
+}
+
+/// `【name】` as `name`.
+fn strip_brackets(s: &str) -> String {
+    s.trim()
+        .trim_start_matches('【')
+        .trim_end_matches('】')
+        .to_string()
+}
+
+/// The variable a handler stores its result in: its last argument that is
+/// a variable reference.
+fn target(args: &[u32]) -> Option<u32> {
+    args.iter()
+        .rev()
+        .copied()
+        .find(|a| kind(*a) == KIND_VARIABLE)
+}
+
+/// The immediate arguments, as the handlers collect them (kind 0, low 16
+/// bits signed).
+fn numbers(args: &[u32]) -> Vec<i32> {
+    args.iter()
+        .filter(|a| kind(**a) == 0)
+        .map(|a| *a as u16 as i16 as i32)
+        .collect()
+}
+
+/// The string arguments.
+fn strings(vm: &Machine, args: &[u32]) -> Vec<String> {
+    args.iter()
+        .filter(|a| kind(**a) == KIND_STRING)
+        .filter_map(|a| vm.text_of(*a))
+        .collect()
+}
+
+impl Host for Engine {
+    fn sys(&mut self, vm: &mut Machine, id: u8, args: &[u32]) -> Flow {
+        let n = numbers(args);
+        let num = |i: usize| n.get(i).copied().unwrap_or(0);
+        match id {
+            // Messages and choices.
+            0x01 => return self.show_text(vm),
+            0x0a => vm.clear_text(),
+            0x05 => {
+                self.text_mode = num(0);
+                self.speaker = strings(vm, args).pop().unwrap_or_default();
+            }
+            0x07 => return self.choose_from_log(vm, args, false),
+            0x09 | 0x0b => return self.choose_from_log(vm, args, true),
+            0x02 => self.window_shown = self.message.is_some(),
+            0x03 => self.window_shown = false,
+            // Chapter and scene titles (shown in the window title).
+            0x12 | 0x19 => {
+                if let Some(t) = strings(vm, args).pop().filter(|t| !t.is_empty()) {
+                    self.chapter = t;
+                }
+            }
+            // Scripts.
+            0x10 => {
+                let name = strings(vm, args).pop().unwrap_or_default();
+                vm.jump_script(self, &name);
+                vm.pop_n(args.len());
+            }
+            0x1c => {
+                let name = strings(vm, args).pop().unwrap_or_default();
+                vm.call_script(self, &name);
+            }
+            0x1d => vm.return_script(self),
+            0x11 => {
+                vm.clear_variables();
+                self.message = None;
+            }
+            // Pictures.
+            0x30 => {
+                let name = strings(vm, args).pop().unwrap_or_default();
+                if !name.is_empty() {
+                    self.stage.event(&name);
+                }
+            }
+            0x31 => {
+                let name = strings(vm, args).pop().unwrap_or_default();
+                if !name.is_empty() {
+                    self.stage
+                        .sprite(&name, num(0), num(1), num(2), [num(3), num(4), num(5)]);
+                }
+            }
+            0x45 => {
+                let c = |v: i32| v.clamp(0, 255) as u8;
+                self.stage.fill([c(num(0)), c(num(1)), c(num(2))]);
+            }
+            0x40 => {
+                let (mut effect, mode, mut speed) = (num(0), num(1), num(2));
+                if effect == 0xb {
+                    speed = 5;
+                }
+                if self.skipping {
+                    effect = 0;
+                }
+                return self.transition(effect, mode, speed);
+            }
+            0x41 | 0x42 => {}
+            // Waits.
+            0x21 => {
+                if !self.skipping {
+                    let ms = num(0).max(0) as u64;
+                    self.mode = Mode::Wait {
+                        until: self.frame + ms * FPS as u64 / 1000,
+                    };
+                    return Flow::Wait;
+                }
+            }
+            0x20 => {
+                self.mode = Mode::Click;
+                return Flow::Wait;
+            }
+            0x65 | 0x83 | 0x85 => {
+                let channel = if id == 0x65 {
+                    CHANNEL_SOUND
+                } else {
+                    CHANNEL_VOICE
+                };
+                if self.playing(channel) && !self.skipping {
+                    self.mode = Mode::WaitChannel {
+                        channel,
+                        skippable: id != 0x83,
+                    };
+                    return Flow::Wait;
+                }
+            }
+            // Sound.
+            0x60 => {
+                let name = strings(vm, args).pop().unwrap_or_default();
+                if !name.is_empty() {
+                    self.play_sound(&name, num(0) != 0);
+                }
+            }
+            0x63 => {
+                self.sound = None;
+                self.stop(CHANNEL_SOUND);
+            }
+            0x64 => {
+                self.sound = None;
+                self.fade(CHANNEL_SOUND, num(0));
+            }
+            0x66 => {
+                if let Some(t) = target(args) {
+                    vm.store(t, i32::from(self.playing(CHANNEL_SOUND)));
+                }
+            }
+            0x70 => self.play_music(num(0), num(1) != 0),
+            0x73 => {
+                self.music = None;
+                self.stop(CHANNEL_MUSIC);
+            }
+            0x74 => {
+                self.music = None;
+                self.fade(CHANNEL_MUSIC, num(0));
+            }
+            0x80 => {
+                let s = strings(vm, args);
+                let voice = match s.as_slice() {
+                    [a, b, ..] if !b.is_empty() => b.clone(),
+                    [a, ..] => a.clone(),
+                    [] => String::new(),
+                };
+                self.play_voice(&voice);
+            }
+            0x88 => {
+                self.sound = None;
+                self.stop(CHANNEL_SOUND);
+                self.stop(CHANNEL_VOICE);
+            }
+            // The game's own screens.
+            0xd5 => {
+                if !self.original_title {
+                    self.event = Some(SessionEvent::ToMenu);
+                    self.mode = Mode::Paused;
+                    return Flow::Wait;
+                }
+                let items = ["はじめから", "つづきから", "おまけ", "終了"];
+                return self.choice(
+                    items.iter().map(|s| s.to_string()).collect(),
+                    vec![1, 2, 3, 4],
+                    target(args),
+                );
+            }
+            0xdc => {
+                if self.select_art().is_some() {
+                    return self.select3(target(args));
+                }
+                return self.choice(
+                    (1..=3).map(|i| i.to_string()).collect(),
+                    vec![1, 2, 3],
+                    target(args),
+                );
+            }
+            0xe1 => {
+                self.event = Some(SessionEvent::OpenLoad);
+                self.mode = Mode::Paused;
+                return Flow::Wait;
+            }
+            0xd1 => {
+                self.event = Some(SessionEvent::OpenExtras);
+                self.mode = Mode::Paused;
+                return Flow::Wait;
+            }
+            0x1a => {
+                self.event = Some(SessionEvent::ToMenu);
+                self.mode = Mode::Paused;
+                return Flow::Wait;
+            }
+            0xdb | 0xd4 | 0xde => {
+                if let Some(t) = target(args) {
+                    vm.store(t, 1);
+                }
+                self.report(id);
+            }
+            0xd2 | 0xf0 => {
+                if let Some(t) = target(args) {
+                    vm.store(t, 0);
+                }
+                self.report(id);
+            }
+            // Bookkeeping without a picture: read marks, scene values,
+            // stage set-up, string slots, debug boxes, the skip flag.
+            0x04 | 0x13 | 0x14 | 0x15 | 0x1b | 0x1e | 0xe4 => {}
+            // Sticker text and the extras' screens, not drawn yet.
+            0x34 | 0xd0 | 0xdd | 0xdf => self.report(id),
+            _ => self.report(id),
+        }
+        Flow::Continue
+    }
+
+    fn special(&self, index: u16) -> Option<i32> {
+        match index {
+            3 | 4 => Some(0),
+            1..=7 | 0x1e..=0x23 | 0x28..=0x47 => Some(0),
+            _ => None,
+        }
+    }
+}
+
+/// A running game.
+pub struct Game {
+    title: String,
+    vm: Machine,
+    engine: Engine,
+}
+
+impl Game {
+    pub fn new(root: &Path, title: String) -> Result<Self, BackendError> {
+        let library = crate::library(root)?;
+        let assets = Assets::open(root)?;
+        let ini = Ini::load(root);
+        let player = PlayerSettings::default();
+        let fonts = load_fonts(&player)?;
+        let mut engine = Engine {
+            root: root.to_path_buf(),
+            assets,
+            ini,
+            fonts,
+            skin: None,
+            player,
+            mixer: None,
+            frame: 0,
+            mode: Mode::Running,
+            event: None,
+            original_title: false,
+            stage: Stage::default(),
+            shown: Stage::default(),
+            shown_canvas: Canvas::new(stage::WIDTH, stage::HEIGHT),
+            wipe: None,
+            welcome: None,
+            select_art: None,
+            mouths: Vec::new(),
+            mouth: 0,
+            mouth_step: 0,
+            text_mode: 0,
+            speaker: String::new(),
+            message: None,
+            window_shown: false,
+            hover: None,
+            pointer: (0, 0),
+            chapter: String::new(),
+            music: None,
+            sound: None,
+            skipping: false,
+            auto: false,
+            end_wait: 0,
+            clicked: false,
+            history: Vec::new(),
+            unknown: Vec::new(),
+        };
+        engine.skin = Skin::load(&mut engine.assets, &engine.ini);
+        engine.shown_canvas.clear(Color::BLACK);
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1, |d| d.as_millis() as u32);
+        Ok(Self {
+            title,
+            vm: Machine::new(library, seed),
+            engine,
+        })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.engine.root
+    }
+
+    /// The machine with `name` as its script.
+    fn boot(&mut self, name: &str) {
+        self.vm.load_main(name);
+        self.engine.mode = Mode::Running;
+    }
+
+    /// Reads input for this frame.
+    fn input(&mut self, frame: &Frame<'_>) {
+        let e = &mut self.engine;
+        e.clicked = false;
+        let mut advance = false;
+        let mut pick: Option<usize> = None;
+        let mut moved: Option<i32> = None;
+        let mut mouse_moved = false;
+        for event in frame.input {
+            match event {
+                InputEvent::KeyDown(Key::Control) => e.skipping = true,
+                InputEvent::KeyUp(Key::Control) => e.skipping = false,
+                InputEvent::MouseMove { x, y } => {
+                    e.pointer = (*x, *y);
+                    mouse_moved = true;
+                }
+                InputEvent::MouseDown {
+                    button: MouseButton::Left,
+                    x,
+                    y,
+                } => {
+                    e.pointer = (*x, *y);
+                    match &e.mode {
+                        Mode::Choice { items, .. } => {
+                            pick = choice_at(items.len(), *x, *y);
+                            continue;
+                        }
+                        Mode::Select3 { .. } => {
+                            pick = (e.select_art.clone().flatten()).and_then(|a| a.at(*x, *y));
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    let button = e
+                        .skin
+                        .as_ref()
+                        .filter(|_| e.window_shown)
+                        .and_then(|s| s.button_at(*x, *y));
+                    match button {
+                        Some(Button::History) => e.event = Some(SessionEvent::OpenHistory),
+                        Some(Button::Auto) => e.event = Some(SessionEvent::ToggleAuto),
+                        None => advance = true,
+                    }
+                }
+                InputEvent::KeyDown(Key::Enter) => match &e.mode {
+                    Mode::Choice { hover: Some(h), .. } | Mode::Select3 { hover: Some(h), .. } => {
+                        pick = Some(*h)
+                    }
+                    _ => advance = true,
+                },
+                InputEvent::KeyDown(Key::Space) if e.ini.space_mode => advance = true,
+                InputEvent::KeyDown(Key::Up) => moved = Some(-1),
+                InputEvent::KeyDown(Key::Down) => moved = Some(1),
+                InputEvent::KeyDown(Key::Left) => moved = Some(-1),
+                InputEvent::KeyDown(Key::Right) => moved = Some(1),
+                InputEvent::Wheel(n) if *n > 0 && !matches!(e.mode, Mode::Choice { .. }) => {
+                    e.event = Some(SessionEvent::OpenHistory);
+                }
+                InputEvent::Wheel(n) if *n < 0 => advance = true,
+                _ => {}
+            }
+        }
+        e.hover = e
+            .skin
+            .as_ref()
+            .filter(|_| e.window_shown)
+            .and_then(|s| s.button_at(e.pointer.0, e.pointer.1));
+        if let Mode::Select3 { hover, .. } = &mut e.mode {
+            if let Some(d) = moved {
+                *hover = Some(hover.map_or(if d > 0 { 0 } else { 2 }, |h| {
+                    (h as i32 + d).rem_euclid(3) as usize
+                }));
+            } else if mouse_moved && let Some(art) = e.select_art.clone().flatten() {
+                *hover = art.at(e.pointer.0, e.pointer.1);
+            }
+        }
+        if let Mode::Choice { items, hover, .. } = &mut e.mode {
+            let n = items.len();
+            if let Some(d) = moved {
+                let at = hover.map_or(if d > 0 { 0 } else { n - 1 }, |h| {
+                    (h as i32 + d).rem_euclid(n as i32) as usize
+                });
+                *hover = Some(at);
+            } else if let Some(h) = choice_at(n, e.pointer.0, e.pointer.1) {
+                *hover = Some(h);
+            }
+        }
+        e.clicked = advance;
+        if let Some(i) = pick {
+            self.pick(i);
+        }
+    }
+
+    /// The player picked item `i` of the choice.
+    fn pick(&mut self, i: usize) {
+        if let Mode::Select3 { target, .. } = self.engine.mode {
+            self.pick_uniform(i, target);
+            return;
+        }
+        let Mode::Choice { values, target, .. } = &self.engine.mode else {
+            return;
+        };
+        let Some(&value) = values.get(i) else { return };
+        if let Some(t) = *target {
+            self.vm.store(t, value);
+        }
+        self.engine.message = None;
+        self.engine.window_shown = false;
+        self.resume();
+    }
+
+    /// Leaves the uniform selection with uniform `i`: the screen before
+    /// it fades back (effect 1, speed 3).
+    fn pick_uniform(&mut self, i: usize, target: Option<u32>) {
+        if let Some(t) = target {
+            self.vm.store(t, i as i32 + 1);
+        }
+        let e = &mut self.engine;
+        let mut old = e.shown_canvas.clone();
+        if let Some(p) = (e.select_art.clone().flatten()).and_then(|a| a.items[i].clone()) {
+            old.draw(&p.sprite, p.x, p.y, 255);
+        }
+        e.repaint();
+        e.wipe = (!e.skipping).then(|| {
+            Wipe::adv2(
+                Effect::Fade,
+                old,
+                e.frame,
+                wipe::step(3),
+                e.ini.wipe_wait.max(1),
+            )
+        });
+        e.mode = Mode::Transition;
+    }
+
+    fn resume(&mut self) {
+        self.engine.mode = Mode::Running;
+        self.vm.resumed();
+    }
+
+    /// Moves the current wait on by one frame.
+    fn tick(&mut self) {
+        let ms = 1000 / FPS as u64;
+        let e = &mut self.engine;
+        let click = e.clicked;
+        let skip = e.skipping;
+        match e.mode.clone() {
+            Mode::Message => {
+                let cps = e.player.chars_per_second();
+                let voice = e.playing(CHANNEL_VOICE);
+                let Some(m) = e.message.as_mut() else {
+                    self.resume();
+                    return;
+                };
+                let waiting = matches!(m.state, State::Page | State::End);
+                if waiting {
+                    e.end_wait += 1;
+                } else {
+                    e.end_wait = 0;
+                }
+                let auto = e.auto
+                    && waiting
+                    && e.end_wait >= e.player.auto_wait(m.len())
+                    && !(e.player.wait_voice && voice);
+                m.update(
+                    message::Input {
+                        advance: click,
+                        skip,
+                        auto,
+                    },
+                    cps,
+                    ms,
+                );
+                if m.state == State::Done {
+                    if !skip {
+                        e.stop(CHANNEL_VOICE);
+                    }
+                    self.resume();
+                }
+            }
+            Mode::Wait { until } => {
+                if click || skip || e.frame >= until {
+                    self.resume();
+                }
+            }
+            Mode::WaitChannel { channel, skippable } => {
+                if !e.playing(channel) || skip || (skippable && click) {
+                    self.resume();
+                }
+            }
+            Mode::Click => {
+                if click || skip {
+                    self.resume();
+                }
+            }
+            Mode::Transition => {
+                if e.wipe.as_ref().is_none_or(|w| w.done(e.frame)) {
+                    e.wipe = None;
+                    self.resume();
+                }
+            }
+            Mode::Running | Mode::Choice { .. } | Mode::Select3 { .. } | Mode::Paused => {}
+        }
+    }
+
+    /// Runs the machine until it waits.
+    fn run(&mut self) {
+        for _ in 0..8 {
+            if self.engine.mode != Mode::Running {
+                return;
+            }
+            match self.vm.run(&mut self.engine, STEP_BUDGET) {
+                Stop::Wait => {}
+                Stop::Budget => return,
+                Stop::Halt => {
+                    // FUN_00436500: silence, a black screen, start.obj.
+                    let e = &mut self.engine;
+                    e.stop_all();
+                    e.music = None;
+                    e.sound = None;
+                    e.message = None;
+                    e.stage = Stage::default();
+                    e.present(None);
+                    self.vm.restart();
+                }
+            }
+        }
+    }
+
+    /// Moves the mouth of the speaker while their voice plays.
+    fn move_mouths(&mut self) {
+        let e = &mut self.engine;
+        if e.mouths.is_empty() || !e.frame.is_multiple_of(MOUTH_PERIOD) {
+            return;
+        }
+        let peak = (e.mixer.as_ref())
+            .filter(|_| !e.skipping)
+            .and_then(|m| m.peak(CHANNEL_VOICE, MOUTH_WINDOW));
+        e.mouth = mouth_frame(peak, &mut e.mouth_step);
+    }
+
+    fn draw(&mut self, canvas: &mut Canvas) {
+        let e = &mut self.engine;
+        match &e.wipe {
+            Some(w) => w.draw(&e.shown_canvas, canvas, e.frame),
+            None => {
+                canvas.blend_from(&e.shown_canvas, 255);
+                for m in &e.mouths {
+                    m.draw(canvas, e.text_mode, e.mouth);
+                }
+                if let Mode::Select3 { hover: Some(h), .. } = e.mode
+                    && let Some(p) =
+                        (e.select_art.clone().flatten()).and_then(|a| a.items[h].clone())
+                {
+                    canvas.draw(&p.sprite, p.x, p.y, 255);
+                }
+            }
+        }
+        if !e.window_shown || e.wipe.is_some() {
+            return;
+        }
+        let Some(skin) = &e.skin else { return };
+        let high_contrast = e.player.high_contrast;
+        match &e.mode {
+            Mode::Choice { items, hover, .. } => {
+                skin.draw(canvas, e.auto, e.hover);
+                let style = e.ini.style(0);
+                for (i, item) in items.iter().enumerate() {
+                    let lit = *hover == Some(i);
+                    let color = if lit {
+                        style.color
+                    } else {
+                        Color::rgb(150, 150, 150)
+                    };
+                    let font = e.fonts.get(style.family);
+                    let (x, y) = (window::TEXT_FRAME.left, CHOICE_TOP + i as i32 * CHOICE_ROW);
+                    let text = TextStyle {
+                        size: window::GLYPH_SIZE as f32,
+                        color: if high_contrast { Color::WHITE } else { color },
+                        shadow: None,
+                        outline: false,
+                        bold: style.bold,
+                    };
+                    let shadow = TextStyle {
+                        color: Color::BLACK,
+                        ..text
+                    };
+                    font.draw_line(canvas, (x + 2) as f32, (y + 2) as f32, item, shadow);
+                    font.draw_line(canvas, x as f32, y as f32, item, text);
+                }
+            }
+            _ => {
+                if let Some(m) = &e.message {
+                    m.draw(canvas, &mut e.fonts, skin, e.auto, e.hover, high_contrast);
+                }
+            }
+        }
+    }
+
+    fn save_file(&self) -> SaveFile {
+        let e = &self.engine;
+        SaveFile {
+            version: SAVE_VERSION,
+            vm: self.vm.snapshot(),
+            stage: e.stage.clone(),
+            shown: e.shown.clone(),
+            music: e.music,
+            sound: e.sound.clone(),
+            text_mode: e.text_mode,
+            speaker: e.speaker.clone(),
+            chapter: e.chapter.clone(),
+            history: e.history.clone(),
+        }
+    }
+
+    fn restore(&mut self, save: SaveFile) -> Result<(), String> {
+        self.vm.restore(&save.vm)?;
+        let e = &mut self.engine;
+        e.stop_all();
+        e.stage = save.stage;
+        e.shown = save.shown;
+        e.repaint();
+        e.wipe = None;
+        e.text_mode = save.text_mode;
+        e.speaker = save.speaker;
+        e.chapter = save.chapter;
+        e.history = save.history;
+        e.message = None;
+        e.window_shown = false;
+        e.music = None;
+        e.sound = None;
+        if let Some((track, looping)) = save.music {
+            e.play_music(track, looping);
+        }
+        if let Some(name) = save.sound {
+            e.play_sound(&name, true);
+        }
+        e.mode = Mode::Running;
+        e.event = None;
+        Ok(())
+    }
+}
+
+/// The row of a choice of `count` items under `(x, y)`.
+fn choice_at(count: usize, x: i32, y: i32) -> Option<usize> {
+    if !(window::TEXT_FRAME.left..800 - window::TEXT_FRAME.left).contains(&x) || y < CHOICE_TOP {
+        return None;
+    }
+    let row = ((y - CHOICE_TOP) / CHOICE_ROW) as usize;
+    (row < count).then_some(row)
+}
+
+fn load_fonts(player: &PlayerSettings) -> Result<Fonts, BackendError> {
+    let gothic = player
+        .game_font
+        .load(FontFamily::Gothic)
+        .map_err(|e| format!("no font for the game's text: {e}"))?;
+    let mincho = player.game_font.load(FontFamily::Mincho).ok();
+    Ok(Fonts { gothic, mincho })
+}
+
+impl Session for Game {
+    fn title(&self) -> String {
+        self.title.clone()
+    }
+
+    fn caption(&self) -> Option<String> {
+        let c = &self.engine.chapter;
+        (!c.is_empty()).then(|| c.clone())
+    }
+
+    fn resolution(&self) -> (u32, u32) {
+        (stage::WIDTH, stage::HEIGHT)
+    }
+
+    fn start(&mut self, start: Start) -> Result<(), String> {
+        match start {
+            Start::NewGame => {
+                self.boot(MAIN);
+                Ok(())
+            }
+            Start::OriginalTitle => {
+                self.engine.original_title = true;
+                self.boot(START);
+                Ok(())
+            }
+            Start::Scene(id) => Err(format!("{id}: scene replay is not available yet")),
+        }
+    }
+
+    fn update(&mut self, frame: &mut Frame<'_>) -> SessionEvent {
+        self.engine.frame = frame.number;
+        if self.engine.mixer.is_none() {
+            self.engine.mixer = Some(frame.mixer.clone());
+            self.engine.apply_volumes();
+            let ducking = self.engine.ini.duck_music;
+            frame.mixer.set_ducking(ducking.then_some(Ducking {
+                channel: CHANNEL_VOICE,
+                hold: DUCK_HOLD_FRAMES,
+            }));
+            if let Some((track, looping)) = self.engine.music {
+                self.engine.play_music(track, looping);
+            }
+            if let Some(name) = self.engine.sound.clone() {
+                self.engine.play_sound(&name, true);
+            }
+        }
+        self.input(frame);
+        self.tick();
+        self.run();
+        self.move_mouths();
+        self.draw(frame.canvas);
+        self.engine.event.take().unwrap_or(SessionEvent::Continue)
+    }
+
+    fn can_save(&self) -> bool {
+        matches!(self.engine.mode, Mode::Message | Mode::Choice { .. })
+            && !self.engine.original_title_menu()
+    }
+
+    fn save(&self) -> Result<SaveData, String> {
+        let save = self.save_file();
+        let excerpt = self
+            .engine
+            .message
+            .as_ref()
+            .map(Message::excerpt)
+            .unwrap_or_default();
+        Ok(SaveData {
+            payload: serde_json::to_value(&save).map_err(|e| e.to_string())?,
+            chapter: self.engine.chapter.clone(),
+            excerpt,
+        })
+    }
+
+    fn load(&mut self, data: &SaveData) -> Result<(), String> {
+        let save: SaveFile = serde_json::from_value(data.payload.clone())
+            .map_err(|e| format!("this save cannot be read: {e}"))?;
+        if save.version != SAVE_VERSION {
+            return Err(format!(
+                "save format {} is not supported (expected {SAVE_VERSION})",
+                save.version
+            ));
+        }
+        self.restore(save)
+    }
+
+    fn dismissed(&mut self) {
+        if self.engine.mode == Mode::Paused {
+            self.resume();
+        }
+    }
+
+    fn history(&self) -> Vec<HistoryEntry> {
+        self.engine
+            .history
+            .iter()
+            .map(|e| HistoryEntry {
+                speaker: e.speaker.clone(),
+                text: e.text.clone(),
+                voice: e.voice.clone(),
+            })
+            .collect()
+    }
+
+    fn play_voice(&mut self, voice: &str) {
+        let clip = self.engine.assets.voice(voice);
+        self.engine.play(CHANNEL_VOICE, clip);
+    }
+
+    fn apply(&mut self, settings: &PlayerSettings) {
+        let font_changed = settings.game_font != self.engine.player.game_font;
+        self.engine.player = settings.clone();
+        self.engine.apply_volumes();
+        if font_changed {
+            match load_fonts(settings) {
+                Ok(fonts) => self.engine.fonts = fonts,
+                Err(e) => eprintln!("{e}"),
+            }
+        }
+    }
+
+    fn silence(&mut self) {
+        self.engine.stop_all();
+    }
+
+    fn set_auto(&mut self, auto: bool) {
+        self.engine.auto = auto;
+    }
+}
+
+impl Engine {
+    /// The fallback title menu is on screen (no save there).
+    fn original_title_menu(&self) -> bool {
+        self.original_title && self.message.is_none() && matches!(self.mode, Mode::Choice { .. })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn choice_rows() {
+        assert_eq!(choice_at(3, 100, CHOICE_TOP + 1), Some(0));
+        assert_eq!(choice_at(3, 100, CHOICE_TOP + CHOICE_ROW * 2 + 5), Some(2));
+        assert_eq!(choice_at(3, 100, CHOICE_TOP + CHOICE_ROW * 3 + 5), None);
+        assert_eq!(choice_at(3, 10, CHOICE_TOP + 1), None);
+    }
+
+    #[test]
+    fn brackets_go() {
+        assert_eq!(strip_brackets("【神楽】"), "神楽");
+    }
+
+    #[test]
+    fn immediates_are_signed() {
+        assert_eq!(numbers(&[65292, 0x20003]), vec![-244]);
+    }
+}

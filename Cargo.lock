@@ -844,6 +844,7 @@ dependencies = [
  "overflow-adv3",
  "serde",
  "serde_json",
+ "vnr-adv2",
  "vnr-core",
 ]
 
@@ -893,6 +894,7 @@ dependencies = [
  "png",
  "sdl2",
  "vnr-adv2",
+ "vnr-adv3",
  "vnr-core",
  "vnr-lpp",
  "vnr-tcd3",

@@ -87,7 +87,7 @@ fn draw(canvas: &mut Canvas, p: &Placed) {
     canvas.draw(&p.sprite, p.x, p.y, 255);
 }
 
-fn covers(p: &Placed, x: i32, y: i32) -> bool {
+pub(crate) fn covers(p: &Placed, x: i32, y: i32) -> bool {
     let (px, py) = (x - p.x, y - p.y);
     if px < 0 || py < 0 || px >= p.sprite.width as i32 || py >= p.sprite.height as i32 {
         return false;
