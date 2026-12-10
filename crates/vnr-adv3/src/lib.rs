@@ -11,6 +11,7 @@ pub mod ini;
 pub mod map;
 pub mod message;
 pub mod stage;
+pub mod system;
 pub mod text;
 pub mod title;
 pub mod vm;

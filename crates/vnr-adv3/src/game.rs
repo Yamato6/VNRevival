@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use vnr_adv2::character::{MOUTH_PERIOD, MOUTH_WINDOW, mouth_frame};
+use vnr_adv2::system::{ChosenOptions, SystemData};
 use vnr_adv2::transition::Effect;
 use vnr_core::{
     BackendError, Canvas, Color, Ducking, FPS, FontFamily, Frame, HistoryEntry, InputEvent, Key,
@@ -32,6 +33,7 @@ use crate::ini::Ini;
 use crate::map::{self, MapView};
 use crate::message::{self, Message, State};
 use crate::stage::{self, Op, Stage};
+use crate::system::ReadMessages;
 use crate::title::TitleView;
 use crate::vm::{Flow, Host, KIND_STRING, KIND_VARIABLE, Machine, Snapshot, Stop, kind};
 use crate::window::{self, Button, Fonts, Skin};
@@ -57,6 +59,8 @@ const DUCK_HOLD_FRAMES: usize = 44_100 / 2;
 const FADE_MS: u64 = 1000;
 /// Flag set once the game is finished: the title's other look.
 const TITLE_FINISHED_FLAG: u16 = 0xcb;
+/// How often the flags are written if they changed (frames).
+const FLAG_STORE_FRAMES: u64 = 10 * FPS as u64;
 /// Pause after the title's first fade (`FUN_0043fc51(500)`).
 const TITLE_PAUSE_MS: u64 = 500;
 
@@ -74,6 +78,9 @@ enum Mode {
         values: Vec<i32>,
         kinds: Vec<Kind>,
         layout: choice::Layout,
+        /// The script and text index of each item, kept once picked
+        /// (`sys 07`, `0b`); empty for the rest.
+        keys: Vec<(u16, u16)>,
         target: Option<u32>,
         hover: Option<usize>,
         /// Where the arrow keys start when nothing is lit.
@@ -177,6 +184,10 @@ pub struct Engine {
     history: Vec<Entry>,
     /// Unknown commands, reported once.
     unknown: Vec<u8>,
+    /// Kept across playthroughs (see [`crate::system`]).
+    system: SystemData,
+    read: ReadMessages,
+    chosen: ChosenOptions,
 }
 
 impl Engine {
@@ -338,6 +349,9 @@ impl Engine {
         let text = library.text(table, index);
         let voice = library.text(table, index + 1);
         vm.clear_text();
+        // `skip_mode_set` then `saverd_append`: skipping stops at a
+        // message not read before, which is read from now on.
+        self.see((table, index));
         let speaker = if self.text_mode == 1 {
             String::new()
         } else {
@@ -390,7 +404,8 @@ impl Engine {
         let library = vm.library().clone();
         let mut items = Vec::new();
         let mut values = Vec::new();
-        for (i, &(table, index)) in vm.text_log().iter().enumerate() {
+        let log = vm.text_log().to_vec();
+        for (i, &(table, index)) in log.iter().enumerate() {
             items.push(library.text(table, index));
             values.push(if by_value {
                 library.text(table, index + 1).trim().parse().unwrap_or(0)
@@ -403,14 +418,23 @@ impl Engine {
             return Flow::Continue;
         }
         let target = target(args);
-        let (kind, start) = if store {
-            (Kind::Store, target.map_or(1, |t| vm.value(self, t)))
-        } else {
-            // Read tracking is not kept yet: nothing was picked before.
-            (Kind::Plain, 1)
-        };
-        let kinds = vec![kind; items.len()];
-        self.choice(items, values, kinds, target, start)
+        if store {
+            let start = target.map_or(1, |t| vm.value(self, t));
+            let kinds = vec![Kind::Store; items.len()];
+            return self.choice(items, values, kinds, Vec::new(), target, start);
+        }
+        // Items picked in an earlier playthrough (`FUN_00406172`).
+        let keys = log;
+        let kinds = (keys.iter())
+            .map(|k| {
+                if self.chosen.contains(*k) {
+                    Kind::Seen
+                } else {
+                    Kind::Plain
+                }
+            })
+            .collect();
+        self.choice(items, values, kinds, keys, target, 1)
     }
 
     /// `choice_menu_run`: the window goes away and the items show as
@@ -420,6 +444,7 @@ impl Engine {
         items: Vec<String>,
         values: Vec<i32>,
         kinds: Vec<Kind>,
+        keys: Vec<(u16, u16)>,
         target: Option<u32>,
         start: i32,
     ) -> Flow {
@@ -434,6 +459,7 @@ impl Engine {
             values,
             kinds,
             layout,
+            keys,
             target,
             hover: None,
         };
@@ -582,6 +608,38 @@ impl Engine {
             }
         }
         self.repaint();
+    }
+
+    /// `sys 04` (`sys_04_mark_read_record`, used by `lib.obj`): the
+    /// message of the first string argument is read.
+    fn mark_read(&mut self, args: &[u32]) {
+        if let Some(&arg) = args.iter().find(|a| kind(**a) == KIND_STRING) {
+            self.see(((arg >> 20) as u16, arg as u16));
+        }
+    }
+
+    /// Marks a message read; skipping stops if it was not, unless the
+    /// player asked to skip everything.
+    fn see(&mut self, key: (u16, u16)) {
+        if self.read.mark(key) && self.skipping && !self.player.skip_unread {
+            self.skipping = false;
+        }
+    }
+
+    /// Copies the flags into what is kept across playthroughs and writes
+    /// it if they changed (the title menu does, `FUN_004185f7`).
+    fn keep_flags(&mut self, vm: &Machine) {
+        for (i, &f) in vm.flags.iter().enumerate() {
+            if self.system.flag(i) != f {
+                self.system.set_flag(i, f);
+            }
+        }
+        if let Err(e) = self.system.store() {
+            eprintln!("could not save the flags: {e}");
+        }
+        if let Err(e) = self.read.flush() {
+            eprintln!("could not save the messages read: {e}");
+        }
     }
 
     fn report(&mut self, id: u8) {
@@ -787,6 +845,8 @@ impl Host for Engine {
                     self.mode = Mode::Paused;
                     return Flow::Wait;
                 }
+                // `sys_d5_menu4_select` writes what is kept first.
+                self.keep_flags(vm);
                 return self.title(vm, args);
             }
             0xdc => {
@@ -797,6 +857,7 @@ impl Host for Engine {
                     (1..=3).map(|i| i.to_string()).collect(),
                     vec![1, 2, 3],
                     vec![Kind::Plain; 3],
+                    Vec::new(),
                     target(args),
                     1,
                 );
@@ -831,7 +892,8 @@ impl Host for Engine {
             }
             // Bookkeeping without a picture: read marks, scene values,
             // stage set-up, string slots, debug boxes, the skip flag.
-            0x04 | 0x13 | 0x14 | 0x15 | 0x1b | 0x1e | 0xe4 => {}
+            0x04 => self.mark_read(args),
+            0x13 | 0x14 | 0x15 | 0x1b | 0x1e | 0xe4 => {}
             // Sticker text and the extras' screens, not drawn yet.
             0x34 | 0xd0 | 0xdd | 0xdf => self.report(id),
             _ => self.report(id),
@@ -857,8 +919,24 @@ pub struct Game {
 
 impl Game {
     /// Where VNRevival keeps this game's saves.
+    /// Also reads what the game keeps across playthroughs there, the
+    /// first time from the original's `SAVE` folder.
     pub fn set_saves_dir(&mut self, dir: Option<PathBuf>) {
-        self.engine.saves_dir = dir;
+        self.engine.saves_dir.clone_from(&dir);
+        let Some(dir) = dir else { return };
+        let root = &self.engine.root;
+        let original = |name: &str| vnr_core::resolve_ci(root, &format!("SAVE/{name}"));
+        match SystemData::open(dir.join("system.sav"), original("SAVEFL.SAV").as_deref()) {
+            Ok(data) => self.engine.system = data,
+            Err(e) => eprintln!("could not read the flags: {e}"),
+        }
+        self.engine.read =
+            ReadMessages::open(dir.join("read.json"), original("SAVERD.SAV").as_deref());
+        self.engine.chosen =
+            ChosenOptions::open(dir.join("chosen.json"), original("SAVESW.SAV").as_deref());
+        for (i, f) in self.vm.flags.iter_mut().enumerate() {
+            *f = self.engine.system.flag(i);
+        }
     }
 
     /// A choice menu waits for the player.
@@ -919,6 +997,9 @@ impl Game {
             clicked: false,
             history: Vec::new(),
             unknown: Vec::new(),
+            system: SystemData::default(),
+            read: ReadMessages::default(),
+            chosen: ChosenOptions::default(),
         };
         engine.skin = Skin::load(&mut engine.assets, &engine.ini);
         engine.shown_canvas.clear(Color::BLACK);
@@ -1142,12 +1223,26 @@ impl Game {
             self.pick_uniform(i, target);
             return;
         }
-        let Mode::Choice { values, target, .. } = &self.engine.mode else {
+        let Mode::Choice {
+            values,
+            keys,
+            target,
+            ..
+        } = &self.engine.mode
+        else {
             return;
         };
         let Some(&value) = values.get(i) else { return };
         if let Some(t) = *target {
             self.vm.store(t, value);
+        }
+        // `FUN_0040602e` and `saverd_append`: the item was picked, and
+        // read.
+        if let Some(&key) = keys.get(i) {
+            if let Err(e) = self.engine.chosen.choose(key) {
+                eprintln!("could not save the items chosen: {e}");
+            }
+            self.engine.read.mark(key);
         }
         self.engine.message = None;
         self.engine.window_shown = false;
@@ -1274,6 +1369,7 @@ impl Game {
                 Stop::Budget => return,
                 Stop::Halt => {
                     // FUN_00436500: silence, a black screen, start.obj.
+                    self.engine.keep_flags(&self.vm);
                     let e = &mut self.engine;
                     e.stop_all();
                     e.music = None;
@@ -1403,6 +1499,12 @@ fn load_fonts(player: &PlayerSettings) -> Result<Fonts, BackendError> {
     Ok(Fonts { gothic, mincho })
 }
 
+impl Drop for Game {
+    fn drop(&mut self) {
+        self.engine.keep_flags(&self.vm);
+    }
+}
+
 impl Session for Game {
     fn title(&self) -> String {
         self.title.clone()
@@ -1434,6 +1536,9 @@ impl Session for Game {
 
     fn update(&mut self, frame: &mut Frame<'_>) -> SessionEvent {
         self.engine.frame = frame.number;
+        if frame.number.is_multiple_of(FLAG_STORE_FRAMES) {
+            self.engine.keep_flags(&self.vm);
+        }
         if self.engine.mixer.is_none() {
             self.engine.mixer = Some(frame.mixer.clone());
             self.engine.apply_volumes();

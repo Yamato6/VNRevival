@@ -118,6 +118,11 @@ fn reaches_the_map() {
         return;
     };
     let mut game = Game::new(&dir, "Snow Radish Vacation".into()).unwrap();
+    // Nothing is read in this game: skip it all.
+    game.apply(&vnr_core::Settings {
+        skip_unread: true,
+        ..Default::default()
+    });
     game.start(Start::NewGame).unwrap();
     let mut p = Player {
         game,
@@ -233,6 +238,70 @@ fn shows_the_title() {
         event = p.step(&[]);
     }
     assert_eq!(event, SessionEvent::OpenLoad);
+    let _ = std::fs::remove_dir_all(&saves);
+}
+
+/// A new game with its data in `saves`, past the uniform.
+fn new_game(dir: &std::path::Path, saves: &std::path::Path) -> Player {
+    let mut game = Game::new(dir, "Snow Radish Vacation".into()).unwrap();
+    game.set_saves_dir(Some(saves.to_path_buf()));
+    game.start(Start::NewGame).unwrap();
+    let mut p = player(game);
+    p.idle(120);
+    p.click(400, 300);
+    p.idle(120);
+    p
+}
+
+impl Player {
+    /// Takes the first item of a choice on screen.
+    fn first_item(&mut self) {
+        if self.game.on_choice() {
+            self.step(&[InputEvent::KeyDown(Key::Char('a'))]);
+            self.step(&[InputEvent::KeyDown(Key::Enter)]);
+        }
+    }
+
+    /// Holds Ctrl for `frames` frames, taking the first item of choices.
+    fn skip(&mut self, frames: u64) {
+        self.step(&[InputEvent::KeyDown(Key::Control)]);
+        for _ in 0..frames {
+            self.first_item();
+            self.step(&[]);
+        }
+        self.step(&[InputEvent::KeyUp(Key::Control)]);
+    }
+}
+
+#[test]
+fn skipping_stops_at_unread_text() {
+    let Some(dir) = game_dir() else {
+        eprintln!("ADV3_GAME_DIR not set, skipping");
+        return;
+    };
+    let saves = std::env::temp_dir().join(format!("vnr-adv3-read-play-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&saves);
+    // Nothing read: skipping stops at once.
+    let mut p = new_game(&dir, &saves);
+    p.skip(600);
+    let first = p.game.history().len();
+    assert!(first <= 2, "skipped {first} unread messages");
+    // Read 30 messages, then a new game skips through them.
+    for _ in 0..30 {
+        p.first_item();
+        p.click(100, 470);
+        p.idle(30);
+    }
+    let read = p.game.history().len();
+    drop(p);
+    let mut p = new_game(&dir, &saves);
+    p.skip(600);
+    let skipped = p.game.history().len();
+    assert!(
+        skipped + 2 >= read,
+        "skipped {skipped} of {read} messages read"
+    );
+    assert!(saves.join("read.json").exists());
     let _ = std::fs::remove_dir_all(&saves);
 }
 
