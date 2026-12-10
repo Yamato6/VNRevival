@@ -11,6 +11,7 @@ pub mod map;
 pub mod message;
 pub mod stage;
 pub mod text;
+pub mod title;
 pub mod vm;
 pub mod window;
 pub mod wipe;
@@ -76,9 +77,11 @@ impl Backend for Adv3 {
     fn open(
         &self,
         game: &GameInfo,
-        _options: &LaunchOptions,
+        options: &LaunchOptions,
     ) -> Result<Box<dyn Session>, BackendError> {
-        Ok(Box::new(game::Game::new(&game.root, game.title.clone())?))
+        let mut running = game::Game::new(&game.root, game.title.clone())?;
+        running.set_saves_dir(options.saves.clone().or_else(|| vnr_core::save_dir(game)));
+        Ok(Box::new(running))
     }
 }
 

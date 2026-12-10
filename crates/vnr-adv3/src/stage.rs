@@ -19,6 +19,7 @@ use vnr_core::{Canvas, Color};
 
 use crate::assets::{Assets, Overlay};
 use crate::map::MapView;
+use crate::title::TitleView;
 use crate::window::tinted;
 
 pub const WIDTH: u32 = 800;
@@ -46,6 +47,8 @@ pub enum Op {
     },
     /// `sys db`: the map selection, as it shows.
     Map(MapView),
+    /// `sys d5`: the title menu, as it shows.
+    Title(TitleView),
 }
 
 /// The steps since the stage was last cleared.
@@ -108,6 +111,7 @@ impl Stage {
                     }
                 }
                 Op::Map(view) => view.paint(canvas, assets),
+                Op::Title(view) => view.paint(canvas, assets),
             }
         }
     }

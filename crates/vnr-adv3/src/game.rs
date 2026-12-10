@@ -11,9 +11,9 @@
 //! original (a message, a wait, a transition) ask the machine to wait and
 //! the game resumes it once the wait is over.
 //!
-//! The game's own screens are partly drawn: the uniform and map
-//! selections are; the title hands over to VNRevival's menu and the
-//! gallery to its extras.
+//! The game's own screens are drawn: the title menu (when started at the
+//! original title, else it hands over to VNRevival's menu), the uniform
+//! and map selections. The gallery hands over to VNRevival's extras.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -32,6 +32,7 @@ use crate::ini::Ini;
 use crate::map::{self, MapView};
 use crate::message::{self, Message, State};
 use crate::stage::{self, Op, Stage};
+use crate::title::TitleView;
 use crate::vm::{Flow, Host, KIND_STRING, KIND_VARIABLE, Machine, Snapshot, Stop, kind};
 use crate::window::{self, Button, Fonts, Skin};
 use crate::wipe::{self, Mask, Wipe};
@@ -54,6 +55,10 @@ const DUCK_HOLD_FRAMES: usize = 44_100 / 2;
 /// Fade of `sys 74` and `sys 64` at mode 0 (`audio_scale_by_mode` halves,
 /// doubles or quarters it for modes 1 to 4).
 const FADE_MS: u64 = 1000;
+/// Flag set once the game is finished: the title's other look.
+const TITLE_FINISHED_FLAG: u16 = 0xcb;
+/// Pause after the title's first fade (`FUN_0043fc51(500)`).
+const TITLE_PAUSE_MS: u64 = 500;
 /// Rows of a choice in the message window.
 const CHOICE_TOP: i32 = window::TOP + 20;
 const CHOICE_ROW: i32 = 32;
@@ -89,6 +94,10 @@ enum Mode {
     /// `sys db`: the map (the last op of the stage); the place picked
     /// goes to `target`.
     Map { target: Option<u32> },
+    /// `sys d5`: the title menu (the last op of the stage); the value of
+    /// the item picked goes to `target`. Input waits for the fade and
+    /// then `pause` more frames.
+    Title { target: Option<u32>, pause: u64 },
     /// `sys 40`: until the transition is over.
     Transition,
     /// The interface has a screen of its own open (load, extras).
@@ -134,6 +143,8 @@ pub struct Engine {
     event: Option<SessionEvent>,
     /// Started at the original title rather than with a new game.
     original_title: bool,
+    /// Where VNRevival keeps the saves (the title shows "Load" if any).
+    saves_dir: Option<PathBuf>,
 
     stage: Stage,
     shown: Stage,
@@ -468,6 +479,60 @@ impl Engine {
         Flow::Wait
     }
 
+    /// `menu4_select` (`0x4403de`): the title menu fades in, at speed 2
+    /// and with half a second's pause after it the first time (argument
+    /// 0), at speed 1 after that.
+    fn title(&mut self, vm: &mut Machine, args: &[u32]) -> Flow {
+        let first = numbers(args).first().copied().unwrap_or(0) == 0;
+        let saves = (self.saves_dir.as_ref()).is_some_and(|dir| {
+            vnr_core::saves::Slots::new(dir.clone())
+                .summaries()
+                .iter()
+                .any(Option::is_some)
+        });
+        let finished = vm.get(self, 0x5000 | TITLE_FINISHED_FLAG) != 0;
+        self.stage.ops = vec![Op::Title(TitleView::new(saves, finished))];
+        let old = self.shown_canvas.clone();
+        let wait = self.ini.wipe_wait;
+        let step = wipe::step(if first { 2 } else { 1 });
+        let wipe = (self.ini.wipes && wait > 0)
+            .then(|| Wipe::adv2(Effect::Fade, old, self.frame, step, wait));
+        self.message = None;
+        self.present(wipe);
+        self.mode = Mode::Title {
+            target: target(args),
+            pause: if first && !self.skipping {
+                TITLE_PAUSE_MS * FPS as u64 / 1000
+            } else {
+                0
+            },
+        };
+        Flow::Wait
+    }
+
+    /// The title menu on the stage, if it is there.
+    fn title_view(&self) -> Option<TitleView> {
+        match self.stage.ops.last() {
+            Some(Op::Title(view)) => Some(view.clone()),
+            _ => None,
+        }
+    }
+
+    /// Lights item `hover` of the title menu.
+    fn set_title_hover(&mut self, hover: Option<usize>) {
+        for stage in [&mut self.stage, &mut self.shown] {
+            if let Some(Op::Title(view)) = stage.ops.last_mut() {
+                view.hover = hover;
+            }
+        }
+        self.repaint();
+    }
+
+    /// The title menu takes input (its fade and pause are over).
+    fn title_ready(&self) -> bool {
+        matches!(self.mode, Mode::Title { pause: 0, .. }) && self.wipe.is_none()
+    }
+
     /// The map on the stage, if it is there.
     fn map_view(&self) -> Option<MapView> {
         match self.stage.ops.last() {
@@ -688,12 +753,7 @@ impl Host for Engine {
                     self.mode = Mode::Paused;
                     return Flow::Wait;
                 }
-                let items = ["はじめから", "つづきから", "おまけ", "終了"];
-                return self.choice(
-                    items.iter().map(|s| s.to_string()).collect(),
-                    vec![1, 2, 3, 4],
-                    target(args),
-                );
+                return self.title(vm, args);
             }
             0xdc => {
                 if self.select_art().is_some() {
@@ -760,6 +820,16 @@ pub struct Game {
 }
 
 impl Game {
+    /// Where VNRevival keeps this game's saves.
+    pub fn set_saves_dir(&mut self, dir: Option<PathBuf>) {
+        self.engine.saves_dir = dir;
+    }
+
+    /// The title menu waits for the player (`sys d5`).
+    pub fn on_title(&self) -> bool {
+        matches!(self.engine.mode, Mode::Title { .. })
+    }
+
     /// The map selection waits for the player (`sys db`).
     pub fn on_map(&self) -> bool {
         matches!(self.engine.mode, Mode::Map { .. })
@@ -783,6 +853,7 @@ impl Game {
             mode: Mode::Running,
             event: None,
             original_title: false,
+            saves_dir: None,
             stage: Stage::default(),
             shown: Stage::default(),
             shown_canvas: Canvas::new(stage::WIDTH, stage::HEIGHT),
@@ -839,6 +910,7 @@ impl Game {
         let mut moved: Option<i32> = None;
         let mut mouse_moved = false;
         let mut place: Option<usize> = None;
+        let mut title: Option<usize> = None;
         for event in frame.input {
             match event {
                 InputEvent::KeyDown(Key::Control) => e.skipping = true,
@@ -860,6 +932,12 @@ impl Game {
                         }
                         Mode::Select3 { .. } => {
                             pick = (e.select_art.clone().flatten()).and_then(|a| a.at(*x, *y));
+                            continue;
+                        }
+                        Mode::Title { .. } => {
+                            if e.title_ready() {
+                                title = e.title_view().and_then(|v| v.item_at(*x, *y)).or(title);
+                            }
                             continue;
                         }
                         Mode::Map { .. } => {
@@ -887,6 +965,11 @@ impl Game {
                     }
                     Mode::Map { .. } => {
                         place = e.map_view().and_then(|v| v.hover).or(place);
+                    }
+                    Mode::Title { .. } => {
+                        if e.title_ready() {
+                            title = e.title_view().and_then(|v| v.hover).or(title);
+                        }
                     }
                     _ => advance = true,
                 },
@@ -928,6 +1011,18 @@ impl Game {
                 e.set_map_hover(hover);
             }
         }
+        if e.title_ready()
+            && let Some(view) = e.title_view()
+        {
+            let hover = match moved {
+                Some(d) => Some(view.step(d)),
+                None if mouse_moved => view.item_at(e.pointer.0, e.pointer.1),
+                None => view.hover,
+            };
+            if hover != view.hover {
+                e.set_title_hover(hover);
+            }
+        }
         if let Mode::Choice { items, hover, .. } = &mut e.mode {
             let n = items.len();
             if let Some(d) = moved {
@@ -946,6 +1041,24 @@ impl Game {
         if let Some(p) = place {
             self.pick_place(p);
         }
+        if let Some(i) = title {
+            self.pick_title(i);
+        }
+    }
+
+    /// Leaves the title menu with item `i`, lit, staying on the stage.
+    fn pick_title(&mut self, i: usize) {
+        let Mode::Title { target, .. } = self.engine.mode else {
+            return;
+        };
+        let Some(value) = self.engine.title_view().and_then(|v| v.value(i)) else {
+            return;
+        };
+        if let Some(t) = target {
+            self.vm.store(t, value);
+        }
+        self.engine.set_title_hover(Some(i));
+        self.resume();
     }
 
     /// Leaves the map with `place`, lit, staying on the stage.
@@ -1072,6 +1185,16 @@ impl Game {
             Mode::Map { .. } => {
                 if e.wipe.as_ref().is_some_and(|w| w.done(e.frame)) {
                     e.wipe = None;
+                }
+            }
+            Mode::Title { target, pause } => {
+                if e.wipe.as_ref().is_some_and(|w| w.done(e.frame)) {
+                    e.wipe = None;
+                } else if e.wipe.is_none() && pause > 0 {
+                    e.mode = Mode::Title {
+                        target,
+                        pause: pause - 1,
+                    };
                 }
             }
             Mode::Running | Mode::Choice { .. } | Mode::Select3 { .. } | Mode::Paused => {}
@@ -1290,7 +1413,6 @@ impl Session for Game {
 
     fn can_save(&self) -> bool {
         matches!(self.engine.mode, Mode::Message | Mode::Choice { .. })
-            && !self.engine.original_title_menu()
     }
 
     fn save(&self) -> Result<SaveData, String> {
@@ -1361,13 +1483,6 @@ impl Session for Game {
 
     fn set_auto(&mut self, auto: bool) {
         self.engine.auto = auto;
-    }
-}
-
-impl Engine {
-    /// The fallback title menu is on screen (no save there).
-    fn original_title_menu(&self) -> bool {
-        self.original_title && self.message.is_none() && matches!(self.mode, Mode::Choice { .. })
     }
 }
 

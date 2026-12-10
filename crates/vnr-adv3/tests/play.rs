@@ -4,7 +4,8 @@
 use std::path::PathBuf;
 
 use vnr_adv3::game::Game;
-use vnr_core::{Canvas, Frame, InputEvent, Key, Mixer, MouseButton, Session, Start};
+use vnr_core::saves::Slots;
+use vnr_core::{Canvas, Frame, InputEvent, Key, Mixer, MouseButton, Session, SessionEvent, Start};
 
 fn game_dir() -> Option<PathBuf> {
     std::env::var_os("ADV3_GAME_DIR").map(PathBuf::from)
@@ -18,18 +19,19 @@ struct Player {
 }
 
 impl Player {
-    fn step(&mut self, input: &[InputEvent]) {
+    fn step(&mut self, input: &[InputEvent]) -> SessionEvent {
         let mut frame = Frame {
             number: self.frame,
             input,
             canvas: &mut self.canvas,
             mixer: &self.mixer,
         };
-        self.game.update(&mut frame);
+        let event = self.game.update(&mut frame);
         self.frame += 1;
         // A frame's worth of sound, so what plays comes to an end.
         let mut out = vec![0i16; 44_100 / 60 * 2];
         self.mixer.mix(&mut out);
+        event
     }
 
     fn idle(&mut self, frames: u64) {
@@ -38,8 +40,8 @@ impl Player {
         }
     }
 
-    fn click(&mut self, x: i32, y: i32) {
-        self.step(&[
+    fn click(&mut self, x: i32, y: i32) -> SessionEvent {
+        let event = self.step(&[
             InputEvent::MouseMove { x, y },
             InputEvent::MouseDown {
                 button: MouseButton::Left,
@@ -52,6 +54,7 @@ impl Player {
             x,
             y,
         }]);
+        event
     }
 
     fn shot(&self, name: &str) {
@@ -140,6 +143,84 @@ fn reaches_the_map() {
     assert!(!p.game.on_map());
     p.idle(120);
     p.shot("12-after-map.png");
+}
+
+fn player(game: Game) -> Player {
+    Player {
+        game,
+        canvas: Canvas::new(800, 600),
+        mixer: Mixer::new(3),
+        frame: 0,
+    }
+}
+
+/// Starts at the original title and waits for its menu.
+fn title(dir: &std::path::Path, saves: Option<PathBuf>) -> Player {
+    let mut game = Game::new(dir, "Snow Radish Vacation".into()).unwrap();
+    game.set_saves_dir(saves);
+    game.start(Start::OriginalTitle).unwrap();
+    let mut p = player(game);
+    let mut frames = 0;
+    while !p.game.on_title() {
+        assert!(frames < 60 * 120, "no title in two minutes");
+        p.idle(1);
+        frames += 1;
+    }
+    // The fade (about two seconds) and the half second after it.
+    p.idle(180);
+    p
+}
+
+#[test]
+fn shows_the_title() {
+    let Some(dir) = game_dir() else {
+        eprintln!("ADV3_GAME_DIR not set, skipping");
+        return;
+    };
+    // No saves: Start and Exit.
+    let mut p = title(&dir, None);
+    p.shot("20-title.png");
+    p.step(&[InputEvent::MouseMove {
+        x: 400,
+        y: 0x1b5 + 20,
+    }]);
+    p.idle(1);
+    p.shot("21-title-exit.png");
+    assert_eq!(p.click(400, 0x170 + 20), SessionEvent::Continue);
+    p.idle(2);
+    assert!(!p.game.on_title(), "Start left the title");
+
+    // A save: Start, Load and Exit; Load asks for the load screen.
+    let saves = std::env::temp_dir().join(format!("vnr-adv3-title-{}", std::process::id()));
+    let mut g = Game::new(&dir, "Snow Radish Vacation".into()).unwrap();
+    g.start(Start::NewGame).unwrap();
+    let mut q = player(g);
+    q.idle(120);
+    q.click(400, 300);
+    q.idle(120);
+    while !q.game.can_save() {
+        q.click(100, 470);
+        q.idle(10);
+    }
+    Slots::new(saves.clone())
+        .write(0, &q.game.save().unwrap())
+        .unwrap();
+    let mut p = title(&dir, Some(saves.clone()));
+    p.step(&[InputEvent::MouseMove {
+        x: 400,
+        y: 0x19f + 20,
+    }]);
+    p.idle(1);
+    p.shot("22-title-load.png");
+    let mut event = p.click(400, 0x19f + 20);
+    for _ in 0..10 {
+        if event != SessionEvent::Continue {
+            break;
+        }
+        event = p.step(&[]);
+    }
+    assert_eq!(event, SessionEvent::OpenLoad);
+    let _ = std::fs::remove_dir_all(&saves);
 }
 
 #[test]
