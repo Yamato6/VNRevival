@@ -34,7 +34,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Check the tag against Cargo.toml
         if: startsWith(github.ref, 'refs/tags/')
@@ -77,7 +77,7 @@ jobs:
           cargo build --release --locked -p vnrevival
           bash packaging/package.sh linux target/release/vnrevival
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: vnrevival-${{ matrix.system }}
           path: dist/*
@@ -93,7 +93,7 @@ jobs:
       matrix:
         target: [aarch64-apple-darwin, x86_64-apple-darwin]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Check the tag against Cargo.toml
         if: startsWith(github.ref, 'refs/tags/')
@@ -116,7 +116,7 @@ jobs:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
         run: cargo build --release --locked -p vnrevival --target ${{ matrix.target }}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos-binary-${{ matrix.target }}
           path: target/${{ matrix.target }}/release/vnrevival
@@ -127,8 +127,8 @@ jobs:
     needs: macos-binary
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: macos-binary-*
           path: target/macos
@@ -140,7 +140,7 @@ jobs:
             target/macos/macos-binary-x86_64-apple-darwin/vnrevival
           chmod +x target/vnrevival-universal
           bash packaging/package.sh macos target/vnrevival-universal
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: vnrevival-macos
           path: dist/*
@@ -153,7 +153,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # Only the packages: the macOS binaries are artifacts too.
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: vnrevival-*
           path: dist
