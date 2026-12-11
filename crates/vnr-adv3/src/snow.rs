@@ -7,17 +7,16 @@
 //! 40 one step a tick (`FUN_0043d240`, `FUN_00442830`), one more of each
 //! every period of 30 ticks. Each [`Plan`] shows its pictures in turn:
 //! picture *p* owns `per_picture` periods; it fades in from the screen
-//! when `fade_in` of them have passed, out when `fade_out` have, each fade
-//! taking `fade` ticks. Any key or click ends the snow.
+//! when `fade_in` of them have passed, out when `fade_out` have. A fade is
+//! the CPU module's `XFade` dissolve (`FUN_0040d919`, see
+//! [`crate::wipe::DISSOLVE`]) with its level going up by `fade` a tick
+//! from 0 to 256. Any key or click ends the snow.
 //!
 //! - The opening: 48 ms ticks, `logo00.evd` fading in after 10 periods
-//!   over 60 ticks with voice `V0310000` once it is in, out after 15;
+//!   over 64 ticks with voice `V0310000` once it is in, out after 15;
 //!   20 periods in all.
 //! - The staff roll: 52 ms ticks, `Credit00`-`14.evd` for 4 periods each,
-//!   fading in at once and out after 3, over 25 ticks; 60 periods.
-//!
-//! The fades are an effect of the DLL (`FUN_0040d919`); here they are
-//! plain cross-fades.
+//!   fading in at once and out after 3, over 26 ticks; 60 periods.
 //!
 //! A flake (`FUN_0043d013`) is `snow09.chd` or `snow11.chd` at random,
 //! with a random x in -400..400 and a random path: one of
@@ -31,7 +30,10 @@ use std::sync::Arc;
 use vnr_core::{Canvas, Color};
 
 use crate::assets::{Assets, Placed};
+use crate::wipe;
 
+/// The level of a fade done.
+const FULL: u32 = 256;
 /// Ticks per period.
 const PERIOD: u32 = 30;
 /// Steps per tick and most flakes, by group.
@@ -48,7 +50,7 @@ pub struct Plan {
     pub per_picture: u32,
     pub fade_in: u32,
     pub fade_out: u32,
-    /// Ticks of each fade.
+    /// Level gained each tick of a fade, out of 256.
     pub fade: u32,
     /// Periods in all.
     pub end: u32,
@@ -63,8 +65,8 @@ pub const OPENING: Plan = Plan {
     per_picture: 20,
     fade_in: 10,
     fade_out: 15,
-    // `range / 0x78`, twice a tick.
-    fade: 60,
+    // `256 / 0x78`, twice a tick.
+    fade: 4,
     end: 20,
     voice: Some("V0310000"),
 };
@@ -92,8 +94,8 @@ pub const STAFF_ROLL: Plan = Plan {
     per_picture: 4,
     fade_in: 0,
     fade_out: 3,
-    // `range / 0x32`, twice a tick.
-    fade: 25,
+    // `256 / 0x32`, twice a tick.
+    fade: 10,
     end: 60,
     voice: None,
 };
@@ -163,7 +165,7 @@ struct Flake {
 enum Base {
     Screen,
     Picture,
-    /// The screen to the picture (or back), `level` of the plan's fade.
+    /// The screen to the picture (or back), at `level` out of 256.
     Fade {
         in_: bool,
         level: u32,
@@ -258,7 +260,7 @@ impl Snow {
         let fading = (within >= plan.fade_in && self.phase == 0)
             || (within >= plan.fade_out && self.phase == 1);
         if fading {
-            self.level = (self.level + 1).min(plan.fade);
+            self.level = (self.level + plan.fade).min(FULL);
             self.base = Base::Fade {
                 in_: self.phase == 0,
                 level: self.level,
@@ -309,7 +311,7 @@ impl Snow {
                 }
             }
         }
-        if self.level >= plan.fade {
+        if self.level >= FULL {
             if self.phase == 1 {
                 self.phase = 2;
             } else if self.phase == 0 {
@@ -330,8 +332,7 @@ impl Snow {
             (Base::Picture, Some(p)) => canvas.blend_from(p, 255),
             (Base::Fade { in_, level }, Some(p)) => {
                 let (from, to) = if in_ { (screen, p) } else { (p, screen) };
-                canvas.blend_from(from, 255);
-                canvas.blend_from(to, (level * 255 / self.plan.fade) as u8);
+                wipe::dissolve(from, to, level, canvas);
             }
             _ => canvas.blend_from(screen, 255),
         }
@@ -373,9 +374,9 @@ mod tests {
     fn the_opening_lasts_twenty_periods_and_speaks_once() {
         let (snow, ticks, voices) = run(OPENING);
         assert_eq!(ticks, 20 * PERIOD);
-        // The fade to the logo starts with period 10 and its 60th tick
+        // The fade to the logo starts with period 10 and its 64th tick
         // (counted from 0) brings the voice.
-        assert_eq!(voices, vec![10 * PERIOD + 60 - 1]);
+        assert_eq!(voices, vec![10 * PERIOD + 64 - 1]);
         assert_eq!(snow.phase, 2);
     }
 

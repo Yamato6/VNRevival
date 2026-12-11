@@ -357,9 +357,16 @@ impl Engine {
             }
             12 => match self.welcome_masks() {
                 Some(masks) => Some(Wipe::welcome(masks, old, self.frame, step, wait)),
-                None => Some(Wipe::adv2(Effect::Fade, old, self.frame, step, wait)),
+                None => Some(Wipe::dissolve(old, self.frame, step, wait)),
             },
-            _ => Some(Wipe::adv2(Effect::Fade, old, self.frame, step, wait)),
+            1 => Some(Wipe::mix(
+                wipe::Blend::of_mode(mode),
+                old,
+                self.frame,
+                step,
+                wait,
+            )),
+            _ => Some(Wipe::dissolve(old, self.frame, step, wait)),
         };
         self.present(wipe);
         if self.wipe.is_some() {
@@ -523,15 +530,8 @@ impl Engine {
             .draw(&art.base.sprite, art.base.x, art.base.y, 255);
         self.mouths.clear();
         self.window_shown = false;
-        self.wipe = (!self.skipping).then(|| {
-            Wipe::adv2(
-                Effect::Fade,
-                old,
-                self.frame,
-                wipe::step(3),
-                self.ini.wipe_wait.max(1),
-            )
-        });
+        self.wipe = (!self.skipping)
+            .then(|| Wipe::dissolve(old, self.frame, wipe::step(3), self.ini.wipe_wait.max(1)));
         self.mode = Mode::Select3 {
             hover: None,
             target,
@@ -561,7 +561,7 @@ impl Engine {
         let old = self.shown_canvas.clone();
         let wait = self.ini.wipe_wait;
         let wipe = (self.ini.wipes && wait > 0)
-            .then(|| Wipe::adv2(Effect::Fade, old, self.frame, wipe::step(1), wait));
+            .then(|| Wipe::dissolve(old, self.frame, wipe::step(1), wait));
         self.present(wipe);
         self.mode = Mode::Map {
             target: target_at.map(|i| args[i]),
@@ -585,8 +585,8 @@ impl Engine {
         let old = self.shown_canvas.clone();
         let wait = self.ini.wipe_wait;
         let step = wipe::step(if first { 2 } else { 1 });
-        let wipe = (self.ini.wipes && wait > 0)
-            .then(|| Wipe::adv2(Effect::Fade, old, self.frame, step, wait));
+        let wipe =
+            (self.ini.wipes && wait > 0).then(|| Wipe::dissolve(old, self.frame, step, wait));
         self.message = None;
         self.present(wipe);
         self.mode = Mode::Title {
@@ -1355,15 +1355,8 @@ impl Game {
             old.draw(&p.sprite, p.x, p.y, 255);
         }
         e.repaint();
-        e.wipe = (!e.skipping).then(|| {
-            Wipe::adv2(
-                Effect::Fade,
-                old,
-                e.frame,
-                wipe::step(3),
-                e.ini.wipe_wait.max(1),
-            )
-        });
+        e.wipe = (!e.skipping)
+            .then(|| Wipe::dissolve(old, e.frame, wipe::step(3), e.ini.wipe_wait.max(1)));
         e.mode = Mode::Transition;
     }
 
