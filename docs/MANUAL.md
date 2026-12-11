@@ -5,14 +5,16 @@ the game, on today's Windows, Linux and macOS. It does not come with any
 game: you need the game installed (or copied) on your computer first.
 
 Supported today: **Pure Mail** (Overflow, 2001), the DVD edition,
-**Large PonPon** (らーじPonPon, Overflow, 1999) and
-**果てしなく青い、この空の下で…。[完全版]** (TOPCAT).
+**Large PonPon** (らーじPonPon, Overflow, 1999),
+**果てしなく青い、この空の下で…。[完全版]** (TOPCAT) and
+**Snow Radish Vacation** (Overflow, 2001).
 
 * [Starting VNRevival](#starting-vnrevival)
 * [The library](#the-library)
 * [The main menu](#the-main-menu)
 * [Playing](#playing)
 * [Bookmarks and seasons](#bookmarks-and-seasons)
+* [The map of Snow Radish Vacation](#the-map-of-snow-radish-vacation)
 * [The hero's name](#the-heros-name)
 * [Translations](#translations)
 * [Saving and loading](#saving-and-loading)
@@ -64,7 +66,9 @@ with a picture from the game and when you last played it.
   is installed: for Pure Mail, the one with `PMAIL.EXE`, `OF_ADV2.INI`
   and the `PACK` folder; for Large PonPon, the one with `MAIN.EXE`,
   `MAINSYS.INI` and the `PACK` folder; for 果てしなく青い, the one with
-  `AO_VO.exe`, `AO_VO.TSD` and the `DATA*.TCD` files. When VNRevival recognises it, the game's name
+  `AO_VO.exe`, `AO_VO.TSD` and the `DATA*.TCD` files; for Snow Radish
+  Vacation, the one with `OF_ADV3.EXE`, `OF_ADV3.INI` and the `PACK`
+  folder. When VNRevival recognises it, the game's name
   appears at the bottom; click **Use this folder**. The drives are listed
   on the left (Windows); `..` goes up one folder.
 * Click a game to play it.
@@ -153,7 +157,22 @@ skipping unread text, waiting for the voice) is VNRevival's setting
 itself: changing it on either screen changes both. Among the others is
 the original's vertical writing (縦書き) for the side window.
 
-## The hero's name
+## The map of Snow Radish Vacation
+
+Snow Radish Vacation opens with the **uniform select** (PLEASE SELECT
+UNIFORM): point at a uniform to see it and click to choose. Most of the
+holiday is then spent on the **map**: it shows the day and the time,
+where each heroine is and how close you are to her; click a place, or
+move between places with the arrow keys and press Enter, to go there.
+Each place lights up under the pointer, and the one you choose stays on
+the screen while the scene starts.
+
+With *System → At start* set to the game's title, the original title
+comes first, with its own buttons: start, load (VNRevival's load
+screen) and quit. Its look changes once you have finished the game,
+as in the original. The opening, falling snow over the logo, plays
+before it; it is also the first entry of the scene list.
+
 
 When a new game of Pure Mail starts, VNRevival asks for the hero's name,
 as the original did:
@@ -285,6 +304,22 @@ inline commands (`@CR`, `@FS(22)`…) are explained in
 Its `mod.json` needs no `names`: the names are translated in the PO
 files.
 
+For **Snow Radish Vacation** the mods folder is
+`mods/adv3-snow-radish-vacation/`, and the PO files come from its
+script pack:
+
+```
+vntools adv3 text export "<game>/PACK/SCRIPT.DAT" --output text --lang es
+vntools adv3 text check "<game>/PACK/SCRIPT.DAT" text
+```
+
+They hold the messages, the speakers' names, the choices and the
+titles of the sections, which are also the names of the scenes in the
+extras. The translated text is shown as written: the original's inline
+commands (such as `P` for the text size) only apply to Japanese text,
+and text with spaces wraps between words. Here too `mod.json` needs no
+`names`.
+
 ## Saving and loading
 
 Each game has **10 slots**. You can save whenever the game is waiting
@@ -335,6 +370,15 @@ pages back, one back, one on, five on, close). Click a voiced message to
 hear it again. The wheel down past the last page, or a right click,
 closes it. With high contrast on, the history is VNRevival's.
 
+Snow Radish Vacation shows its own history as well: the scene stays as
+it was, the current message in the middle and the others above and
+below it at half brightness, and a bar on the right (four back, one
+back, the voice, one on, four on). Click a message to bring it to the
+middle, and once more to hear its voice again (Enter does the same).
+The wheel and the arrows move one message, Page Up and Page Down four;
+moving on past the last one, a right click, Escape, Backspace or Space
+close it. With high contrast on, the history is VNRevival's.
+
 ## Extras
 
 * **Gallery**: the pictures you have seen. Click one to see it full
@@ -350,7 +394,14 @@ VNRevival reads its records the first time (for Pure Mail
 `SAVE\SAVEFL99.SAV`, and the options picked at choices from
 `SAVE\SAVESW99.SAV`; for Large PonPon the `SAVEDATA` folder; for
 果てしなく青い `SAVE\SYSTEM.DAT`, with its bookmarks). 果てしなく青い's music
-room opens, as in the original, once a bookmark has finished winter. Large
+room opens, as in the original, once a bookmark has finished winter.
+For Snow Radish Vacation VNRevival reads `SAVE\SAVEFL.SAV`,
+`SAVE\SAVERD.SAV` (what you have read) and `SAVE\SAVESW.SAV` (the options
+picked at choices). Its scene list holds the scenes the original
+saved by itself into its own scene slots, plus the opening and the
+ending; a scene opens once you have read its first message. The
+original's gallery never recorded anything, so its pictures and music
+fill in as you play in VNRevival. Large
 PonPon's own copy of that folder already has everything unlocked, so its
 extras are all open from the start.
 
@@ -420,7 +471,8 @@ limited instead of distorting.
 
 **Game** appears for games with options of their own: for Pure Mail,
 [the hero's name](#the-heros-name); for Large PonPon, the names and the
-original's options (same section); for 果てしなく青い, the translation.
+original's options (same section); for 果てしなく青い and Snow Radish
+Vacation, the translation.
 
 ## Fonts
 
@@ -487,7 +539,8 @@ the folder that holds the game's program and data, not one above or
 below it. For Pure Mail it must have `PMAIL.EXE`, `OF_ADV2.INI` and
 `PACK\SCRIPT.DAT`; for Large PonPon, `MAINSYS.INI` and
 `PACK\SCRIPT.DAT`; for 果てしなく青い, `AO_VO.exe`, `AO_VO.TSD` and the
-`DATA*.TCD` files it lists.
+`DATA*.TCD` files it lists; for Snow Radish Vacation, `OF_ADV3.EXE` or
+`OF_ADV3.INI` and `PACK\SCRIPT.DAT`.
 
 **There is no sound.** VNRevival still runs without a sound device. Check
 the volumes in *Settings → Sound* and that the system has an output

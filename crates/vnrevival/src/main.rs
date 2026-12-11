@@ -364,6 +364,7 @@ mod tests {
             ("ADV2_GAME_DIR", "adv2"),
             ("LPP_GAME_DIR", "lpp"),
             ("TCD3_GAME_DIR", "tcd3"),
+            ("ADV3_GAME_DIR", "adv3"),
         ];
         for (var, engine) in games {
             let Some(dir) = std::env::var_os(var) else {

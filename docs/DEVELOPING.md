@@ -9,6 +9,7 @@ releases are made. For playing, see the [user manual](MANUAL.md).
 * [Pure Mail: what is implemented](#pure-mail-what-is-implemented)
 * [Large PonPon: what is implemented](#large-ponpon-what-is-implemented)
 * [果てしなく青い: what is implemented](#果てしなく青い-what-is-implemented)
+* [Snow Radish Vacation: what is implemented](#snow-radish-vacation-what-is-implemented)
 * [Release packages](#release-packages)
 * [Working on VNTools-rs at the same time](#working-on-vntools-rs-at-the-same-time)
 
@@ -20,7 +21,8 @@ VNTools-rs (format crates)      VNRevival
 │ overflow-adv2        │──────▶ │ vnr-adv2   backend: engine → Session   │
 │   packs, LZSS, ...   │        │ vnr-lpp    backend: engine → Session   │
 │ overflow-lpp         │──────▶ │ vnr-tcd3   backend: engine → Session   │
-│ topcat-tcd3          │──────▶ │ vnr-core   runtime, interface, Backend │
+│ topcat-tcd3          │──────▶ │ vnr-adv3   backend: engine → Session   │
+│ overflow-adv3        │──────▶ │ vnr-core   runtime, interface, Backend │
 │ indeo, mpeg1 (video) │        │ vnrevival  the executable              │
 │ vntools-po           │        │                                        │
 └──────────────────────┘        └───────────────────────────────────────┘
@@ -76,19 +78,23 @@ cargo test
 
 Tests that need real game data are skipped unless an environment variable
 points at the install: `ADV2_GAME_DIR` for Pure Mail, `LPP_GAME_DIR` for
-Large PonPon, `TCD3_GAME_DIR` for 果てしなく青い. With `VNR_SHOT_DIR` set,
+Large PonPon, `TCD3_GAME_DIR` for 果てしなく青い, `ADV3_GAME_DIR` for Snow
+Radish Vacation. With `VNR_SHOT_DIR` set,
 some of them also save screenshots there (`interface_tour`,
 `lpp_interface_tour` and `tcd3_interface_tour` go through the
 interface with each game; `walks_a_route` plays a Large PonPon route
 through its choices, map and heart menu, `follows_the_guide` plays it
 to its five-heroine ending, and `routes_of_the_walkthrough` plays every
 route of a second walkthrough to its ending; 果てしなく青い has a
-`routes_of_the_walkthrough` of its own). `each_game_is_claimed_by_one_backend`
+`routes_of_the_walkthrough` of its own; Snow Radish Vacation's tests
+save the uniform select, the title, a choice, the map, every scene of
+the replay list, the opening, the staff roll and its history).
+`each_game_is_claimed_by_one_backend`
 checks that every installed game is recognised by its own backend only.
 
 ```sh
 ADV2_GAME_DIR="/path/to/PMAILDVD" LPP_GAME_DIR="/path/to/LPONPON" \
-TCD3_GAME_DIR="/path/to/AO_VO" cargo test
+TCD3_GAME_DIR="/path/to/AO_VO" ADV3_GAME_DIR="/path/to/SNOWRADISH" cargo test
 ```
 
 CI runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`
@@ -408,6 +414,72 @@ in another bookmark, checking the endings and the bookmark's colour.
 The choices are written as the game spells them; the file notes where
 the scripts need a step the guide leaves out.
 
+## Snow Radish Vacation: what is implemented
+
+Snow Radish Vacation runs on Overflow's third engine, `OF_ADV3.EXE`. Its
+packs share their format with OverflowADV2's, but the scripts, the
+machine and the screens are its own; VNTools-rs's `overflow-adv3` reads
+them, and its `FORMATS.md` documents the engine with the program's
+addresses. `vnr-adv3` boots `main.obj` (or `start.obj` for the original
+title) at 800 × 600 and runs the compiled scripts on a reimplementation
+of the script machine: variables by class, `sys` commands and the
+scripts' own `usr` functions, jumps between scripts. `vnr-adv2`'s detection
+leaves folders with `OF_ADV3.EXE` or `OF_ADV3.INI` to this backend.
+
+Implemented: messages as the original lays them out (the `OF_ADV3.INI`
+styles of each speaker, its markup for size and wait, the kinsoku
+line breaker, 21 characters a line, four lines a page), the window with
+its button bar and wait marks, voices, mouths moving with the voice
+(`.anm` tracks);
+backgrounds, event pictures and the figures on the stage with their
+tints; the original's choice bars (seen options in green); every
+transition of `sys 40`, with the effects of the CPU module the original
+loads (`SSE2.DLL`, as `GrpMix` asks: the ordered 4 × 4 dissolve of
+`XFade`, the mosaic and slide of `Effect`, the subtract-mask wipe of the
+welcome screen, figures walking in from the right); music, effects and
+voices with the original's fade speed; and the original's screens: the
+title (`sys d5`), the uniform select (`sys dc`), the map with the day,
+the clock and the heroines (`sys db`), the falling snow of the opening
+(`sys dd`) and of the staff roll (`sys df`), and the history
+(`FUN_004062a3`).
+
+What outlives a play-through is kept as the original keeps it and
+imported from its files the first time: the global flags
+(`SAVEFL.SAV`), the messages read (`SAVERD.SAV`) and the options picked
+(`SAVESW.SAV`). Saves are VNRevival's own format.
+
+Scene replay comes from the original's own scene recall: at the start
+of some sections the scripts save the game into a scene slot (`sys 13`,
+then `sys e4` with the slot and the scene's name). VNRevival keeps,
+generated into `crates/vnr-adv3/src/scenes/data.rs`, the state those
+saves hold (the script and its position, the variables, the stage and
+the music), and starts a replay from it; it ends when the section
+returns. A scene opens once its first message has been read. The
+opening and the staff roll are in the list too.
+
+Every command the scripts use is implemented, and each one has been
+checked against its handler in `OF_ADV3.EXE` and the CPU modules. The
+known differences are deliberate:
+
+- VNRevival's own save format; the original's saves (`SAVEALnn.SAV`)
+  are not read.
+- The original title only shows with *At start* set to it; otherwise its
+  `sys d5` goes back to VNRevival's menu.
+- The original's gallery and music room cannot be reached (its title
+  never offers them, and its gallery table names files the game does
+  not have), so the extras are VNRevival's: the event pictures
+  (`EVnnNNx`) seen, grouped by number, and the ten tracks heard.
+- The text is typed at VNRevival's text speed and drawn in the font
+  chosen there, at the original's size; the history's middle-button
+  drag is left out. With high contrast on, the history is VNRevival's.
+- Translated text is drawn as written: the original's parser treats
+  every single-byte character as markup, so a translation keeps only
+  line breaks, wraps between words and leaves out the space at a wrap.
+
+The behaviour comes from reading the program, not from traces of the
+original running; a difference found by playing both side by side is
+a bug.
+
 ## Working on VNTools-rs at the same time
 
 The format crates are a git dependency. To use a local checkout instead,
@@ -418,6 +490,7 @@ create `.cargo/config.toml` (ignored by git) with:
 overflow-adv2 = { path = "../VNTools-rs/overflow-adv2" }
 overflow-lpp = { path = "../VNTools-rs/overflow-lpp" }
 topcat-tcd3 = { path = "../VNTools-rs/topcat-tcd3" }
+overflow-adv3 = { path = "../VNTools-rs/overflow-adv3" }
 indeo = { path = "../VNTools-rs/indeo" }
 mpeg1 = { path = "../VNTools-rs/mpeg1" }
 vntools-po = { path = "../VNTools-rs/vntools-po" }
