@@ -60,9 +60,11 @@ const SAVE_VERSION: u32 = 1;
 const HISTORY_LIMIT: usize = 300;
 /// Music stays lowered this long after a voice (stereo frames).
 const DUCK_HOLD_FRAMES: usize = 44_100 / 2;
-/// Fade of `sys 74` and `sys 64` at mode 0 (`audio_scale_by_mode` halves,
-/// doubles or quarters it for modes 1 to 4).
-const FADE_MS: u64 = 1000;
+/// Mixer calls per step of a fade (`sys 74`, `sys 64`) at mode 0
+/// (`audio_scale_by_mode` halves, doubles, quarters or quadruples it for
+/// modes 1 to 4). `FUN_004089d7` sets it only when `GrpWipeWait` is 15;
+/// otherwise it stays 0, a step every call.
+const FADE_PERIOD: u64 = 43;
 /// Flag set once the game is finished: the title's other look.
 const TITLE_FINISHED_FLAG: u16 = 0xcb;
 /// How often the flags are written if they changed (frames).
@@ -252,16 +254,24 @@ impl Engine {
         self.mixer.as_ref().is_some_and(|m| m.is_playing(channel))
     }
 
+    /// The volume falls from 256 to 0 a step every `period` mixer calls
+    /// (`FUN_004302d0`), one call every 2 frames at 22 050 Hz: 4 frames
+    /// at 44 100 Hz; about a second at mode 0.
     fn fade(&self, channel: usize, mode: i32) {
-        let ms = match mode {
-            1 => FADE_MS / 2,
-            2 => FADE_MS * 2,
-            3 => FADE_MS / 4,
-            4 => FADE_MS * 4,
-            _ => FADE_MS,
+        let base = if self.ini.wipe_wait == 15 {
+            FADE_PERIOD
+        } else {
+            0
+        };
+        let period = match mode {
+            1 => base / 2,
+            2 => base * 2,
+            3 => base / 4,
+            4 => base * 4,
+            _ => base,
         };
         if let Some(mixer) = &self.mixer {
-            mixer.fade_out(channel, (ms * 44_100 / 1000) as usize);
+            mixer.fade_out(channel, (256 * 4 * period.max(1)) as usize);
         }
     }
 
@@ -332,14 +342,48 @@ impl Engine {
         masks
     }
 
+    /// Effect 11: the figure of `mode` walks in and stays on the stage.
+    fn walk_in(&mut self, mode: i32, speed: i32) -> Flow {
+        let (name, tint) = wipe::figure(mode);
+        let old = self.shown_canvas.clone();
+        let mut base = Canvas::new(old.width(), old.height());
+        self.stage.paint(&mut base, &mut self.assets);
+        let figure = self.assets.picture(&format!("{name}.chd"));
+        self.stage.sprite(&name, 0, 0, 1, tint);
+        let wipe = (speed != 5).then_some(figure).flatten().map(|f| {
+            let f = if tint == stage::NO_TINT {
+                f
+            } else {
+                window::tinted(&f, tint)
+            };
+            Wipe::walk_in(
+                old,
+                base,
+                f,
+                self.frame,
+                wipe::step(speed),
+                self.ini.wipe_wait,
+            )
+        });
+        self.present(wipe);
+        if self.wipe.is_some() {
+            self.mode = Mode::Transition;
+            Flow::Wait
+        } else {
+            Flow::Continue
+        }
+    }
+
     /// `sys 40 (effect, mode, speed)`.
+    /// With effects off (or skipping) only the cut is left, but effect 11
+    /// still puts its figure up, at speed 5 (`sys_40_screen_transition`).
     fn transition(&mut self, effect: i32, mode: i32, speed: i32) -> Flow {
         let wait = self.ini.wipe_wait;
-        let effect = if !self.ini.wipes || wait == 0 {
-            0
-        } else {
-            effect
-        };
+        let off = !self.ini.wipes || wait == 0 || self.skipping;
+        if effect == 0xb {
+            return self.walk_in(mode, if off { 5 } else { speed });
+        }
+        let effect = if off { 0 } else { effect };
         let old = self.shown_canvas.clone();
         let step = wipe::step(speed);
         let wipe = match effect {
@@ -835,13 +879,7 @@ impl Host for Engine {
                 self.stage.fill([c(num(0)), c(num(1)), c(num(2))]);
             }
             0x40 => {
-                let (mut effect, mode, mut speed) = (num(0), num(1), num(2));
-                if effect == 0xb {
-                    speed = 5;
-                }
-                if self.skipping {
-                    effect = 0;
-                }
+                let (effect, mode, speed) = (num(0), num(1), num(2));
                 return self.transition(effect, mode, speed);
             }
             0x41 | 0x42 => {}

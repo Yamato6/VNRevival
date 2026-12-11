@@ -17,8 +17,15 @@
 //!   unused and dissolve.
 //! * **2**: patterned rule wipe with the `.ALPF` rules (`0x4150ce`), as
 //!   ADV2's type 2.
-//! * **11**: a sticker animation (`STKGR1a`–`8l`, `0x4142c4`), used once;
-//!   shown as the dissolve.
+//! * **11**: a figure walking in (`0x4142c4`, lib's `usr 86`). The mode's
+//!   low 12 bits pick one of 96 figures, `STKGR1a`–`8l` ([`figure`]),
+//!   bits 12–13 a tint; the figure is drawn over the new picture 256 − level
+//!   pixels to the right and the whole dissolved in by `XFade`. Since
+//!   `XFade` copies each rank of pixels once, when the level reaches
+//!   16 × (rank + 1), each rank keeps the figure where it was then: rank
+//!   *r* at 240 − 16 *r*. The figure then stays on the stage at 0, 0
+//!   (`obj_anim_sprite_add`, layer 1). With effects off, or speed 5, it
+//!   just appears.
 //! * **12**: the "welcome" wipe (`0x414aeb`), with `welcome2.img` and
 //!   `welcome3.img`, 2600 × 600 masks of lettering. The CPU module's
 //!   `Effect` mode 9 subtracts an 800-pixel window of the mask from a
@@ -32,6 +39,8 @@ use std::sync::Arc;
 
 use vnr_adv2::transition::{self, Effect, Transition};
 use vnr_core::{Canvas, FPS};
+
+use crate::assets::Placed;
 
 pub use vnr_adv2::transition::DEFAULT_WAIT_MS;
 
@@ -159,6 +168,60 @@ fn slide(old: &Canvas, new: &Canvas, level: u32, out: &mut Canvas) {
     }
 }
 
+/// The figure of effect 11's mode and its tint (`0x4142c4`).
+pub fn figure(mode: i32) -> (String, [i32; 3]) {
+    let tint = match (mode & 0x3000) >> 12 {
+        1 => [256, 256, 200],
+        2 => [200, 200, 256],
+        _ => [256, 256, 256],
+    };
+    let mut index = mode & 0xfff;
+    if index > 0x5f {
+        index = 0;
+    }
+    let letter = (b'a' + (index % 12) as u8) as char;
+    (format!("STKGR{}{letter}", index / 12 + 1), tint)
+}
+
+/// Effect 11 at `level`: `old` dissolving into `base` with `figure`
+/// over it where each rank of pixels was copied.
+fn walk_in(old: &Canvas, base: &Canvas, figure: &Placed, level: u32, out: &mut Canvas) {
+    dissolve(old, base, level, out);
+    let size = |c: &Canvas| (c.width(), c.height());
+    if size(old) != size(out) || size(base) != size(out) {
+        return;
+    }
+    let w = out.width() as i32;
+    let h = out.height() as i32;
+    let (fw, fh) = (figure.sprite.width as i32, figure.sprite.height as i32);
+    let mut scratch = base.clone();
+    for rank in 0..(level / 16).min(16) {
+        let shift = 240 - 16 * rank as i32;
+        let (left, top) = (figure.x + shift, figure.y);
+        scratch.draw(&figure.sprite, left, top, 255);
+        let src = scratch.rgba();
+        let dst = out.rgba_mut();
+        for y in top.max(0)..(top + fh).min(h) {
+            for x in left.max(0)..(left + fw).min(w) {
+                if u32::from(DISSOLVE[(y % 4) as usize][(x % 4) as usize]) == rank {
+                    let i = (y * w + x) as usize * 4;
+                    dst[i..i + 4].copy_from_slice(&src[i..i + 4]);
+                }
+            }
+        }
+        // Put the base back under the figure for the next rank.
+        let base_px = base.rgba();
+        let s = scratch.rgba_mut();
+        for y in top.max(0)..(top + fh).min(h) {
+            let a = (y * w + left.max(0)) as usize * 4;
+            let b = (y * w + (left + fw).min(w)) as usize * 4;
+            if a < b {
+                s[a..b].copy_from_slice(&base_px[a..b]);
+            }
+        }
+    }
+}
+
 /// Progress step for a speed argument.
 pub fn step(speed: i32) -> u32 {
     transition::step(speed)
@@ -187,6 +250,15 @@ pub enum Wipe {
     Mix {
         blend: Blend,
         old: Canvas,
+        start_frame: u64,
+        step: u32,
+        wait_ms: u32,
+    },
+    /// Effect 11: `base` is the new picture without the figure.
+    WalkIn {
+        old: Canvas,
+        base: Canvas,
+        figure: Placed,
         start_frame: u64,
         step: u32,
         wait_ms: u32,
@@ -222,6 +294,25 @@ impl Wipe {
         }
     }
 
+    /// Effect 11.
+    pub fn walk_in(
+        old: Canvas,
+        base: Canvas,
+        figure: Placed,
+        frame: u64,
+        step: u32,
+        wait_ms: u32,
+    ) -> Self {
+        Wipe::WalkIn {
+            old,
+            base,
+            figure,
+            start_frame: frame,
+            step: step.max(1),
+            wait_ms: wait_ms.max(1),
+        }
+    }
+
     pub fn welcome(
         masks: Arc<[Mask; 2]>,
         old: Canvas,
@@ -247,6 +338,12 @@ impl Wipe {
         match self {
             Wipe::Adv2(t) => t.done(frame),
             Wipe::Mix {
+                start_frame,
+                step,
+                wait_ms,
+                ..
+            }
+            | Wipe::WalkIn {
                 start_frame,
                 step,
                 wait_ms,
@@ -279,6 +376,21 @@ impl Wipe {
             } => {
                 let p = Self::progress(*start_frame, *step, *wait_ms, frame);
                 blend.draw(old, new, p.clamp(0, 256) as u32, out);
+            }
+            Wipe::WalkIn {
+                old,
+                base,
+                figure,
+                start_frame,
+                step,
+                wait_ms,
+            } => {
+                let p = Self::progress(*start_frame, *step, *wait_ms, frame);
+                if p >= 256 {
+                    out.blend_from(new, 255);
+                } else {
+                    walk_in(old, base, figure, p.max(0) as u32, out);
+                }
             }
             Wipe::Welcome {
                 old,
@@ -327,7 +439,7 @@ fn subtract(picture: &Canvas, mask: &Mask, offset: i64, out: &mut Canvas) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vnr_core::Color;
+    use vnr_core::{Color, Sprite};
 
     #[test]
     fn the_dissolve_turns_one_pixel_a_block_every_sixteen() {
@@ -406,6 +518,37 @@ mod tests {
         // The new picture's first column is 64 pixels in.
         assert_eq!(out.pixel(64, 5), Color::rgb(241, 241, 241));
         assert_eq!(out.pixel(63, 5), Color::rgb(50, 50, 50));
+    }
+
+    #[test]
+    fn figures_are_named_by_mode() {
+        assert_eq!(figure(0), ("STKGR1a".into(), [256, 256, 256]));
+        assert_eq!(figure(13 | 0x1000), ("STKGR2b".into(), [256, 256, 200]));
+        assert_eq!(figure(95 | 0x2000), ("STKGR8l".into(), [200, 200, 256]));
+        assert_eq!(figure(96).0, "STKGR1a");
+    }
+
+    #[test]
+    fn the_figure_walks_in_leaving_a_trail() {
+        let mut old = Canvas::new(800, 600);
+        old.clear(Color::rgb(200, 0, 0));
+        let mut base = Canvas::new(800, 600);
+        base.clear(Color::rgb(0, 0, 200));
+        // A figure four columns wide, white.
+        let figure = Placed {
+            sprite: Arc::new(Sprite::from_rgba(4, 600, vec![255; 4 * 600 * 4])),
+            x: 0,
+            y: 0,
+        };
+        let mut out = Canvas::new(800, 600);
+        walk_in(&old, &base, &figure, 32, &mut out);
+        // Rank 0 (column 0 of each block, its last row) took the figure
+        // at 240; rank 1 (column 2, second row) at 224.
+        assert_eq!(out.pixel(240, 3), Color::WHITE);
+        assert_eq!(out.pixel(244, 3), Color::rgb(0, 0, 200));
+        assert_eq!(out.pixel(226, 1), Color::WHITE);
+        assert_eq!(out.pixel(242, 1), Color::rgb(0, 0, 200));
+        assert_eq!(out.pixel(241, 0), Color::rgb(200, 0, 0));
     }
 
     #[test]
