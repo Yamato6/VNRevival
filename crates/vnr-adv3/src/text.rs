@@ -144,6 +144,134 @@ pub fn parse(text: &str, size: i32, wait: i32) -> Vec<Glyph> {
     out
 }
 
+/// Whether `text`, already free of markup (a name, a history line),
+/// holds characters the engine would read as markup: then it comes
+/// from a translation and is laid out with [`parse_plain`].
+pub fn literal(text: &str) -> bool {
+    text.chars().any(|c| c != '\n' && single_byte(c))
+}
+
+/// Characters of a word that is kept whole on a line: anything before
+/// the CJK blocks but spaces.
+fn in_word(c: char) -> bool {
+    (c as u32) < 0x2e80 && !c.is_whitespace()
+}
+
+/// Splits a translated text into glyphs. Nothing is markup but a line
+/// break (`\n`, as the PO files write it, or a real one); every
+/// character is drawn, and the letters of a word share a group so a
+/// line never splits them.
+pub fn parse_plain(text: &str, size: i32, wait: i32) -> Vec<Glyph> {
+    let mut out = Vec::new();
+    let mut group = 0usize;
+    let mut word = false;
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let escaped = c == '\\' && chars.get(i + 1) == Some(&'n');
+        if word && !in_word(c) || escaped {
+            if word {
+                group += 1;
+            }
+            word = false;
+        }
+        if escaped || c == '\n' {
+            out.push(Glyph {
+                ch: '\n',
+                size,
+                wait,
+                group,
+                newline: true,
+            });
+            group += 1;
+            i += if escaped { 2 } else { 1 };
+            continue;
+        }
+        if c != '\r' {
+            out.push(Glyph {
+                ch: c,
+                size,
+                wait,
+                group,
+                newline: false,
+            });
+            if in_word(c) {
+                word = true;
+            } else {
+                group += 1;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Lays out glyphs from [`parse_plain`] in `frame`: a word that does not
+/// fit starts the next line, and a space a line would start with is
+/// left out.
+pub fn layout_words(glyphs: &[Glyph], frame: Frame, sizes: &[(i32, i32)]) -> Layout {
+    // The groups, as ranges of glyphs.
+    let mut groups: Vec<std::ops::Range<usize>> = Vec::new();
+    for (i, g) in glyphs.iter().enumerate() {
+        match groups.last_mut() {
+            Some(r) if glyphs[r.start].group == g.group => r.end = i + 1,
+            _ => groups.push(i..i + 1),
+        }
+    }
+    let limit = frame.width - frame.right_room;
+    // Lines of glyph indices and their heights.
+    let mut lines: Vec<(Vec<usize>, i32)> = Vec::new();
+    let mut line: Vec<usize> = Vec::new();
+    let (mut x, mut tallest) = (frame.left, 0);
+    for r in groups {
+        let first = &glyphs[r.start];
+        if first.newline {
+            lines.push((std::mem::take(&mut line), tallest.max(first.size)));
+            (x, tallest) = (frame.left, 0);
+            continue;
+        }
+        let width: i32 = sizes[r.clone()].iter().map(|s| s.0).sum();
+        if !line.is_empty() && x + width > limit {
+            lines.push((std::mem::take(&mut line), tallest));
+            (x, tallest) = (frame.left, 0);
+            if first.ch == ' ' {
+                continue;
+            }
+        }
+        for k in r {
+            line.push(k);
+            tallest = tallest.max(sizes[k].1);
+        }
+        x += width;
+    }
+    if !line.is_empty() || lines.is_empty() {
+        lines.push((line, tallest));
+    }
+    let mut out = Layout::default();
+    let mut page: Page = Vec::new();
+    let mut y = frame.top;
+    for (line, h) in lines {
+        if frame.height < y + h + frame.bottom_room && !page.is_empty() {
+            out.pages.push(std::mem::take(&mut page));
+            y = frame.page_top;
+        }
+        let mut x = frame.left;
+        for k in line {
+            page.push(Placed {
+                index: k,
+                x,
+                y: y + h - sizes[k].1,
+            });
+            x += sizes[k].0;
+        }
+        y += frame.gap + h;
+    }
+    out.pages.push(page);
+    out.end = y;
+    out
+}
+
 /// Where the text goes in the window, in window pixels (`text_window_
 /// layout_set`, `0x426848`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -304,6 +432,38 @@ pub fn layout(glyphs: &[Glyph], frame: Frame, sizes: &[(i32, i32)]) -> Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn translated_text_keeps_words_whole() {
+        let glyphs = parse_plain("Pretty: <yes> no\\nok", 28, 0);
+        let text: String = glyphs.iter().map(|g| g.ch).collect();
+        assert_eq!(text, "Pretty: <yes> no\nok");
+        assert!(glyphs[16].newline);
+        // "Pretty:" is one group, the space another, "<yes>" the next.
+        assert_eq!(glyphs[0].group, glyphs[6].group);
+        assert_ne!(glyphs[6].group, glyphs[7].group);
+        assert_eq!(glyphs[8].group, glyphs[12].group);
+        // Ten pixels a glyph, room for 12 a line: "Pretty: " then
+        // "<yes> no" (the space before it left out).
+        let f = Frame {
+            left: 0,
+            top: 0,
+            page_top: 0,
+            right_room: 0,
+            bottom_room: 0,
+            gap: 2,
+            width: 120,
+            height: 600,
+        };
+        let sizes = vec![(10, 28); glyphs.len()];
+        let laid = layout_words(&glyphs, f, &sizes);
+        let rows: Vec<(usize, i32, i32)> =
+            laid.pages[0].iter().map(|p| (p.index, p.x, p.y)).collect();
+        assert_eq!(rows[0], (0, 0, 0));
+        assert_eq!(rows[8], (8, 0, 30));
+        assert_eq!(rows.last().unwrap().2, 60);
+        assert!(literal("Hola") && !literal("はい\n"));
+    }
 
     fn frame() -> Frame {
         Frame {

@@ -54,17 +54,21 @@ pub struct Message {
 
 impl Message {
     /// Lays out `text` for text mode `mode` (`sys 05`). The speaker's name
-    /// is drawn when the mode is not 1, in style 0.
+    /// is drawn when the mode is not 1, in style 0. A `translated` text
+    /// has no markup.
     pub fn new(
         fonts: &mut Fonts,
         ini: &Ini,
         mode: i32,
         speaker: &str,
         text: &str,
+        translated: bool,
         voice: Option<String>,
     ) -> Self {
         let (name, top) = if mode != 1 {
-            let (pages, end, _) = window::cells(fonts, speaker, &ini.style(0), window::NAME_FRAME);
+            let plain = crate::text::literal(speaker);
+            let (pages, end, _) =
+                window::cells(fonts, speaker, &ini.style(0), window::NAME_FRAME, plain);
             (pages.into_iter().next().unwrap_or_default(), end)
         } else {
             (Vec::new(), window::TEXT_FRAME.top)
@@ -74,7 +78,7 @@ impl Message {
             top,
             ..window::TEXT_FRAME
         };
-        let (pages, _, _) = window::cells(fonts, text, &style, frame);
+        let (pages, _, _) = window::cells(fonts, text, &style, frame, translated);
         Self {
             speaker: speaker.to_string(),
             text: text.to_string(),
@@ -214,7 +218,7 @@ mod tests {
         };
         let ini = Ini::default();
         let text = "あ".repeat(80);
-        let mut m = Message::new(&mut fonts, &ini, 2, "【神楽】", &text, None);
+        let mut m = Message::new(&mut fonts, &ini, 2, "【神楽】", &text, false, None);
         let idle = Input::default();
         let click = Input {
             advance: true,
@@ -240,7 +244,7 @@ mod tests {
             return;
         };
         let text = "あ".repeat(200);
-        let mut m = Message::new(&mut fonts, &Ini::default(), 1, "", &text, None);
+        let mut m = Message::new(&mut fonts, &Ini::default(), 1, "", &text, false, None);
         let skip = Input {
             skip: true,
             ..Input::default()

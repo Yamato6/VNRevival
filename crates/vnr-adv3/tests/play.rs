@@ -525,3 +525,119 @@ fn shows_the_games_own_history() {
     p.idle(60);
     assert!(p.game.history().len() > lines, "the game did not go on");
 }
+
+/// Quotes a text for a PO file.
+fn po_quote(text: &str) -> String {
+    let escaped = text
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n");
+    format!("\"{escaped}\"")
+}
+
+/// A translation mod made from the scripts themselves: every line of
+/// dialogue becomes `Line <index> of <script>`, every speaker `Kagura`,
+/// every title `Title <index>`.
+#[test]
+fn plays_a_translation() {
+    use overflow_adv3::text::{Library as Functions, Role, analyze};
+
+    let Some(dir) = game_dir() else {
+        eprintln!("ADV3_GAME_DIR not set, skipping");
+        return;
+    };
+    let scratch = std::env::temp_dir().join(format!("vnr-adv3-mod-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    let text_dir = scratch.join("mods").join("en").join("text");
+    std::fs::create_dir_all(&text_dir).unwrap();
+    std::fs::write(
+        scratch.join("mods").join("en").join("mod.json"),
+        r#"{ "name": "English test", "language": "en" }"#,
+    )
+    .unwrap();
+    let library = vnr_adv3::load_library(&dir).unwrap();
+    let names: Vec<String> = library.names().map(str::to_string).collect();
+    let scripts: Vec<_> = names.iter().map(|n| library.get(n).unwrap()).collect();
+    let functions = Functions::from_scripts(scripts.iter().map(|s| s.as_ref()));
+    for (name, script) in names.iter().zip(&scripts) {
+        let key = name.to_ascii_lowercase().replace(".obj", "");
+        let mut po = String::from("msgid \"\"\nmsgstr \"\"\n\"Language: en\\n\"\n\n");
+        for entry in analyze(script, &functions) {
+            let original = script.original_text(entry.index).unwrap();
+            let translated = if entry.roles.contains(&Role::Dialogue) {
+                format!(
+                    "Line {} of {key}, a long one to wrap the words",
+                    entry.index
+                )
+            } else if entry.roles.contains(&Role::Speaker) {
+                "【Kagura】".to_string()
+            } else if entry.roles.contains(&Role::Title) {
+                format!("Title {}", entry.index)
+            } else {
+                continue;
+            };
+            po.push_str(&format!(
+                "msgctxt \"{key}:{}\"\nmsgid {}\nmsgstr {}\n\n",
+                entry.index,
+                po_quote(&original),
+                po_quote(&translated)
+            ));
+        }
+        std::fs::write(text_dir.join(format!("{key}.po")), po).unwrap();
+    }
+
+    let mut game = Game::new(&dir, "Snow Radish Vacation".into()).unwrap();
+    game.set_saves_dir(Some(scratch.join("saves")));
+    game.set_mods_dir(Some(scratch.join("mods")));
+    let options = game.options(vnr_core::Language::English);
+    assert!(options[0].choices.iter().any(|(id, _)| id == "en"));
+    game.set_option("translation", "en").unwrap();
+    game.start(Start::NewGame).unwrap();
+    let mut p = Player {
+        game,
+        canvas: Canvas::new(800, 600),
+        mixer: Mixer::new(3),
+        frame: 0,
+    };
+    p.idle(120);
+    p.click(400, 300);
+    p.idle(120);
+    for _ in 0..30 {
+        if p.game.on_choice() {
+            p.step(&[InputEvent::KeyDown(Key::Char('a'))]);
+            p.step(&[InputEvent::KeyDown(Key::Enter)]);
+        }
+        p.click(100, 470);
+        p.idle(40);
+    }
+    p.shot("30-translated.png");
+    let history = p.game.history();
+    assert!(!history.is_empty());
+    assert!(
+        history.iter().all(|h| h.text.starts_with("Line ")),
+        "{:?}",
+        history.first()
+    );
+    assert!(
+        history
+            .iter()
+            .any(|h| h.speaker.as_deref() == Some("Kagura"))
+    );
+    // The scenes the original saved itself (sys e4) are listed translated.
+    let titled = p
+        .game
+        .scenes()
+        .iter()
+        .filter(|s| s.title.starts_with("Title "))
+        .count();
+    assert_eq!(titled, 20);
+    // Back to the original text: the next lines are Japanese.
+    p.game.set_option("translation", "").unwrap();
+    for _ in 0..10 {
+        p.click(100, 470);
+        p.idle(40);
+    }
+    let last = p.game.history().pop().unwrap();
+    assert!(!last.text.starts_with("Line "), "{last:?}");
+    let _ = std::fs::remove_dir_all(&scratch);
+}

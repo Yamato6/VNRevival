@@ -76,6 +76,20 @@ impl Scene {
         SCENES.iter().find(|s| s.id() == id)
     }
 
+    /// The title as shown: the translation of the scene's name in its
+    /// script (`sys e4`), if there is one.
+    pub fn shown_title(&self, library: &Library) -> String {
+        library
+            .get(self.script)
+            .and_then(|s| {
+                let index = (0..s.strings.len() as u16).find(|&i| {
+                    s.has_replacement(i) && s.original_text(i).as_deref() == Some(self.title)
+                })?;
+                s.text(index)
+            })
+            .unwrap_or_else(|| self.title.to_string())
+    }
+
     /// Read-mark key of its first message.
     pub fn first_message(&self, library: &Library) -> Option<(u16, u16)> {
         library.get(self.script).map(|s| (s.id, self.first_text))

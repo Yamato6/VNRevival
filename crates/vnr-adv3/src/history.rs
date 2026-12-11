@@ -23,7 +23,7 @@ use vnr_core::{Canvas, Color};
 
 use crate::assets::{Assets, Placed};
 use crate::ini::Ini;
-use crate::text::Frame;
+use crate::text::{self, Frame};
 use crate::window::{self, Cell, Fonts};
 
 /// Room between entries.
@@ -128,13 +128,15 @@ pub fn lay(fonts: &mut Fonts, ini: &Ini, line: &Line) -> Laid {
     let mut cells = Vec::new();
     let mut top = 0;
     if let Some(name) = &line.name {
-        let (pages, end, _) = window::cells(fonts, name, &ini.style(0), NAME_FRAME);
+        let (pages, end, _) =
+            window::cells(fonts, name, &ini.style(0), NAME_FRAME, text::literal(name));
         cells.extend(pages.into_iter().flatten());
         top = end;
     }
     let frame = Frame { top, ..TEXT_FRAME };
     let style = ini.style(Ini::style_index(line.mode));
-    let (pages, end, _) = window::cells(fonts, &line.text, &style, frame);
+    let plain = text::literal(&line.text);
+    let (pages, end, _) = window::cells(fonts, &line.text, &style, frame, plain);
     cells.extend(pages.into_iter().flatten());
     // `cells` puts the window's top under them; this screen has none.
     for c in &mut cells {

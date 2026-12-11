@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use overflow_adv3::expr::{self, ExprError};
 use overflow_adv3::script::Script;
+use overflow_adv3::text::{self, Issue, Translation};
 use serde::{Deserialize, Serialize};
 
 /// Entries of the stack (`DAT_0047899c`, 0x80000 bytes of 8-byte entries).
@@ -80,10 +81,50 @@ impl Library {
             .unwrap_or(&[])
     }
 
-    /// Like [`Library::string`], decoded from Shift-JIS.
+    /// Like [`Library::string`], decoded from Shift-JIS, or its
+    /// translation.
     pub fn text(&self, id: u16, index: u16) -> String {
+        if let Some(t) = self.script_of(id).filter(|s| s.has_replacement(index)) {
+            return t.text(index).unwrap_or_default();
+        }
         let bytes = self.string(id, index);
         encoding_rs::SHIFT_JIS.decode(bytes).0.into_owned()
+    }
+
+    /// Whether string `index` of table `id` is shown translated.
+    pub fn translated(&self, id: u16, index: u16) -> bool {
+        self.script_of(id).is_some_and(|s| s.has_replacement(index))
+    }
+
+    fn script_of(&self, id: u16) -> Option<&Arc<Script>> {
+        self.names.get(&id).and_then(|n| self.get(n))
+    }
+
+    /// A copy of the library with the texts of `translation` (none: the
+    /// original texts). Returns the problems found, by script.
+    pub fn translated_by(&self, translation: Option<&Translation>) -> (Self, Vec<Issue>) {
+        let originals: Vec<(&String, Script)> = self
+            .names
+            .values()
+            .filter_map(|n| {
+                let mut s = Script::clone(self.get(n)?);
+                s.clear_texts();
+                Some((n, s))
+            })
+            .collect();
+        let functions = text::Library::from_scripts(originals.iter().map(|(_, s)| s));
+        let mut issues = Vec::new();
+        if let Some(t) = translation {
+            issues.extend(t.unknown_scripts(self.names.values().map(String::as_str)));
+        }
+        let mut out = Self::default();
+        for (name, mut script) in originals {
+            if let Some(t) = translation {
+                issues.extend(t.apply(name, &mut script, &functions).1);
+            }
+            out.add(name, script);
+        }
+        (out, issues)
     }
 
     /// All the scripts' names.
@@ -242,6 +283,12 @@ impl Machine {
     /// The library.
     pub fn library(&self) -> &Arc<Library> {
         &self.library
+    }
+
+    /// Changes the texts the machine shows (a translation): the code is
+    /// the same, so it runs on.
+    pub fn set_library(&mut self, library: Arc<Library>) {
+        self.library = library;
     }
 
     /// `FUN_0040438c` for one script: fills the function slots from its

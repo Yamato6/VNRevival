@@ -195,19 +195,29 @@ pub struct Cell {
 
 /// Lays `text` out in `frame` with `style`, as screen cells, page by page.
 /// Returns the pages and the top of the next line, in window pixels.
+/// `plain` text is a translation's, without markup ([`text::parse_plain`]).
 pub fn cells(
     fonts: &mut Fonts,
     text: &str,
     style: &Style,
     frame: Frame,
+    plain: bool,
 ) -> (Vec<Vec<Cell>>, i32, Vec<Glyph>) {
-    let glyphs = text::parse(text, GLYPH_SIZE, 0);
+    let glyphs = if plain {
+        text::parse_plain(text, GLYPH_SIZE, 0)
+    } else {
+        text::parse(text, GLYPH_SIZE, 0)
+    };
     let family = style.family;
     let sizes: Vec<(i32, i32)> = glyphs
         .iter()
         .map(|g| fonts.measure(family, g.ch, g.size))
         .collect();
-    let layout = text::layout(&glyphs, frame, &sizes);
+    let layout = if plain {
+        text::layout_words(&glyphs, frame, &sizes)
+    } else {
+        text::layout(&glyphs, frame, &sizes)
+    };
     let pages = layout
         .pages
         .iter()
@@ -282,13 +292,13 @@ mod tests {
         skin.draw(&mut canvas, false, Some(Button::History));
         let name_style = ini.style(0);
         let style = ini.style(Ini::style_index(2));
-        let (name, end, _) = cells(&mut fonts, "【神楽】", &name_style, NAME_FRAME);
+        let (name, end, _) = cells(&mut fonts, "【神楽】", &name_style, NAME_FRAME, false);
         let frame = Frame {
             top: end,
             ..TEXT_FRAME
         };
         let text = "親戚のおうちが大波良市にある初花ちゃんが、夏休みに一度それらしい大学をいくつか見て回ってくれたけど・・・それでも、お兄さんは見つからなかった。";
-        let (pages, _, _) = cells(&mut fonts, text, &style, frame);
+        let (pages, _, _) = cells(&mut fonts, text, &style, frame, false);
         for c in name[0].iter().chain(&pages[0]) {
             draw_cell(&mut canvas, &mut fonts, c, false);
         }

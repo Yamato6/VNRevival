@@ -19,14 +19,16 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use overflow_adv3::text::Translation;
 use serde::{Deserialize, Serialize};
 use vnr_adv2::character::{MOUTH_PERIOD, MOUTH_WINDOW, mouth_frame};
 use vnr_adv2::system::{ChosenOptions, HeardTracks, SystemData};
 use vnr_adv2::transition::Effect;
+use vnr_core::mods::{self, ModEntry};
 use vnr_core::{
-    BackendError, Canvas, Clip, Color, Ducking, FPS, FontFamily, Frame, GalleryEntry, HistoryEntry,
-    InputEvent, Key, Mixer, MouseButton, ReplayScene, SaveData, Session, SessionEvent,
-    Settings as PlayerSettings, Sprite, Start, Track,
+    BackendError, Canvas, Clip, Color, Ducking, FPS, FontFamily, Frame, GalleryEntry, GameOption,
+    HistoryEntry, InputEvent, Key, Language, Mixer, MouseButton, ReplayScene, SaveData, Session,
+    SessionEvent, Settings as PlayerSettings, Sprite, Start, Track,
 };
 
 use crate::assets::{Assets, Placed};
@@ -36,12 +38,13 @@ use crate::history;
 use crate::ini::Ini;
 use crate::map::{self, MapView};
 use crate::message::{self, Message, State};
+use crate::options::GameOptions;
 use crate::scenes::{self, ENDING, OPENING, SCENES, Scene};
 use crate::snow::{self, Snow};
 use crate::stage::{self, Op, Stage};
 use crate::system::{ReadMessages, SeenPictures};
 use crate::title::TitleView;
-use crate::vm::{Flow, Host, KIND_STRING, KIND_VARIABLE, Machine, Snapshot, Stop, kind};
+use crate::vm::{Flow, Host, KIND_STRING, KIND_VARIABLE, Library, Machine, Snapshot, Stop, kind};
 use crate::window::{self, Button, Fonts, Skin};
 use crate::wipe::{self, Mask, Wipe};
 
@@ -428,6 +431,7 @@ impl Engine {
         };
         let library = vm.library().clone();
         let text = library.text(table, index);
+        let translated = library.translated(table, index);
         let voice = library.text(table, index + 1);
         vm.clear_text();
         // `skip_mode_set` then `saverd_append`: skipping stops at a
@@ -445,9 +449,15 @@ impl Engine {
             self.text_mode,
             &speaker,
             &text,
+            translated,
             voice.clone(),
         );
-        let plain: String = crate::text::parse(&text, window::GLYPH_SIZE, 0)
+        let glyphs = if translated {
+            crate::text::parse_plain(&text, window::GLYPH_SIZE, 0)
+        } else {
+            crate::text::parse(&text, window::GLYPH_SIZE, 0)
+        };
+        let plain: String = glyphs
             .iter()
             .map(|g| if g.newline { '\n' } else { g.ch })
             .collect();
@@ -1029,10 +1039,24 @@ impl Host for Engine {
 }
 
 /// A running game.
+/// A translation mod (its `names` are not used: the names are texts of
+/// the scripts).
+type Adv3Mod = ModEntry<serde::de::IgnoredAny>;
+
+/// The id of the translation option.
+const TRANSLATION_OPTION: &str = "translation";
+
 pub struct Game {
     title: String,
     vm: Machine,
     engine: Engine,
+    /// The scripts with their original texts.
+    original: Arc<Library>,
+    /// VNRevival's own options for the game.
+    game_options: GameOptions,
+    /// The folder of the game's mods, and the mods in it.
+    mods_dir: Option<PathBuf>,
+    mods: Vec<Adv3Mod>,
     /// The gallery's pictures and the music tracks, once listed.
     pictures: Option<Vec<Vec<String>>>,
     tracks: Option<Vec<i32>>,
@@ -1057,6 +1081,8 @@ impl Game {
             ChosenOptions::open(dir.join("chosen.json"), original("SAVESW.SAV").as_deref());
         self.engine.seen = SeenPictures::open(dir.join("pictures.json"));
         self.engine.heard = HeardTracks::open(dir.join("music.json"));
+        self.game_options = GameOptions::load(&dir);
+        self.load_translation();
         for (i, f) in self.vm.flags.iter_mut().enumerate() {
             *f = self.engine.system.flag(i);
         }
@@ -1138,8 +1164,12 @@ impl Game {
             .map_or(1, |d| d.as_millis() as u32);
         Ok(Self {
             title,
+            original: library.clone(),
             vm: Machine::new(library, seed),
             engine,
+            game_options: GameOptions::default(),
+            mods_dir: None,
+            mods: Vec::new(),
             pictures: None,
             tracks: None,
         })
@@ -1147,6 +1177,86 @@ impl Game {
 
     pub fn root(&self) -> &Path {
         &self.engine.root
+    }
+
+    /// Sets the folder of the game's mods and uses the translation the
+    /// options name.
+    pub fn set_mods_dir(&mut self, dir: Option<PathBuf>) {
+        self.mods = dir.as_deref().map(mods::list).unwrap_or_default();
+        self.mods_dir = dir;
+        self.load_translation();
+    }
+
+    /// Uses the translation the options name, or the original text if it
+    /// cannot be read (the choice is kept for the next start).
+    fn load_translation(&mut self) {
+        if self.mods_dir.is_none() {
+            return;
+        }
+        let wanted = self.game_options.translation.clone();
+        if let Err(e) = self.use_translation(wanted.as_deref()) {
+            eprintln!("could not use the translation: {e}");
+            self.use_translation(None).ok();
+        }
+    }
+
+    /// Shows the texts of mod `id`, or the original ones. The message on
+    /// screen keeps its text; the next ones are translated.
+    fn use_translation(&mut self, id: Option<&str>) -> Result<(), String> {
+        let loaded = match id {
+            Some(id) => {
+                let dir = self.mods_dir.as_deref().ok_or("there is no mods folder")?;
+                if !self.mods.iter().any(|m| m.id == id) {
+                    return Err(format!("there is no mod {id} in {}", dir.display()));
+                }
+                let (translation, issues) = Translation::load_dir(&mods::text_dir(&dir.join(id)))
+                    .map_err(|e| e.to_string())?;
+                mods::report(id, &issues);
+                Some((id.to_string(), translation))
+            }
+            None => None,
+        };
+        let library = match &loaded {
+            Some((id, t)) => {
+                let (library, issues) = self.original.translated_by(Some(t));
+                mods::report(id, &issues);
+                Arc::new(library)
+            }
+            None => self.original.clone(),
+        };
+        self.vm.set_library(library);
+        Ok(())
+    }
+
+    fn translation_option(&self, language: Language) -> GameOption {
+        let (label, original) = match language {
+            Language::English => ("Translation", "Original (Japanese)"),
+            Language::Spanish => ("Traducción", "Original (japonés)"),
+            Language::Japanese => ("翻訳", "オリジナル（日本語）"),
+        };
+        let mut choices = vec![(String::new(), original.to_string())];
+        choices.extend(self.mods.iter().map(|m| (m.id.clone(), m.label())));
+        let value = (self.game_options.translation.as_ref())
+            .filter(|id| choices.iter().any(|(c, _)| c == *id))
+            .cloned()
+            .unwrap_or_default();
+        let hint = self.mods_dir.as_ref().map(|d| {
+            let folder = d.display();
+            match language {
+                Language::English => format!("Translations are installed in {folder}"),
+                Language::Spanish => format!("Las traducciones se instalan en {folder}"),
+                Language::Japanese => format!("翻訳は {folder} に入れます"),
+            }
+        });
+        GameOption {
+            id: TRANSLATION_OPTION.into(),
+            label: label.into(),
+            value,
+            default: String::new(),
+            max_chars: 0,
+            hint,
+            choices,
+        }
     }
 
     /// The machine with `name` as its script.
@@ -1814,6 +1924,32 @@ impl Session for Game {
         self.title.clone()
     }
 
+    fn options(&mut self, language: Language) -> Vec<GameOption> {
+        // Mods installed while the game runs show up too.
+        if let Some(dir) = &self.mods_dir {
+            self.mods = mods::list(dir);
+        }
+        vec![self.translation_option(language)]
+    }
+
+    fn set_option(&mut self, id: &str, value: &str) -> Result<(), String> {
+        if id != TRANSLATION_OPTION {
+            return Err(format!("no option {id}"));
+        }
+        let wanted = (!value.is_empty()).then_some(value);
+        if let Err(e) = self.use_translation(wanted) {
+            self.load_translation();
+            return Err(e);
+        }
+        self.game_options.translation = wanted.map(str::to_string);
+        if let Some(dir) = &self.engine.saves_dir
+            && let Err(e) = self.game_options.store(dir)
+        {
+            eprintln!("could not save the game options: {e}");
+        }
+        Ok(())
+    }
+
     fn caption(&self) -> Option<String> {
         let c = &self.engine.chapter;
         (!c.is_empty()).then(|| c.clone())
@@ -2048,7 +2184,7 @@ impl Session for Game {
         };
         let scenes = SCENES.iter().map(|s| ReplayScene {
             id: s.id(),
-            title: s.title.to_string(),
+            title: s.shown_title(&library),
             group: s.group.to_string(),
             unlocked: s
                 .first_message(&library)

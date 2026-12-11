@@ -12,6 +12,7 @@ pub mod history;
 pub mod ini;
 pub mod map;
 pub mod message;
+pub mod options;
 pub mod scenes;
 pub mod snow;
 pub mod stage;
@@ -87,6 +88,7 @@ impl Backend for Adv3 {
     ) -> Result<Box<dyn Session>, BackendError> {
         let mut running = game::Game::new(&game.root, game.title.clone())?;
         running.set_saves_dir(options.saves.clone().or_else(|| vnr_core::save_dir(game)));
+        running.set_mods_dir(options.mods.clone().or_else(|| vnr_core::mods_dir(game)));
         Ok(Box::new(running))
     }
 }
