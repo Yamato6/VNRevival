@@ -115,3 +115,81 @@ pub fn load_library(root: &Path) -> Result<vm::Library, String> {
 pub fn library(root: &Path) -> Result<Arc<vm::Library>, String> {
     load_library(root).map(Arc::new)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn scratch_dir(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("vnr-adv3-detect-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn detects_only_its_folders() {
+        let dir = scratch_dir("only");
+        assert_eq!(Adv3.detect(&dir).unwrap(), None);
+        // A folder of the ADV2 engine, with its own pack.
+        fs::write(dir.join("OF_ADV2.INI"), "[OverflowADV2]\n").unwrap();
+        fs::create_dir_all(dir.join("PACK")).unwrap();
+        fs::write(dir.join("PACK").join("SCRIPT.DAT"), b"").unwrap();
+        assert_eq!(Adv3.detect(&dir).unwrap(), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The executable or the settings, in any case, claim the folder; then
+    /// the scripts must be there.
+    #[test]
+    fn executable_or_settings_without_scripts_is_an_error() {
+        for name in ["of_adv3.exe", "Of_Adv3.ini"] {
+            let dir = scratch_dir(name);
+            fs::write(dir.join(name), b"").unwrap();
+            let err = Adv3.detect(&dir).unwrap_err();
+            assert!(err.to_string().contains("SCRIPT.DAT"), "{name}: {err}");
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    /// A pack that is not one is reported, not taken for a game.
+    #[test]
+    fn a_broken_pack_is_an_error() {
+        let dir = scratch_dir("broken");
+        fs::write(dir.join("OF_ADV3.INI"), "[0verflowADV3]\n").unwrap();
+        fs::create_dir_all(dir.join("PACK")).unwrap();
+        fs::write(dir.join("PACK").join("SCRIPT.DAT"), b"not a pack").unwrap();
+        assert!(Adv3.detect(&dir).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Runs against a real install when `ADV3_GAME_DIR` is set.
+    #[test]
+    fn detects_snow_radish() {
+        let Some(dir) = std::env::var_os("ADV3_GAME_DIR") else {
+            eprintln!("ADV3_GAME_DIR not set, skipping");
+            return;
+        };
+        let info = Adv3.detect(Path::new(&dir)).unwrap().expect("not detected");
+        assert_eq!(info.engine, "adv3");
+        assert_eq!(info.title, "Snow Radish Vacation");
+        let packs: Vec<&str> = info.details.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(packs, PACKS);
+        for (pack, value) in &info.details {
+            assert!(value.ends_with(" entries"), "{pack}: {value}");
+        }
+        assert_eq!(load_library(Path::new(&dir)).unwrap().names().count(), 33);
+    }
+
+    /// Large PonPon also has a PACK/SCRIPT.DAT, but no OF_ADV3 files.
+    #[test]
+    fn leaves_large_ponpon_to_its_backend() {
+        let Some(dir) = std::env::var_os("LPP_GAME_DIR") else {
+            eprintln!("LPP_GAME_DIR not set, skipping");
+            return;
+        };
+        assert!(Adv3.detect(Path::new(&dir)).unwrap().is_none());
+    }
+}

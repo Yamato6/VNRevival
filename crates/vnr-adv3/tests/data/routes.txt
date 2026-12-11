@@ -1,0 +1,133 @@
+# Routes through Snow Radish Vacation, from the walkthrough
+# 「スノーラディッシュバケーション」 on a GeoCities page, 2003
+# (http://www.geocities.co.jp/SiliconValley-Oakland/6631/snowradish.html,
+# archived at web.archive.org/web/20031006093108).
+#
+# The guide lists, for each time the map comes up, the place to go. The
+# places are named as the guide names them; main.obj names the map's
+# numbers in its debug labels (☆マップ選択『…』):
+#
+#   1 止の部屋 (男子客室)        6 リビング
+#   2 浅葱と巴の部屋 (女子客室)  7 風呂
+#   3 踊り場 (二階)              8 倉庫
+#   4 玄関                       9 スノーラディッシュ (店内)
+#   5 寝室                      10 店の外 (外観)
+#
+#   route <name>
+#   follow <route> <day> <hh:mm>   the steps of <route> up to its map at
+#                                  that time, with the choices after it
+#   <day> <hh:mm> <place> [<who>]  the map comes up on that day (1–3) at
+#                                  that time (24-hour clock), with <who>
+#                                  (萌葱, ありす, 浅葱, 巴 or 初花) at the
+#                                  place; go there
+#   > <item>                       a choice, the item to take
+#   ending <script>                the script the game ends in, before
+#                                  it goes back to start.obj
+#
+# <who> is the heroine the guide meets there, where the map shows her (at
+# 9:30 p.m. on day 1 and 11 p.m. on day 2 it shows no one, so <who> is
+# left out). A choice the route does not list is an error. The uniform at the start
+# is the first one; main.obj then asks whether to keep it.
+
+route kagura
+# 神楽ハッピーエンド（＋巴＋止ボコボコ）
+# Keep the first uniform.
+> はい
+# The prologue's search and question; the guide starts after them.
+> 露天風呂
+> もしかしたら、好き？
+1 12:00 店の外 ありす
+1 12:30 止の部屋
+1 13:00 スノーラディッシュ 萌葱
+1 13:30 玄関 初花
+1 14:00 玄関 初花
+1 14:30 倉庫
+1 15:00 止の部屋
+1 15:30 止の部屋
+1 16:00 止の部屋
+1 17:00 浅葱と巴の部屋
+1 17:30 踊り場 初花
+1 18:00 リビング 初花
+1 18:30 止の部屋
+1 19:00 止の部屋
+1 19:30 店の外 萌葱
+1 20:00 止の部屋
+1 20:30 踊り場 浅葱
+1 21:00 止の部屋
+1 21:30 止の部屋
+1 22:00 店の外 ありす
+1 22:30 止の部屋
+1 23:00 寝室
+> 見る
+1 23:30 寝室
+> 寝る
+> ４時間
+2 03:30 止の部屋
+2 04:00 止の部屋
+2 04:30 止の部屋
+2 05:00 止の部屋
+2 05:30 止の部屋
+2 06:30 スノーラディッシュ 萌葱
+2 07:00 踊り場
+2 07:30 止の部屋 ありす
+2 08:00 倉庫
+2 08:30 寝室 萌葱
+2 09:00 止の部屋
+2 09:30 踊り場 萌葱
+2 10:00 浅葱と巴の部屋 浅葱
+2 10:30 店の外 ありす
+2 11:00 寝室
+> 寝る
+> ２時間
+2 13:00 止の部屋 浅葱
+2 13:30 スノーラディッシュ ありす
+2 14:00 スノーラディッシュ ありす
+2 14:30 スノーラディッシュ ありす
+2 15:00 リビング 浅葱
+2 15:30 玄関 浅葱
+2 16:00 寝室
+> 寝る
+> ２時間
+2 18:00 浅葱と巴の部屋 萌葱
+2 18:30 リビング
+> ボク、お兄さんのこと好きなんだ！
+2 19:00 踊り場 初花
+2 19:30 止の部屋
+2 20:00 玄関 萌葱
+2 20:30 止の部屋
+2 21:00 倉庫 浅葱
+2 21:30 店の外
+2 22:00 止の部屋 浅葱
+2 22:30 止の部屋
+2 23:00 玄関
+2 23:30 寝室
+> やる
+3 00:00 寝室
+> 寝る
+> ６時間
+3 06:00 玄関 萌葱
+3 06:30 玄関 浅葱
+3 07:00 スノーラディッシュ ありす
+> 出る
+3 07:30 玄関 浅葱
+> 出た
+3 08:00 踊り場 浅葱
+3 08:30 スノーラディッシュ ありす
+3 09:00 倉庫 萌葱
+3 09:30 玄関 巴
+3 10:00 店の外 浅葱
+3 10:30 リビング 初花
+# The staff roll.
+ending end.obj
+
+route tomoe
+# 巴END: at 8 p.m. on day 2, Tomoe in 止の部屋.
+follow kagura 2 19:30
+2 20:00 止の部屋 巴
+ending srvend.obj
+
+route boko
+# 止ボコボコEND: at 9 a.m. on day 3, back to the shop.
+follow kagura 3 08:30
+3 09:00 スノーラディッシュ
+ending srvend1.obj

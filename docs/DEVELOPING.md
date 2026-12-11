@@ -86,9 +86,10 @@ interface with each game; `walks_a_route` plays a Large PonPon route
 through its choices, map and heart menu, `follows_the_guide` plays it
 to its five-heroine ending, and `routes_of_the_walkthrough` plays every
 route of a second walkthrough to its ending; 果てしなく青い has a
-`routes_of_the_walkthrough` of its own; Snow Radish Vacation's tests
-save the uniform select, the title, a choice, the map, every scene of
-the replay list, the opening, the staff roll and its history).
+`routes_of_the_walkthrough` of its own, and so has Snow Radish
+Vacation, whose tests save the uniform select, the title, a choice, the
+map, every scene of the replay list, the opening, the staff roll and its
+history). `TCD3_ROUTE` and `ADV3_ROUTE` name the one route to play.
 `each_game_is_claimed_by_one_backend`
 checks that every installed game is recognised by its own backend only.
 
@@ -479,6 +480,16 @@ known differences are deliberate:
 The behaviour comes from reading the program, not from traces of the
 original running; a difference found by playing both side by side is
 a bug.
+
+`routes_of_the_walkthrough` plays the routes kept in
+`crates/vnr-adv3/tests/data/routes.txt`, from a published walkthrough:
+神楽's happy ending through the staff roll, and the two endings that
+branch from it (巴's and 止ボコボコ). Each line is a visit to the map; the
+test checks the map's clock and that the heroine the guide meets there
+is shown at that place, and the file notes the choices the guide leaves
+out. `every_memory_replays_to_its_end` plays every scene of the replay
+list, down each branch of its choices, to the return that ends its
+section.
 
 ## Working on VNTools-rs at the same time
 

@@ -3,9 +3,15 @@
 
 use std::path::PathBuf;
 
+use std::sync::Arc;
 use vnr_adv3::game::Game;
 use vnr_core::saves::Slots;
-use vnr_core::{Canvas, Frame, InputEvent, Key, Mixer, MouseButton, Session, SessionEvent, Start};
+
+use vnr_adv3::game::CHANNEL_VOICE;
+use vnr_core::{
+    Canvas, Clip, Frame, InputEvent, Key, Mixer, MouseButton, Session, SessionEvent, Settings,
+    Start,
+};
 
 fn game_dir() -> Option<PathBuf> {
     std::env::var_os("ADV3_GAME_DIR").map(PathBuf::from)
@@ -271,6 +277,86 @@ impl Player {
         }
         self.step(&[InputEvent::KeyUp(Key::Control)]);
     }
+}
+
+impl Player {
+    /// Plays on, without input but taking the first item of choices,
+    /// until the history has more than `entries` lines or `frames` pass;
+    /// returns whether it grew.
+    fn wait_for_history(&mut self, entries: usize, frames: u64) -> bool {
+        for _ in 0..frames {
+            if self.game.history().len() > entries {
+                return true;
+            }
+            self.first_item();
+            self.step(&[]);
+        }
+        self.game.history().len() > entries
+    }
+}
+
+#[test]
+fn auto_mode_advances_messages() {
+    let Some(dir) = game_dir() else {
+        eprintln!("ADV3_GAME_DIR not set, skipping");
+        return;
+    };
+    let saves = std::env::temp_dir().join(format!("vnr-adv3-auto-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&saves);
+    let mut p = new_game(&dir, &saves);
+    // To the first message, and well past the end of its text.
+    while p.game.history().is_empty() {
+        assert!(p.frame < 60 * 120, "no message in two minutes");
+        p.first_item();
+        p.click(100, 470);
+        p.idle(10);
+    }
+    p.idle(300);
+    let entries = p.game.history().len();
+    // Without auto the message stays.
+    assert!(!p.wait_for_history(entries, 600), "moved on without auto");
+
+    // Auto, not waiting for voices: on through several messages.
+    p.game.apply(&Settings {
+        wait_voice: false,
+        ..Settings::default()
+    });
+    p.game.set_auto(true);
+    for n in 1..=3 {
+        // The slowest wait for a long message is well under 10 seconds.
+        assert!(
+            p.wait_for_history(entries + n - 1, 600),
+            "auto mode stopped after {} messages",
+            n - 1
+        );
+    }
+
+    // Off again: the next message stays.
+    p.game.set_auto(false);
+    let entries = p.game.history().len();
+    p.wait_for_history(entries, 600);
+    let entries = p.game.history().len();
+    p.idle(300);
+    assert!(!p.wait_for_history(entries, 600), "moved on after auto");
+
+    // Waiting for the voice: nothing happens while it plays.
+    p.game.apply(&Settings::default());
+    p.mixer.play(
+        CHANNEL_VOICE,
+        Arc::new(Clip::mono(&[0; 4]).looping_from(0)),
+        256,
+    );
+    p.game.set_auto(true);
+    assert!(
+        !p.wait_for_history(entries, 900),
+        "auto did not wait for the voice"
+    );
+    p.mixer.stop(CHANNEL_VOICE);
+    assert!(
+        p.wait_for_history(entries, 600),
+        "auto did not go on after the voice"
+    );
+    let _ = std::fs::remove_dir_all(&saves);
 }
 
 #[test]

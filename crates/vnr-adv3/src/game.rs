@@ -171,6 +171,9 @@ pub struct Engine {
     /// Replaying a scene of the extras: it ends where its section does,
     /// and nothing global is kept.
     replaying: bool,
+    /// What ended the last replay.
+    #[cfg_attr(not(test), allow(dead_code))]
+    replay_end: Option<ReplayEnd>,
     /// The game's own history screen while it is open, with its lines,
     /// and its pictures once loaded.
     history_view: Option<(history::View, Vec<history::Line>)>,
@@ -802,6 +805,15 @@ fn target(args: &[u32]) -> Option<u32> {
 /// bits signed).
 /// Whether `sys id` lies past the end of a replayed scene: the next scene
 /// mark, a change of script, the map, the title or the game's other screens.
+/// What ended a replay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplayEnd {
+    /// One of the calls of [`ends_scene`].
+    Sys(u8),
+    /// The script ran to its end.
+    Halt,
+}
+
 fn ends_scene(id: u8) -> bool {
     matches!(
         id,
@@ -829,6 +841,7 @@ impl Host for Engine {
         let n = numbers(args);
         let num = |i: usize| n.get(i).copied().unwrap_or(0);
         if self.replaying && ends_scene(id) {
+            self.replay_end = Some(ReplayEnd::Sys(id));
             return self.end_replay();
         }
         match id {
@@ -1122,6 +1135,7 @@ impl Game {
             event: None,
             original_title: false,
             replaying: false,
+            replay_end: None,
             history_view: None,
             history_art: None,
             seen: SeenPictures::default(),
@@ -1624,6 +1638,7 @@ impl Game {
                 Stop::Wait => {}
                 Stop::Budget => return,
                 Stop::Halt if self.engine.replaying => {
+                    self.engine.replay_end = Some(ReplayEnd::Halt);
                     self.engine.end_replay();
                 }
                 Stop::Halt => {
@@ -1826,6 +1841,7 @@ impl Game {
         }
         let e = &mut self.engine;
         e.replaying = false;
+        e.replay_end = None;
         e.stop_all();
         e.music = None;
         e.sound = None;
@@ -2218,5 +2234,324 @@ mod tests {
     #[test]
     fn immediates_are_signed() {
         assert_eq!(numbers(&[65292, 0x20003]), vec![-244]);
+    }
+
+    /// The places of the map as the walkthrough names them, by number
+    /// (`main.obj` 4316–4385 names them in its debug labels).
+    const PLACE_NAMES: [&str; map::PLACES] = [
+        "止の部屋",
+        "浅葱と巴の部屋",
+        "踊り場",
+        "玄関",
+        "寝室",
+        "リビング",
+        "風呂",
+        "倉庫",
+        "スノーラディッシュ",
+        "店の外",
+    ];
+    /// The heroines in the order of the map's arguments.
+    const HEROINE_NAMES: [&str; 5] = ["萌葱", "ありす", "浅葱", "巴", "初花"];
+
+    /// A step of a route of `tests/data/routes.txt`.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum Step {
+        /// The map at this time (minutes since the start of day 1), with
+        /// heroine `who` at the place: go there.
+        Map {
+            time: i32,
+            place: usize,
+            who: Option<usize>,
+        },
+        /// A choice: take this item.
+        Choose(String),
+    }
+
+    /// A route of `tests/data/routes.txt`.
+    #[derive(Debug, Default)]
+    struct Route {
+        name: String,
+        steps: Vec<Step>,
+        ending: Option<String>,
+    }
+
+    /// Minutes since the start of day 1 of `day` (1–3) and `hh:mm`.
+    fn minutes(day: &str, clock: &str) -> i32 {
+        let day: i32 = day.parse().expect("a day");
+        let (h, m) = clock.split_once(':').expect("hh:mm");
+        (day - 1) * 1440 + h.parse::<i32>().unwrap() * 60 + m.parse::<i32>().unwrap()
+    }
+
+    fn routes() -> Vec<Route> {
+        let mut routes: Vec<Route> = Vec::new();
+        for line in include_str!("../tests/data/routes.txt").lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let words: Vec<&str> = line.split_whitespace().collect();
+            if words[0] == "route" {
+                routes.push(Route {
+                    name: words[1].to_string(),
+                    ..Route::default()
+                });
+                continue;
+            }
+            if words[0] == "follow" {
+                let from = routes
+                    .iter()
+                    .find(|r| r.name == words[1])
+                    .unwrap_or_else(|| panic!("no route {}", words[1]));
+                let until = minutes(words[2], words[3]);
+                let end = from
+                    .steps
+                    .iter()
+                    .position(|s| matches!(s, Step::Map { time, .. } if *time == until))
+                    .unwrap_or_else(|| panic!("no map at {line}"));
+                let end = from.steps[end + 1..]
+                    .iter()
+                    .position(|s| matches!(s, Step::Map { .. }))
+                    .map_or(from.steps.len(), |n| end + 1 + n);
+                let steps = from.steps[..end].to_vec();
+                routes.last_mut().expect("a route").steps.extend(steps);
+                continue;
+            }
+            let route = routes.last_mut().expect("a line before the first route");
+            if let Some(item) = line.strip_prefix('>') {
+                route.steps.push(Step::Choose(item.trim().to_string()));
+            } else if words[0] == "ending" {
+                route.ending = Some(words[1].to_string());
+            } else {
+                let place = PLACE_NAMES
+                    .iter()
+                    .position(|p| *p == words[2])
+                    .unwrap_or_else(|| panic!("no place {line}"))
+                    + 1;
+                let who = words.get(3).map(|w| {
+                    HEROINE_NAMES
+                        .iter()
+                        .position(|h| h == w)
+                        .unwrap_or_else(|| panic!("no heroine {line}"))
+                });
+                route.steps.push(Step::Map {
+                    time: minutes(words[0], words[1]),
+                    place,
+                    who,
+                });
+            }
+        }
+        routes
+    }
+
+    /// `minutes` as the walkthrough writes it.
+    fn clock(time: i32) -> String {
+        format!(
+            "day {} {:02}:{:02}",
+            time / 1440 + 1,
+            time / 60 % 24,
+            time % 60
+        )
+    }
+
+    /// Plays `route` from a new game with skip held; returns the script
+    /// the game ended in, before it went back to `start.obj`.
+    fn play_route(dir: &Path, route: &Route) -> String {
+        let name = &route.name;
+        let mut game = Game::new(dir, "Snow Radish Vacation".into()).unwrap();
+        game.engine.player.skip_unread = true;
+        game.start(Start::NewGame).unwrap();
+        let mut steps = route.steps.iter();
+        let mut last = String::new();
+        for frame in 0..2_000_000u64 {
+            game.engine.frame = frame;
+            game.engine.skipping = true;
+            let script = game.vm.script_name();
+            if script != "start.obj" {
+                last = script;
+            }
+            match &game.engine.mode {
+                Mode::Select3 { target, .. } => {
+                    let target = *target;
+                    game.pick_uniform(0, target);
+                }
+                Mode::Choice { items, .. } => {
+                    let items: Vec<&str> = items.iter().map(|i| i.trim()).collect();
+                    let wanted = match steps.next() {
+                        Some(Step::Choose(item)) => item,
+                        other => panic!(
+                            "{name}: the choice {items:?} in {} where the route has {other:?}",
+                            game.vm.script_name(),
+                        ),
+                    };
+                    let i = (items.iter().position(|t| t == wanted))
+                        .unwrap_or_else(|| panic!("{name}: {wanted:?} is not among {items:?}"));
+                    game.pick(i);
+                }
+                Mode::Map { .. } => {
+                    let view = game.engine.map_view().expect("the map on the stage");
+                    let (time, place, who) = match steps.next() {
+                        Some(Step::Map { time, place, who }) => (*time, *place, *who),
+                        other => panic!(
+                            "{name}: the map at {} where the route has {other:?}",
+                            clock(view.time)
+                        ),
+                    };
+                    let at = PLACE_NAMES[place - 1];
+                    assert_eq!(
+                        clock(view.time),
+                        clock(time),
+                        "{name}: the map's time (going to {at})"
+                    );
+                    assert!(
+                        view.enabled(place),
+                        "{name}: {at} is not on the map at {}",
+                        clock(time)
+                    );
+                    if let Some(h) = who {
+                        assert_eq!(
+                            view.heroines[h],
+                            place as i32,
+                            "{name}: {} is not at {at} at {}",
+                            HEROINE_NAMES[h],
+                            clock(time)
+                        );
+                    }
+                    game.pick_place(place);
+                }
+                Mode::Paused => {
+                    assert_eq!(
+                        game.engine.event.take(),
+                        Some(SessionEvent::ToMenu),
+                        "{name}: paused in {}",
+                        game.vm.script_name()
+                    );
+                    let left: Vec<_> = steps.collect();
+                    assert!(left.is_empty(), "{name}: steps left: {left:?}");
+                    return last;
+                }
+                _ => {}
+            }
+            game.engine.event = None;
+            game.engine.clicked = true;
+            game.tick();
+            game.run();
+        }
+        panic!("{name}: no end, in {}", game.vm.script_name());
+    }
+
+    /// Plays every route of the walkthrough, each from a new game
+    /// (`ADV3_ROUTE` names the only one to play).
+    #[test]
+    fn routes_of_the_walkthrough() {
+        let Some(dir) = std::env::var_os("ADV3_GAME_DIR").map(PathBuf::from) else {
+            eprintln!("ADV3_GAME_DIR not set, skipping");
+            return;
+        };
+        let only = std::env::var("ADV3_ROUTE").ok();
+        for route in routes() {
+            if only.as_ref().is_some_and(|o| *o != route.name) {
+                continue;
+            }
+            let ending = play_route(&dir, &route);
+            eprintln!("== {}: ended in {ending}", route.name);
+            if let Some(wanted) = &route.ending {
+                assert_eq!(&ending, wanted, "{}: the ending", route.name);
+            }
+        }
+    }
+
+    /// How a replay went: what ended it, the script it ended in, the
+    /// history's length and the choices met.
+    #[derive(Debug)]
+    struct Replayed {
+        end: Option<ReplayEnd>,
+        script: String,
+        lines: usize,
+        choices: Vec<Vec<String>>,
+    }
+
+    /// Replays scene `id` with skip held, taking item `pick` of every
+    /// choice (the last one if there are fewer), until it goes back to the
+    /// menu.
+    fn replay_to_end(game: &mut Game, id: &str, pick: usize) -> Replayed {
+        game.start(Start::Scene(id.to_string())).unwrap();
+        game.engine.replay_end = None;
+        let mut choices = Vec::new();
+        for frame in 0..200_000u64 {
+            game.engine.frame = frame;
+            game.engine.skipping = true;
+            match &game.engine.mode {
+                Mode::Choice { items, .. } => {
+                    let i = pick.min(items.len() - 1);
+                    choices.push(items.clone());
+                    game.pick(i);
+                }
+                Mode::Paused => {
+                    assert_eq!(
+                        game.engine.event.take(),
+                        Some(SessionEvent::ToMenu),
+                        "{id}: paused in {}",
+                        game.vm.script_name()
+                    );
+                    assert!(game.vm.errors.is_empty(), "{id}: {:?}", game.vm.errors);
+                    return Replayed {
+                        end: game.engine.replay_end,
+                        script: game.vm.script_name(),
+                        lines: game.engine.history.len(),
+                        choices,
+                    };
+                }
+                Mode::Title { .. } | Mode::Map { .. } | Mode::Select3 { .. } => {
+                    panic!("{id}: {:?} in {}", game.engine.mode, game.vm.script_name())
+                }
+                _ => {}
+            }
+            game.engine.clicked = true;
+            game.tick();
+            game.run();
+        }
+        panic!("{id}: no end, in {}", game.vm.script_name());
+    }
+
+    /// Every scene of the extras plays to the end of its section (`sys
+    /// 1d`, the return to `main.obj`), down every branch of its choices;
+    /// the opening to the title menu and the ending to its jump back to
+    /// `start.obj`.
+    #[test]
+    fn every_memory_replays_to_its_end() {
+        let Some(dir) = std::env::var_os("ADV3_GAME_DIR").map(PathBuf::from) else {
+            eprintln!("ADV3_GAME_DIR not set, skipping");
+            return;
+        };
+        let mut game = Game::new(&dir, "Snow Radish Vacation".into()).unwrap();
+        game.engine.player.skip_unread = true;
+        let mut branches = 0;
+        for scene in SCENES {
+            let id = scene.id();
+            let first = replay_to_end(&mut game, &id, 0);
+            let most = first.choices.iter().map(Vec::len).max().unwrap_or(1);
+            let mut runs = vec![first];
+            for pick in 1..most {
+                runs.push(replay_to_end(&mut game, &id, pick));
+            }
+            for (pick, r) in runs.iter().enumerate() {
+                eprintln!("{id} {} {} (item {pick}): {r:?}", scene.script, scene.title);
+                assert_eq!(r.end, Some(ReplayEnd::Sys(0x1d)), "{id} item {pick}");
+                assert_eq!(r.script, scene.script, "{id} item {pick}");
+                assert!(r.lines > 10, "{id} item {pick}: {} lines", r.lines);
+            }
+            branches += runs.len();
+        }
+        assert_eq!(SCENES.len(), 22);
+        // 萌葱ビデオ asks one question of two answers.
+        assert_eq!(branches, 23);
+
+        let opening = replay_to_end(&mut game, OPENING, 0);
+        assert_eq!(opening.end, Some(ReplayEnd::Sys(0xd5)), "{opening:?}");
+        assert_eq!(opening.script, "start.obj");
+        let ending = replay_to_end(&mut game, ENDING, 0);
+        assert_eq!(ending.end, Some(ReplayEnd::Sys(0x10)), "{ending:?}");
+        assert_eq!(ending.script, "end.obj");
+        assert!(game.engine.unknown.is_empty(), "{:?}", game.engine.unknown);
     }
 }
