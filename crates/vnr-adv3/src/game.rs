@@ -13,7 +13,8 @@
 //!
 //! The game's own screens are drawn: the title menu (when started at the
 //! original title, else it hands over to VNRevival's menu), the uniform
-//! and map selections. The gallery hands over to VNRevival's extras.
+//! and map selections. The gallery hands over to VNRevival's extras,
+//! which replay the scenes of [`crate::scenes`].
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -24,7 +25,8 @@ use vnr_adv2::system::{ChosenOptions, SystemData};
 use vnr_adv2::transition::Effect;
 use vnr_core::{
     BackendError, Canvas, Color, Ducking, FPS, FontFamily, Frame, HistoryEntry, InputEvent, Key,
-    Mixer, MouseButton, SaveData, Session, SessionEvent, Settings as PlayerSettings, Start,
+    Mixer, MouseButton, ReplayScene, SaveData, Session, SessionEvent, Settings as PlayerSettings,
+    Start,
 };
 
 use crate::assets::{Assets, Placed};
@@ -32,6 +34,8 @@ use crate::choice::{self, Kind};
 use crate::ini::Ini;
 use crate::map::{self, MapView};
 use crate::message::{self, Message, State};
+use crate::scenes::{self, OPENING, SCENES, Scene};
+use crate::snow::{self, Snow};
 use crate::stage::{self, Op, Stage};
 use crate::system::ReadMessages;
 use crate::title::TitleView;
@@ -108,6 +112,8 @@ enum Mode {
     Title { target: Option<u32>, pause: u64 },
     /// `sys 40`: until the transition is over.
     Transition,
+    /// `sys dd`: the opening's snow, until it ends or a click.
+    Snow,
     /// The interface has a screen of its own open (load, extras).
     Paused,
 }
@@ -151,6 +157,13 @@ pub struct Engine {
     event: Option<SessionEvent>,
     /// Started at the original title rather than with a new game.
     original_title: bool,
+    /// Replaying a scene of the extras: it ends where its section does,
+    /// and nothing global is kept.
+    replaying: bool,
+    /// The opening's snow while it falls, the ticks it has run and the
+    /// frame it began.
+    snow: Option<(Snow, u64, u64)>,
+    snow_art: Option<Arc<snow::Art>>,
     /// Where VNRevival keeps the saves (the title shows "Load" if any).
     saves_dir: Option<PathBuf>,
 
@@ -628,7 +641,31 @@ impl Engine {
 
     /// Copies the flags into what is kept across playthroughs and writes
     /// it if they changed (the title menu does, `FUN_004185f7`).
+    /// `sys dd`: the snow begins over what is shown.
+    fn start_snow(&mut self, vm: &mut Machine) -> Flow {
+        if self.skipping {
+            return Flow::Continue;
+        }
+        if self.snow_art.is_none() {
+            self.snow_art = Some(snow::Art::load(&mut self.assets));
+        }
+        self.window_shown = false;
+        self.snow = Some((Snow::new(vm.random() as u32), 0, self.frame));
+        self.mode = Mode::Snow;
+        Flow::Wait
+    }
+
+    /// The replayed scene is over: back to the list.
+    fn end_replay(&mut self) -> Flow {
+        self.event = Some(SessionEvent::ToMenu);
+        self.mode = Mode::Paused;
+        Flow::Wait
+    }
+
     fn keep_flags(&mut self, vm: &Machine) {
+        if self.replaying {
+            return;
+        }
         for (i, &f) in vm.flags.iter().enumerate() {
             if self.system.flag(i) != f {
                 self.system.set_flag(i, f);
@@ -685,6 +722,15 @@ fn target(args: &[u32]) -> Option<u32> {
 
 /// The immediate arguments, as the handlers collect them (kind 0, low 16
 /// bits signed).
+/// Whether `sys id` lies past the end of a replayed scene: the next scene
+/// mark, a change of script, the map, the title or the game's other screens.
+fn ends_scene(id: u8) -> bool {
+    matches!(
+        id,
+        0x10 | 0x13 | 0x1a | 0x1c | 0x1d | 0xd1 | 0xd5 | 0xdb | 0xdc | 0xe1
+    )
+}
+
 fn numbers(args: &[u32]) -> Vec<i32> {
     args.iter()
         .filter(|a| kind(**a) == 0)
@@ -704,6 +750,9 @@ impl Host for Engine {
     fn sys(&mut self, vm: &mut Machine, id: u8, args: &[u32]) -> Flow {
         let n = numbers(args);
         let num = |i: usize| n.get(i).copied().unwrap_or(0);
+        if self.replaying && ends_scene(id) {
+            return self.end_replay();
+        }
         match id {
             // Messages and choices.
             0x01 => return self.show_text(vm),
@@ -895,7 +944,8 @@ impl Host for Engine {
             0x04 => self.mark_read(args),
             0x13 | 0x14 | 0x15 | 0x1b | 0x1e | 0xe4 => {}
             // Sticker text and the extras' screens, not drawn yet.
-            0x34 | 0xd0 | 0xdd | 0xdf => self.report(id),
+            0xdd => return self.start_snow(vm),
+            0x34 | 0xd0 | 0xdf => self.report(id),
             _ => self.report(id),
         }
         Flow::Continue
@@ -972,6 +1022,9 @@ impl Game {
             mode: Mode::Running,
             event: None,
             original_title: false,
+            replaying: false,
+            snow: None,
+            snow_art: None,
             saves_dir: None,
             stage: Stage::default(),
             shown: Stage::default(),
@@ -1318,6 +1371,28 @@ impl Game {
                     self.resume();
                 }
             }
+            Mode::Snow => {
+                let (Some((snow, ticks, began)), Some(art)) = (e.snow.as_mut(), e.snow_art.clone())
+                else {
+                    self.resume();
+                    return;
+                };
+                let due = (e.frame - *began) * 1000 / FPS as u64 / snow::TICK_MS;
+                let mut voice = false;
+                while *ticks < due && !snow.done {
+                    voice |= snow.step(&art);
+                    *ticks += 1;
+                }
+                if snow.done || click || skip {
+                    // `voice_stop_immediate`, the screen as it was.
+                    e.snow = None;
+                    e.stop(CHANNEL_VOICE);
+                    self.resume();
+                } else if voice {
+                    let clip = e.assets.voice(snow::VOICE);
+                    e.play(CHANNEL_VOICE, clip);
+                }
+            }
             Mode::Wait { until } => {
                 if click || skip || e.frame >= until {
                     self.resume();
@@ -1367,6 +1442,9 @@ impl Game {
             match self.vm.run(&mut self.engine, STEP_BUDGET) {
                 Stop::Wait => {}
                 Stop::Budget => return,
+                Stop::Halt if self.engine.replaying => {
+                    self.engine.end_replay();
+                }
                 Stop::Halt => {
                     // FUN_00436500: silence, a black screen, start.obj.
                     self.engine.keep_flags(&self.vm);
@@ -1397,6 +1475,10 @@ impl Game {
 
     fn draw(&mut self, canvas: &mut Canvas) {
         let e = &mut self.engine;
+        if let (Mode::Snow, Some((snow, ..)), Some(art)) = (&e.mode, &e.snow, &e.snow_art) {
+            snow.draw(canvas, &e.shown_canvas, art);
+            return;
+        }
         if e.wipe.is_none()
             && let Mode::Choice {
                 items,
@@ -1462,6 +1544,66 @@ impl Game {
         }
     }
 
+    /// After a replay: the machine as at start-up with the kept flags, and
+    /// nothing on the stage.
+    fn reset(&mut self) {
+        let seed = self.vm.random() as u32;
+        self.vm = Machine::new(self.vm.library().clone(), seed);
+        for (i, f) in self.vm.flags.iter_mut().enumerate() {
+            *f = self.engine.system.flag(i);
+        }
+        let e = &mut self.engine;
+        e.replaying = false;
+        e.stop_all();
+        e.music = None;
+        e.sound = None;
+        e.message = None;
+        e.window_shown = false;
+        e.wipe = None;
+        e.stage = Stage::default();
+        e.shown = Stage::default();
+        e.repaint();
+        e.chapter.clear();
+        e.history.clear();
+        e.event = None;
+    }
+
+    /// Starts `scene` from the state its save kept.
+    fn replay(&mut self, scene: &Scene) -> Result<(), String> {
+        let seed = self.vm.random() as u32;
+        self.replay_from(
+            scene.snapshot(seed),
+            scene.stage(),
+            scene.track(),
+            scene.title.to_string(),
+        )
+    }
+
+    /// Starts a replay from `vm`, with `stage` shown and `music` playing.
+    fn replay_from(
+        &mut self,
+        vm: Snapshot,
+        stage: Stage,
+        music: Option<i32>,
+        chapter: String,
+    ) -> Result<(), String> {
+        let save = SaveFile {
+            version: SAVE_VERSION,
+            vm,
+            shown: stage.clone(),
+            stage,
+            music: music.map(|t| (t, true)),
+            sound: None,
+            text_mode: 0,
+            speaker: String::new(),
+            chapter,
+            history: Vec::new(),
+        };
+        self.restore(save)?;
+        self.engine.replaying = true;
+        Ok(())
+    }
+
     fn restore(&mut self, save: SaveFile) -> Result<(), String> {
         self.vm.restore(&save.vm)?;
         let e = &mut self.engine;
@@ -1520,6 +1662,9 @@ impl Session for Game {
     }
 
     fn start(&mut self, start: Start) -> Result<(), String> {
+        if self.engine.replaying {
+            self.reset();
+        }
         match start {
             Start::NewGame => {
                 self.boot(MAIN);
@@ -1530,7 +1675,14 @@ impl Session for Game {
                 self.boot(START);
                 Ok(())
             }
-            Start::Scene(id) => Err(format!("{id}: scene replay is not available yet")),
+            Start::Scene(id) if id == OPENING => {
+                let seed = self.vm.random() as u32;
+                self.replay_from(scenes::opening(seed), Stage::default(), None, String::new())
+            }
+            Start::Scene(id) => {
+                let scene = Scene::find(&id).ok_or_else(|| format!("no scene {id}"))?;
+                self.replay(scene)
+            }
         }
     }
 
@@ -1634,6 +1786,26 @@ impl Session for Game {
 
     fn set_auto(&mut self, auto: bool) {
         self.engine.auto = auto;
+    }
+
+    fn scenes(&mut self) -> Vec<ReplayScene> {
+        let library = self.vm.library().clone();
+        // The opening first, as in the other games.
+        let opening = ReplayScene {
+            id: OPENING.into(),
+            title: String::new(),
+            group: "オープニング".into(),
+            unlocked: true,
+        };
+        let scenes = SCENES.iter().map(|s| ReplayScene {
+            id: s.id(),
+            title: s.title.to_string(),
+            group: s.group.to_string(),
+            unlocked: s
+                .first_message(&library)
+                .is_some_and(|k| self.engine.read.is_read(k)),
+        });
+        std::iter::once(opening).chain(scenes).collect()
     }
 }
 

@@ -85,6 +85,11 @@ impl Assets {
         self.graphic.read(&entry).ok()
     }
 
+    /// The bytes of `name` in the graphic pack.
+    pub fn data(&mut self, name: &str) -> Option<Vec<u8>> {
+        self.read(name)
+    }
+
     /// Picture `name` (`.evd`, `.img` or `.chd`, by its extension).
     pub fn picture(&mut self, name: &str) -> Option<Placed> {
         let key = name.to_ascii_lowercase();

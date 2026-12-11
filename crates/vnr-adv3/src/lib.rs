@@ -10,6 +10,8 @@ pub mod game;
 pub mod ini;
 pub mod map;
 pub mod message;
+pub mod scenes;
+pub mod snow;
 pub mod stage;
 pub mod system;
 pub mod text;

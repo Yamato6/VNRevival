@@ -281,7 +281,10 @@ fn skipping_stops_at_unread_text() {
     };
     let saves = std::env::temp_dir().join(format!("vnr-adv3-read-play-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&saves);
-    // Nothing read: skipping stops at once.
+    // Nothing read, whatever the install's SAVE folder has: skipping
+    // stops at once.
+    std::fs::create_dir_all(&saves).unwrap();
+    std::fs::write(saves.join("read.json"), "[]").unwrap();
     let mut p = new_game(&dir, &saves);
     p.skip(600);
     let first = p.game.history().len();
@@ -350,4 +353,97 @@ fn reads_the_mouths() {
                 .unwrap();
         }
     }
+}
+
+#[test]
+fn replays_every_scene() {
+    let Some(dir) = game_dir() else {
+        eprintln!("ADV3_GAME_DIR not set, skipping");
+        return;
+    };
+    let saves = std::env::temp_dir().join(format!("vnr-adv3-scenes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&saves);
+    let mut game = Game::new(&dir, "Snow Radish Vacation".into()).unwrap();
+    game.set_saves_dir(Some(saves.clone()));
+    game.apply(&vnr_core::Settings {
+        skip_unread: true,
+        ..Default::default()
+    });
+    let mut p = player(game);
+    let scenes = p.game.scenes();
+    assert_eq!(scenes.len(), 23);
+    assert_eq!(scenes[0].id, "opening");
+    let scenes = &scenes[1..];
+    let open = scenes.iter().filter(|s| s.unlocked).count();
+    eprintln!("{open} scenes unlocked by the original's read marks");
+    for scene in scenes {
+        p.game.start(Start::Scene(scene.id.clone())).unwrap();
+        p.idle(30);
+        p.shot(&format!("10-{}.png", scene.id));
+        p.step(&[InputEvent::KeyDown(Key::Control)]);
+        let mut ended = None;
+        for frame in 0..30_000 {
+            if p.game.on_choice() {
+                p.step(&[InputEvent::KeyDown(Key::Char('a'))]);
+                p.step(&[InputEvent::KeyDown(Key::Enter)]);
+            }
+            if p.step(&[]) == SessionEvent::ToMenu {
+                ended = Some(frame);
+                break;
+            }
+        }
+        p.step(&[InputEvent::KeyUp(Key::Control)]);
+        let lines = p.game.history().len();
+        eprintln!(
+            "{} {} {}: {lines} lines, {ended:?}",
+            scene.id, scene.group, scene.title
+        );
+        assert!(ended.is_some(), "{} did not end", scene.id);
+        assert!(lines > 10, "{} is too short", scene.id);
+    }
+    // Replayed means read.
+    assert!(p.game.scenes().iter().all(|s| s.unlocked));
+    // A new game after the replays starts clean.
+    p.game.start(Start::NewGame).unwrap();
+    p.idle(10);
+    assert!(p.game.history().is_empty());
+    drop(p);
+    let _ = std::fs::remove_dir_all(&saves);
+}
+
+#[test]
+fn replays_the_opening() {
+    let Some(dir) = game_dir() else {
+        eprintln!("ADV3_GAME_DIR not set, skipping");
+        return;
+    };
+    let game = Game::new(&dir, "Snow Radish Vacation".into()).unwrap();
+    let mut p = player(game);
+    p.game.start(Start::Scene("opening".into())).unwrap();
+    // The snow lasts 600 ticks of 48 ms; the fade to the logo begins at
+    // tick 300 (17.3 s) and the logo stays from 360 to 450.
+    let mut ended = None;
+    for frame in 0..60 * 40 {
+        if [600, 1200, 1400, 1800].contains(&frame) {
+            p.shot(&format!("20-opening-{frame}.png"));
+        }
+        if p.step(&[]) == SessionEvent::ToMenu {
+            ended = Some(frame);
+            break;
+        }
+    }
+    let ended = ended.expect("the opening did not end");
+    assert!(ended > 60 * 28, "the snow ended after {ended} frames");
+    // A click ends the snow at once.
+    p.game.start(Start::Scene("opening".into())).unwrap();
+    p.idle(400);
+    p.click(400, 300);
+    let mut left = false;
+    for _ in 0..600 {
+        if p.step(&[]) == SessionEvent::ToMenu {
+            left = true;
+            break;
+        }
+    }
+    assert!(left, "a click did not end the snow");
 }
