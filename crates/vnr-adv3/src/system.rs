@@ -14,6 +14,12 @@
 //!
 //! VNRevival keeps them in the save folder (`read.json`, `chosen.json`,
 //! `system.sav`), imported from the original's files the first time.
+//!
+//! The original's gallery never marks a picture (its table names files
+//! the game does not have) and it keeps no record of the music; VNRevival
+//! keeps its own: the event pictures shown ([`SeenPictures`],
+//! `pictures.json`) and the tracks played (`music.json`, ADV2's
+//! `HeardTracks`).
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -112,9 +118,63 @@ fn parse_read(bytes: &[u8]) -> BTreeSet<(u16, u16)> {
         .collect()
 }
 
+/// Event pictures shown in any playthrough, by name (upper case, no
+/// extension), kept as a JSON list.
+#[derive(Debug, Default)]
+pub struct SeenPictures {
+    seen: BTreeSet<String>,
+    path: Option<PathBuf>,
+}
+
+impl SeenPictures {
+    /// Reads `path`; empty if it is missing or unreadable.
+    pub fn open(path: PathBuf) -> Self {
+        let seen = fs::read(&path)
+            .ok()
+            .and_then(|data| serde_json::from_slice(&data).ok())
+            .unwrap_or_default();
+        Self {
+            seen,
+            path: Some(path),
+        }
+    }
+
+    pub fn seen(&self, name: &str) -> bool {
+        self.seen.contains(&name.to_ascii_uppercase())
+    }
+
+    /// Records a picture; written at once when it is new.
+    pub fn see(&mut self, name: &str) -> io::Result<()> {
+        if !self.seen.insert(name.to_ascii_uppercase()) {
+            return Ok(());
+        }
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let json = serde_json::to_vec(&self.seen).map_err(io::Error::other)?;
+        fs::write(path, json)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_seen_are_kept() {
+        let dir = std::env::temp_dir().join(format!("vnr-adv3-seen-{}", std::process::id()));
+        let path = dir.join("pictures.json");
+        let mut seen = SeenPictures::open(path.clone());
+        seen.see("EV01NNa").unwrap();
+        assert!(seen.seen("ev01nna"));
+        let again = SeenPictures::open(path);
+        assert!(again.seen("EV01NNa"));
+        assert!(!again.seen("EV01NNb"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn imports_the_original_then_keeps_its_own() {

@@ -6,6 +6,7 @@
 
 pub mod assets;
 pub mod choice;
+pub mod gallery;
 pub mod game;
 pub mod ini;
 pub mod map;

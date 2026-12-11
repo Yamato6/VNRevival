@@ -21,23 +21,24 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use vnr_adv2::character::{MOUTH_PERIOD, MOUTH_WINDOW, mouth_frame};
-use vnr_adv2::system::{ChosenOptions, SystemData};
+use vnr_adv2::system::{ChosenOptions, HeardTracks, SystemData};
 use vnr_adv2::transition::Effect;
 use vnr_core::{
-    BackendError, Canvas, Color, Ducking, FPS, FontFamily, Frame, HistoryEntry, InputEvent, Key,
-    Mixer, MouseButton, ReplayScene, SaveData, Session, SessionEvent, Settings as PlayerSettings,
-    Start,
+    BackendError, Canvas, Clip, Color, Ducking, FPS, FontFamily, Frame, GalleryEntry, HistoryEntry,
+    InputEvent, Key, Mixer, MouseButton, ReplayScene, SaveData, Session, SessionEvent,
+    Settings as PlayerSettings, Sprite, Start, Track,
 };
 
 use crate::assets::{Assets, Placed};
 use crate::choice::{self, Kind};
+use crate::gallery;
 use crate::ini::Ini;
 use crate::map::{self, MapView};
 use crate::message::{self, Message, State};
 use crate::scenes::{self, OPENING, SCENES, Scene};
 use crate::snow::{self, Snow};
 use crate::stage::{self, Op, Stage};
-use crate::system::ReadMessages;
+use crate::system::{ReadMessages, SeenPictures};
 use crate::title::TitleView;
 use crate::vm::{Flow, Host, KIND_STRING, KIND_VARIABLE, Machine, Snapshot, Stop, kind};
 use crate::window::{self, Button, Fonts, Skin};
@@ -160,6 +161,9 @@ pub struct Engine {
     /// Replaying a scene of the extras: it ends where its section does,
     /// and nothing global is kept.
     replaying: bool,
+    /// Event pictures shown and music played, for the extras.
+    seen: SeenPictures,
+    heard: HeardTracks,
     /// The opening's snow while it falls, the ticks it has run and the
     /// frame it began.
     snow: Option<(Snow, u64, u64)>,
@@ -254,6 +258,9 @@ impl Engine {
     /// `bgm_play_track`: `sr%03d.ADPS`, looping unless `looping` is 0.
     fn play_music(&mut self, track: i32, looping: bool) {
         self.music = Some((track, looping));
+        if let Err(e) = self.heard.hear(track) {
+            eprintln!("could not save the music heard: {e}");
+        }
         let clip = self.assets.sound(&format!("sr{track:03}"), looping);
         self.play(CHANNEL_MUSIC, clip);
     }
@@ -791,6 +798,11 @@ impl Host for Engine {
             0x30 => {
                 let name = strings(vm, args).pop().unwrap_or_default();
                 if !name.is_empty() {
+                    if name.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("EV"))
+                        && let Err(e) = self.seen.see(&name)
+                    {
+                        eprintln!("could not save the pictures seen: {e}");
+                    }
                     self.stage.event(&name);
                 }
             }
@@ -965,6 +977,9 @@ pub struct Game {
     title: String,
     vm: Machine,
     engine: Engine,
+    /// The gallery's pictures and the music tracks, once listed.
+    pictures: Option<Vec<Vec<String>>>,
+    tracks: Option<Vec<i32>>,
 }
 
 impl Game {
@@ -984,6 +999,8 @@ impl Game {
             ReadMessages::open(dir.join("read.json"), original("SAVERD.SAV").as_deref());
         self.engine.chosen =
             ChosenOptions::open(dir.join("chosen.json"), original("SAVESW.SAV").as_deref());
+        self.engine.seen = SeenPictures::open(dir.join("pictures.json"));
+        self.engine.heard = HeardTracks::open(dir.join("music.json"));
         for (i, f) in self.vm.flags.iter_mut().enumerate() {
             *f = self.engine.system.flag(i);
         }
@@ -1023,6 +1040,8 @@ impl Game {
             event: None,
             original_title: false,
             replaying: false,
+            seen: SeenPictures::default(),
+            heard: HeardTracks::default(),
             snow: None,
             snow_art: None,
             saves_dir: None,
@@ -1063,6 +1082,8 @@ impl Game {
             title,
             vm: Machine::new(library, seed),
             engine,
+            pictures: None,
+            tracks: None,
         })
     }
 
@@ -1544,6 +1565,12 @@ impl Game {
         }
     }
 
+    /// The gallery's pictures, listed from the pack the first time.
+    fn gallery_pictures(&mut self) -> &Vec<Vec<String>> {
+        self.pictures
+            .get_or_insert_with(|| gallery::pictures(&self.engine.assets.picture_names()))
+    }
+
     /// After a replay: the machine as at start-up with the kept flags, and
     /// nothing on the stage.
     fn reset(&mut self) {
@@ -1786,6 +1813,59 @@ impl Session for Game {
 
     fn set_auto(&mut self, auto: bool) {
         self.engine.auto = auto;
+    }
+
+    fn gallery(&mut self) -> Vec<GalleryEntry> {
+        self.gallery_pictures();
+        let seen = &self.engine.seen;
+        (self.pictures.iter().flatten())
+            .map(|variants| GalleryEntry {
+                variants: variants.iter().map(|n| seen.seen(n)).collect(),
+            })
+            .collect()
+    }
+
+    fn gallery_thumbnail(&mut self, index: usize) -> Option<Arc<Sprite>> {
+        self.gallery_picture(index, 0)
+    }
+
+    fn gallery_picture(&mut self, index: usize, variant: usize) -> Option<Arc<Sprite>> {
+        let name = self.gallery_pictures().get(index)?.get(variant)?.clone();
+        let p = self.engine.assets.picture(&format!("{name}.evd"))?;
+        if (p.x, p.y) == (0, 0) && p.sprite.width == stage::WIDTH {
+            return Some(p.sprite);
+        }
+        // Cut to what it covers: put it back on the screen.
+        let mut canvas = Canvas::new(stage::WIDTH, stage::HEIGHT);
+        canvas.clear(Color::BLACK);
+        canvas.draw(&p.sprite, p.x, p.y, 255);
+        Some(Arc::new(Sprite::from_rgba(
+            stage::WIDTH,
+            stage::HEIGHT,
+            canvas.rgba().to_vec(),
+        )))
+    }
+
+    fn tracks(&mut self) -> Vec<Track> {
+        let tracks = self
+            .tracks
+            .get_or_insert_with(|| gallery::tracks(&self.engine.assets.sound_names()));
+        tracks
+            .iter()
+            .enumerate()
+            .map(|(i, &n)| Track {
+                title: format!("Track {:02}", i + 1),
+                heard: self.engine.heard.heard(n),
+            })
+            .collect()
+    }
+
+    fn track(&mut self, index: usize) -> Option<Arc<Clip>> {
+        if self.tracks.is_none() {
+            self.tracks();
+        }
+        let n = *self.tracks.as_ref()?.get(index)?;
+        self.engine.assets.sound(&format!("sr{n:03}"), false)
     }
 
     fn scenes(&mut self) -> Vec<ReplayScene> {

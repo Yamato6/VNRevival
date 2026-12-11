@@ -403,6 +403,18 @@ fn replays_every_scene() {
     }
     // Replayed means read.
     assert!(p.game.scenes().iter().all(|s| s.unlocked));
+    // The replays showed pictures and played music for the extras.
+    let gallery = p.game.gallery();
+    let seen = gallery.iter().filter(|g| g.seen()).count();
+    eprintln!("gallery: {} pictures, {seen} seen", gallery.len());
+    assert_eq!(gallery.len(), 24);
+    assert!(seen > 10);
+    let picture = p.game.gallery_picture(0, 0).unwrap();
+    assert_eq!((picture.width, picture.height), (800, 600));
+    let tracks = p.game.tracks();
+    assert_eq!(tracks.len(), 10);
+    assert!(tracks.iter().any(|t| t.heard));
+    assert!(p.game.track(0).is_some());
     // A new game after the replays starts clean.
     p.game.start(Start::NewGame).unwrap();
     p.idle(10);

@@ -85,6 +85,23 @@ impl Assets {
         self.graphic.read(&entry).ok()
     }
 
+    /// The names in the graphic pack.
+    pub fn picture_names(&self) -> Vec<String> {
+        self.graphic
+            .entries()
+            .iter()
+            .map(|e| e.name.clone())
+            .collect()
+    }
+
+    /// The names in the sound pack.
+    pub fn sound_names(&self) -> Vec<String> {
+        self.sound
+            .as_ref()
+            .map(|p| p.entries().iter().map(|e| e.name.clone()).collect())
+            .unwrap_or_default()
+    }
+
     /// The bytes of `name` in the graphic pack.
     pub fn data(&mut self, name: &str) -> Option<Vec<u8>> {
         self.read(name)
