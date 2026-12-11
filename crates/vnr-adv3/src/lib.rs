@@ -8,6 +8,7 @@ pub mod assets;
 pub mod choice;
 pub mod gallery;
 pub mod game;
+pub mod history;
 pub mod ini;
 pub mod map;
 pub mod message;

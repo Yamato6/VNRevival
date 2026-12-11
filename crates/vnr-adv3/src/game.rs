@@ -32,10 +32,11 @@ use vnr_core::{
 use crate::assets::{Assets, Placed};
 use crate::choice::{self, Kind};
 use crate::gallery;
+use crate::history;
 use crate::ini::Ini;
 use crate::map::{self, MapView};
 use crate::message::{self, Message, State};
-use crate::scenes::{self, OPENING, SCENES, Scene};
+use crate::scenes::{self, ENDING, OPENING, SCENES, Scene};
 use crate::snow::{self, Snow};
 use crate::stage::{self, Op, Stage};
 use crate::system::{ReadMessages, SeenPictures};
@@ -113,7 +114,8 @@ enum Mode {
     Title { target: Option<u32>, pause: u64 },
     /// `sys 40`: until the transition is over.
     Transition,
-    /// `sys dd`: the opening's snow, until it ends or a click.
+    /// `sys dd`, `df`: the snow of the opening or the staff roll, until
+    /// it ends or a click.
     Snow,
     /// The interface has a screen of its own open (load, extras).
     Paused,
@@ -125,6 +127,9 @@ struct Entry {
     speaker: Option<String>,
     text: String,
     voice: Option<String>,
+    /// Text mode (`sys 05`), for the style of the game's history.
+    #[serde(default)]
+    mode: i32,
 }
 
 /// What a save keeps.
@@ -161,13 +166,18 @@ pub struct Engine {
     /// Replaying a scene of the extras: it ends where its section does,
     /// and nothing global is kept.
     replaying: bool,
+    /// The game's own history screen while it is open, with its lines,
+    /// and its pictures once loaded.
+    history_view: Option<(history::View, Vec<history::Line>)>,
+    history_art: Option<history::Art>,
     /// Event pictures shown and music played, for the extras.
     seen: SeenPictures,
     heard: HeardTracks,
-    /// The opening's snow while it falls, the ticks it has run and the
+    /// The snow while it falls, what it is drawn with, the ticks it has
+    /// run and the frame it began; the art of each plan once loaded.
     /// frame it began.
-    snow: Option<(Snow, u64, u64)>,
-    snow_art: Option<Arc<snow::Art>>,
+    snow: Option<(Snow, Arc<snow::Art>, u64, u64)>,
+    snow_arts: Vec<(&'static str, Arc<snow::Art>)>,
     /// Where VNRevival keeps the saves (the title shows "Load" if any).
     saves_dir: Option<PathBuf>,
 
@@ -394,6 +404,7 @@ impl Engine {
             speaker: (!speaker.is_empty()).then(|| strip_brackets(&speaker)),
             text: plain,
             voice: voice.clone(),
+            mode: self.text_mode,
         });
         if self.history.len() > HISTORY_LIMIT {
             self.history.remove(0);
@@ -648,16 +659,22 @@ impl Engine {
 
     /// Copies the flags into what is kept across playthroughs and writes
     /// it if they changed (the title menu does, `FUN_004185f7`).
-    /// `sys dd`: the snow begins over what is shown.
-    fn start_snow(&mut self, vm: &mut Machine) -> Flow {
+    /// `sys dd`, `df`: the snow begins over what is shown.
+    fn start_snow(&mut self, vm: &mut Machine, plan: snow::Plan) -> Flow {
         if self.skipping {
             return Flow::Continue;
         }
-        if self.snow_art.is_none() {
-            self.snow_art = Some(snow::Art::load(&mut self.assets));
-        }
+        let key = plan.pictures[0];
+        let art = match self.snow_arts.iter().find(|(k, _)| *k == key) {
+            Some((_, art)) => art.clone(),
+            None => {
+                let art = snow::Art::load(&mut self.assets, &plan);
+                self.snow_arts.push((key, art.clone()));
+                art
+            }
+        };
         self.window_shown = false;
-        self.snow = Some((Snow::new(vm.random() as u32), 0, self.frame));
+        self.snow = Some((Snow::new(plan, vm.random() as u32), art, 0, self.frame));
         self.mode = Mode::Snow;
         Flow::Wait
     }
@@ -956,8 +973,9 @@ impl Host for Engine {
             0x04 => self.mark_read(args),
             0x13 | 0x14 | 0x15 | 0x1b | 0x1e | 0xe4 => {}
             // Sticker text and the extras' screens, not drawn yet.
-            0xdd => return self.start_snow(vm),
-            0x34 | 0xd0 | 0xdf => self.report(id),
+            0xdd => return self.start_snow(vm, snow::OPENING),
+            0xdf => return self.start_snow(vm, snow::STAFF_ROLL),
+            0x34 | 0xd0 => self.report(id),
             _ => self.report(id),
         }
         Flow::Continue
@@ -1040,10 +1058,12 @@ impl Game {
             event: None,
             original_title: false,
             replaying: false,
+            history_view: None,
+            history_art: None,
             seen: SeenPictures::default(),
             heard: HeardTracks::default(),
             snow: None,
-            snow_art: None,
+            snow_arts: Vec::new(),
             saves_dir: None,
             stage: Stage::default(),
             shown: Stage::default(),
@@ -1393,15 +1413,14 @@ impl Game {
                 }
             }
             Mode::Snow => {
-                let (Some((snow, ticks, began)), Some(art)) = (e.snow.as_mut(), e.snow_art.clone())
-                else {
+                let Some((snow, art, ticks, began)) = e.snow.as_mut() else {
                     self.resume();
                     return;
                 };
-                let due = (e.frame - *began) * 1000 / FPS as u64 / snow::TICK_MS;
-                let mut voice = false;
+                let due = (e.frame - *began) * 1000 / FPS as u64 / snow.plan.tick_ms;
+                let mut voice = None;
                 while *ticks < due && !snow.done {
-                    voice |= snow.step(&art);
+                    voice = voice.or(snow.step(art));
                     *ticks += 1;
                 }
                 if snow.done || click || skip {
@@ -1409,8 +1428,8 @@ impl Game {
                     e.snow = None;
                     e.stop(CHANNEL_VOICE);
                     self.resume();
-                } else if voice {
-                    let clip = e.assets.voice(snow::VOICE);
+                } else if let Some(voice) = voice {
+                    let clip = e.assets.voice(voice);
                     e.play(CHANNEL_VOICE, clip);
                 }
             }
@@ -1496,7 +1515,7 @@ impl Game {
 
     fn draw(&mut self, canvas: &mut Canvas) {
         let e = &mut self.engine;
-        if let (Mode::Snow, Some((snow, ..)), Some(art)) = (&e.mode, &e.snow, &e.snow_art) {
+        if let (Mode::Snow, Some((snow, art, ..))) = (&e.mode, &e.snow) {
             snow.draw(canvas, &e.shown_canvas, art);
             return;
         }
@@ -1563,6 +1582,91 @@ impl Game {
             chapter: e.chapter.clone(),
             history: e.history.clone(),
         }
+    }
+
+    /// Input while the history screen is open.
+    fn history_input(&mut self, frame: &Frame<'_>) {
+        use history::Action;
+        let e = &mut self.engine;
+        let Some((view, lines)) = e.history_view.as_mut() else {
+            return;
+        };
+        let mut actions = Vec::new();
+        for event in frame.input {
+            let action = match event {
+                InputEvent::MouseMove { x, y } => {
+                    view.hover = e.history_art.as_ref().and_then(|a| a.button_at(*x, *y));
+                    None
+                }
+                InputEvent::MouseDown {
+                    button: MouseButton::Left,
+                    x,
+                    y,
+                } => match e.history_art.as_ref().and_then(|a| a.button_at(*x, *y)) {
+                    Some(b) => Some(b.action()),
+                    None => view.entry_at(&mut e.fonts, &e.ini, lines, *y).map(|i| {
+                        if i == view.at {
+                            Action::Voice
+                        } else {
+                            Action::Show(i)
+                        }
+                    }),
+                },
+                InputEvent::MouseDown {
+                    button: MouseButton::Right,
+                    ..
+                } => Some(Action::Close),
+                InputEvent::Wheel(n) if *n > 0 => Some(Action::Move(-1)),
+                InputEvent::Wheel(n) if *n < 0 => Some(Action::Move(1)),
+                InputEvent::KeyDown(Key::Up) => Some(Action::Move(-1)),
+                InputEvent::KeyDown(Key::Down) => Some(Action::Move(1)),
+                InputEvent::KeyDown(Key::PageUp) => Some(Action::Move(-4)),
+                InputEvent::KeyDown(Key::PageDown) => Some(Action::Move(4)),
+                InputEvent::KeyDown(Key::Enter) => Some(Action::Voice),
+                InputEvent::KeyDown(Key::Escape | Key::Backspace | Key::Space) => {
+                    Some(Action::Close)
+                }
+                _ => None,
+            };
+            actions.extend(action);
+        }
+        for action in actions {
+            let Some((view, lines)) = e.history_view.as_mut() else {
+                return;
+            };
+            match action {
+                Action::Move(n) => {
+                    if !view.step(n, lines.len()) {
+                        e.history_view = None;
+                    }
+                }
+                Action::Show(i) => view.at = i,
+                Action::Voice => {
+                    if let Some(voice) = lines.get(view.at).and_then(|l| l.voice.clone()) {
+                        let clip = e.assets.voice(&voice);
+                        e.play(CHANNEL_VOICE, clip);
+                    }
+                }
+                Action::Close => e.history_view = None,
+            }
+        }
+    }
+
+    fn draw_history(&mut self, canvas: &mut Canvas) {
+        let e = &mut self.engine;
+        let (Some((view, lines)), Some(art)) = (e.history_view.as_mut(), e.history_art.as_ref())
+        else {
+            return;
+        };
+        view.draw(
+            canvas,
+            &e.shown_canvas,
+            &mut e.fonts,
+            &e.ini,
+            lines,
+            art,
+            e.player.high_contrast,
+        );
     }
 
     /// The gallery's pictures, listed from the pack the first time.
@@ -1702,9 +1806,15 @@ impl Session for Game {
                 self.boot(START);
                 Ok(())
             }
-            Start::Scene(id) if id == OPENING => {
+            Start::Scene(id) if id == OPENING || id == ENDING => {
+                let script = if id == OPENING {
+                    "start.obj"
+                } else {
+                    "end.obj"
+                };
                 let seed = self.vm.random() as u32;
-                self.replay_from(scenes::opening(seed), Stage::default(), None, String::new())
+                let vm = scenes::from_start(script, seed);
+                self.replay_from(vm, Stage::default(), None, String::new())
             }
             Start::Scene(id) => {
                 let scene = Scene::find(&id).ok_or_else(|| format!("no scene {id}"))?;
@@ -1733,12 +1843,40 @@ impl Session for Game {
                 self.engine.play_sound(&name, true);
             }
         }
+        if self.engine.history_view.is_some() {
+            self.history_input(frame);
+            self.draw_history(frame.canvas);
+            return SessionEvent::Continue;
+        }
         self.input(frame);
         self.tick();
         self.run();
         self.move_mouths();
         self.draw(frame.canvas);
         self.engine.event.take().unwrap_or(SessionEvent::Continue)
+    }
+
+    fn open_history(&mut self) -> bool {
+        let e = &mut self.engine;
+        let at_text = matches!(e.mode, Mode::Message | Mode::Choice { .. });
+        if !at_text || e.history.is_empty() || e.player.high_contrast {
+            return false;
+        }
+        if e.history_art.is_none() {
+            e.history_art = Some(history::Art::load(&mut e.assets));
+        }
+        let lines: Vec<history::Line> = e
+            .history
+            .iter()
+            .map(|h| history::Line {
+                name: h.speaker.as_ref().map(|s| format!("【{s}】")),
+                text: h.text.clone(),
+                mode: h.mode,
+                voice: h.voice.clone(),
+            })
+            .collect();
+        e.history_view = Some((history::View::new(lines.len()), lines));
+        true
     }
 
     fn can_save(&self) -> bool {
@@ -1885,7 +2023,19 @@ impl Session for Game {
                 .first_message(&library)
                 .is_some_and(|k| self.engine.read.is_read(k)),
         });
-        std::iter::once(opening).chain(scenes).collect()
+        // The staff roll last, once the game was finished.
+        let finished = self.vm.flags[usize::from(TITLE_FINISHED_FLAG)] != 0
+            || self.engine.system.flag(usize::from(TITLE_FINISHED_FLAG)) != 0;
+        let ending = ReplayScene {
+            id: ENDING.into(),
+            title: String::new(),
+            group: "エンディング".into(),
+            unlocked: finished,
+        };
+        std::iter::once(opening)
+            .chain(scenes)
+            .chain(std::iter::once(ending))
+            .collect()
     }
 }
 

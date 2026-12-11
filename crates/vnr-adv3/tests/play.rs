@@ -371,9 +371,10 @@ fn replays_every_scene() {
     });
     let mut p = player(game);
     let scenes = p.game.scenes();
-    assert_eq!(scenes.len(), 23);
+    assert_eq!(scenes.len(), 24);
     assert_eq!(scenes[0].id, "opening");
-    let scenes = &scenes[1..];
+    assert_eq!(scenes[23].id, "ending");
+    let scenes = &scenes[1..23];
     let open = scenes.iter().filter(|s| s.unlocked).count();
     eprintln!("{open} scenes unlocked by the original's read marks");
     for scene in scenes {
@@ -402,7 +403,7 @@ fn replays_every_scene() {
         assert!(lines > 10, "{} is too short", scene.id);
     }
     // Replayed means read.
-    assert!(p.game.scenes().iter().all(|s| s.unlocked));
+    assert!(p.game.scenes()[..23].iter().all(|s| s.unlocked));
     // The replays showed pictures and played music for the extras.
     let gallery = p.game.gallery();
     let seen = gallery.iter().filter(|g| g.seen()).count();
@@ -458,4 +459,69 @@ fn replays_the_opening() {
         }
     }
     assert!(left, "a click did not end the snow");
+}
+
+#[test]
+fn replays_the_staff_roll() {
+    let Some(dir) = game_dir() else {
+        eprintln!("ADV3_GAME_DIR not set, skipping");
+        return;
+    };
+    let game = Game::new(&dir, "Snow Radish Vacation".into()).unwrap();
+    let mut p = player(game);
+    p.game.start(Start::Scene("ending".into())).unwrap();
+    // 60 periods of 30 ticks of 52 ms: 93.6 s; each credit fades in over
+    // 25 ticks and stays from tick 25 to 90 of its 120.
+    let mut ended = None;
+    for frame in 0..60 * 110 {
+        if [600, 1000, 3000].contains(&frame) {
+            p.shot(&format!("30-staff-{frame}.png"));
+        }
+        if p.step(&[]) == SessionEvent::ToMenu {
+            ended = Some(frame);
+            break;
+        }
+    }
+    let ended = ended.expect("the staff roll did not end");
+    assert!(ended > 60 * 93, "the staff roll ended after {ended} frames");
+}
+
+#[test]
+fn shows_the_games_own_history() {
+    let Some(dir) = game_dir() else {
+        eprintln!("ADV3_GAME_DIR not set, skipping");
+        return;
+    };
+    let mut game = Game::new(&dir, "Snow Radish Vacation".into()).unwrap();
+    game.start(Start::NewGame).unwrap();
+    let mut p = player(game);
+    p.idle(120);
+    p.click(400, 300);
+    p.idle(120);
+    for _ in 0..25 {
+        if p.game.on_choice() {
+            p.step(&[InputEvent::KeyDown(Key::Char('a'))]);
+            p.step(&[InputEvent::KeyDown(Key::Enter)]);
+        }
+        p.click(100, 470);
+        p.idle(40);
+    }
+    let lines = p.game.history().len();
+    assert!(lines > 10);
+    assert!(p.game.open_history());
+    p.step(&[InputEvent::MouseMove { x: 772, y: 192 }]);
+    p.shot("40-history.png");
+    for _ in 0..3 {
+        p.step(&[InputEvent::KeyDown(Key::Up)]);
+    }
+    p.step(&[]);
+    p.shot("41-history-back.png");
+    // On past the last entry closes it; the game goes on.
+    for _ in 0..5 {
+        p.step(&[InputEvent::KeyDown(Key::Down)]);
+    }
+    p.idle(2);
+    p.click(100, 470);
+    p.idle(60);
+    assert!(p.game.history().len() > lines, "the game did not go on");
 }

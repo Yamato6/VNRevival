@@ -8,7 +8,9 @@
 //! scene mark, a script change, the map or the title.
 //!
 //! The opening comes first in the list, as in the other games: `start.obj`
-//! from its start (the snow of `sys dd`) up to the title menu.
+//! from its start (the snow of `sys dd`) up to the title menu. The ending
+//! comes last once the game was finished: `end.obj`, the staff roll of
+//! `sys df`, up to its jump back to `start.obj`.
 
 mod data;
 
@@ -20,10 +22,13 @@ use crate::vm::{Library, Place, Snapshot};
 /// What [`vnr_core::Start::Scene`] takes for the opening.
 pub const OPENING: &str = "opening";
 
-/// The machine at the start of the opening.
-pub fn opening(seed: u32) -> Snapshot {
+/// What [`vnr_core::Start::Scene`] takes for the ending.
+pub const ENDING: &str = "ending";
+
+/// The machine at the start of `script`.
+pub fn from_start(script: &str, seed: u32) -> Snapshot {
     Snapshot {
-        main: "start.obj".to_string(),
+        main: script.to_string(),
         pc: 0,
         place: Some(Place::Main),
         slots: Vec::new(),
