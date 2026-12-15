@@ -140,9 +140,9 @@ const TEXTS: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "settings.unlock_all",
-        "Unlock all extras",
-        "Desbloquear todos los extras",
-        "おまけをすべて開放",
+        "Unlock this game's extras",
+        "Desbloquear los extras de este juego",
+        "このゲームのおまけをすべて開放",
     ),
     (
         "settings.master",

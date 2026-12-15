@@ -38,7 +38,7 @@ pub use session::{
     GalleryEntry, GameOption, HistoryEntry, Pointer, ReplayScene, SaveData, Session, SessionEvent,
     Start, Track,
 };
-pub use settings::{Outline, Settings, Upscale};
+pub use settings::{GameSettings, Outline, Settings, Upscale};
 pub use text::{Font, FontChoice, FontFamily, TextStyle};
 
 use std::error::Error;

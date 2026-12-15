@@ -91,17 +91,18 @@ Every game opens on VNRevival's main menu:
 If you prefer the game's own title screen, set *System → At start* to
 the game's title. Its buttons then work as in the original: "Load"
 appears once there is a save and opens VNRevival's load screen, and
-"Extra" appears once the original would show it (or with *Unlock all
-extras*) and opens VNRevival's extras. The title has several styles,
+"Extra" appears once the original would show it (or with *Unlock this
+game's extras*) and opens VNRevival's extras. The title has several styles,
 one per heroine: the game shows the one of the last ending you saw, and
 the arrows in the bottom right corner (or Left and Right) change it.
 You can pick the first style, the game's own and those of the heroines
-whose ending you have seen, or all of them with *Unlock all extras*.
+whose ending you have seen, or all of them with *Unlock this game's
+extras*.
 
 With the game's own title, *Main menu* in the pause menu goes back to
 that title, and the title's own Exit goes back to the library (so does
-*Change game* in the pause menu). In Large PonPon *Unlock all extras*
-also opens おまけ on the title, and the original's CG, music and H
+*Change game* in the pause menu). In Large PonPon *Unlock this game's
+extras* also opens おまけ on the title, and the original's CG, music and H
 scenes screens show everything. Snow Radish Vacation's title has no
 extras button in the original: open the pause menu over it and choose
 *Extras*.
@@ -401,8 +402,12 @@ history is VNRevival's.
 * **Scenes**: replay a scene you have reached. At its end you come back
   to the list.
 
-What you have not seen yet shows as "？". *System → Unlock all extras*
-opens everything. Progress made with the original program counts too:
+What you have not seen yet shows as "？". *System → Unlock this game's
+extras* opens everything in the game that is open; each game keeps its
+own choice. It only shows what is locked and writes nothing into the
+game's records: turn it off and the extras, and the title's buttons,
+are again as far as you have really played, including what you reached
+while it was on. A change shows on the game's own title at once. Progress made with the original program counts too:
 VNRevival reads its records the first time (for Pure Mail
 `SAVE\SAVEFL99.SAV`, and the options picked at choices from
 `SAVE\SAVESW99.SAV`; for Large PonPon the `SAVEDATA` folder; for
@@ -447,7 +452,8 @@ change tabs.
 * *Smooth movie blocks*: evens out the small steps along the block
   edges of the game's movies (seen in skies and other flat areas) and
   keeps real edges. Off by default.
-* *Unlock all extras*.
+* *Unlock this game's extras*: see [Extras](#extras). Shown only while
+  a game is open; each game keeps its own choice.
 
 **Sound**: master, music, sound effects and voices, and *Reduce hiss*:
 lowers the hiss of the game's compressed sound where it is quiet (ends
@@ -529,7 +535,8 @@ In that folder:
 * `settings.json`: your settings.
 * `library.json` and `covers/`: the library.
 * `saves/<game>/`: the saves of each game, plus what belongs to that game:
-  the names and the translation in use (`options.json`), what you have read (`read.json`), the music
+  VNRevival's settings for that game (`game-settings.json`: *Unlock this
+  game's extras*), the names and the translation in use (`options.json`), what you have read (`read.json`), the music
   heard (`music.json`) and the records the extras use (`system.sav`).
   For 果てしなく青い, `system.json` holds the bookmarks, the settings of its
   own screen, what you have read and the extras, as the original's

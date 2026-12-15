@@ -1373,6 +1373,15 @@ impl Engine {
         {
             eprintln!("could not save the game options: {e}");
         }
+        self.refresh_title();
+    }
+
+    /// Shows the title again as things stand now (its style, "Extra"),
+    /// if it is on screen.
+    fn refresh_title(&mut self) {
+        if !matches!(self.mode, Mode::Title { .. }) {
+            return;
+        }
         let menu = self.title_menu();
         self.stage_title(&menu);
         self.present(Effect::Fade, IMPLICIT_FADE_STEP);
@@ -3269,7 +3278,12 @@ impl Session for Game {
     }
 
     fn apply(&mut self, settings: &PlayerSettings) {
+        let unlocked = self.engine.player.unlock_all;
         self.engine.player = settings.clone();
+        // "Extra" and the styles follow "unlock all" at once.
+        if settings.unlock_all != unlocked {
+            self.engine.refresh_title();
+        }
         self.engine.apply_volumes();
         if let Some(movie) = &mut self.engine.movie {
             movie.set_clean(settings.clean_movies);
@@ -4221,6 +4235,25 @@ mod tests {
         assert_eq!(menu.variant, 'b');
         assert_eq!(GameOptions::load(&dir).title_style, Some(1));
         shoot(&game.engine.shown_canvas, "title-style-b");
+
+        // "Unlock all" turned off shows the title as the progress stands:
+        // no "Extra", the game's own style; on again, both come back.
+        let title = |game: &Game| match &game.engine.mode {
+            Mode::Title { menu, .. } => (menu.buttons.len(), menu.variant),
+            other => panic!("{other:?}"),
+        };
+        game.apply(&original_title());
+        assert_eq!(title(&game), (1, 'a'));
+        game.apply(&PlayerSettings {
+            unlock_all: true,
+            ..original_title()
+        });
+        assert_eq!(title(&game), (2, 'b'));
+        assert_eq!(GameOptions::load(&dir).title_style, Some(1));
+        while game.engine.transition.is_some() {
+            step(&mut game, &mixer, &mut canvas, number, &[]);
+            number += 1;
+        }
 
         // Now "Start" answers.
         step(&mut game, &mixer, &mut canvas, number, &press);

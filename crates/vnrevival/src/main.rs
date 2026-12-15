@@ -427,11 +427,9 @@ mod tests {
         let (info, session) = open(Path::new(&dir), &options).unwrap();
         // Show every extra, seen or not.
         std::fs::create_dir_all(scratch.join("data")).unwrap();
-        std::fs::write(
-            scratch.join("data/settings.json"),
-            r#"{"unlock_all": true}"#,
-        )
-        .unwrap();
+        vnr_core::GameSettings { unlock_all: true }
+            .store(&scratch.join("saves"))
+            .unwrap();
         let Ok(font) = vnr_core::shell::load_font(None) else {
             eprintln!("no font, skipping");
             return;
@@ -602,11 +600,9 @@ mod tests {
         let (info, session) = open(Path::new(&dir), &options).unwrap();
         assert_eq!(info.engine, "lpp");
         std::fs::create_dir_all(scratch.join("data")).unwrap();
-        std::fs::write(
-            scratch.join("data/settings.json"),
-            r#"{"unlock_all": true}"#,
-        )
-        .unwrap();
+        vnr_core::GameSettings { unlock_all: true }
+            .store(&scratch.join("saves"))
+            .unwrap();
         let Ok(font) = vnr_core::shell::load_font(None) else {
             eprintln!("no font, skipping");
             return;
@@ -710,11 +706,9 @@ mod tests {
         let (info, session) = open(Path::new(&dir), &options).unwrap();
         assert_eq!(info.engine, "tcd3");
         std::fs::create_dir_all(scratch.join("data")).unwrap();
-        std::fs::write(
-            scratch.join("data/settings.json"),
-            r#"{"unlock_all": true}"#,
-        )
-        .unwrap();
+        vnr_core::GameSettings { unlock_all: true }
+            .store(&scratch.join("saves"))
+            .unwrap();
         let Ok(font) = vnr_core::shell::load_font(None) else {
             eprintln!("no font, skipping");
             return;

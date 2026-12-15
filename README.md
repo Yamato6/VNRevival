@@ -89,7 +89,8 @@ Whatever the settings:
   text you have never read in any playthrough.
 * **Extras.** The CG gallery (with variants), the music room and scene
   replay fill in as you play. Progress made with the original program
-  counts too, or *Unlock all extras* opens everything.
+  counts too, or *Unlock this game's extras* opens everything (per game,
+  and without touching your real progress).
 * **Game options.** Pure Mail and Large PonPon ask for the hero's name at
   a new game, as the originals did, with Japanese input through your
   system's IME. Large PonPon's own options (PonPon mode, per-heroine

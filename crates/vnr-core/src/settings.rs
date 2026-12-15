@@ -1,5 +1,6 @@
 //! The player's settings, shared by every game: `settings.json` in the
-//! user data folder (see [`crate::user_data_dir`]).
+//! user data folder (see [`crate::user_data_dir`]). The few that belong
+//! to one game ([`GameSettings`]) live in that game's save folder.
 
 use std::fs;
 use std::io;
@@ -73,6 +74,9 @@ pub struct Settings {
     /// Smooth the block edges of the game's movies.
     pub clean_movies: bool,
     /// Show every picture, track and scene in the extras, seen or not.
+    /// Set for the open game only, from its [`GameSettings`]; never in
+    /// `settings.json` (a value left there by older versions is ignored).
+    #[serde(skip)]
     pub unlock_all: bool,
     pub master: u8,
     pub music: u8,
@@ -187,6 +191,36 @@ impl Settings {
     }
 }
 
+/// The settings of one game, kept in its save folder (next to its saves,
+/// so that every copy of the game has its own).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GameSettings {
+    /// See [`Settings::unlock_all`]. Only shows what is locked: nothing is
+    /// written into the game's data, so turning it off again leaves the
+    /// progress as it was really made.
+    pub unlock_all: bool,
+}
+
+impl GameSettings {
+    /// The file in the save folder.
+    pub const FILE: &str = "game-settings.json";
+
+    /// Reads the settings in `dir`; defaults if missing or unreadable.
+    pub fn load(dir: &Path) -> Self {
+        fs::read(dir.join(Self::FILE))
+            .ok()
+            .and_then(|data| serde_json::from_slice(&data).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn store(&self, dir: &Path) -> io::Result<()> {
+        fs::create_dir_all(dir)?;
+        let json = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
+        fs::write(dir.join(Self::FILE), json)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,7 +230,6 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("vnr-settings-{}", std::process::id()));
         let path = dir.join("settings.json");
         let settings = Settings {
-            unlock_all: true,
             music: 3,
             language: Language::Spanish,
             ..Settings::default()
@@ -215,8 +248,34 @@ mod tests {
         assert_eq!(partial.upscale, Upscale::Off);
         assert!(!partial.clean_audio && !partial.clean_movies);
         assert!(partial.wait_voice && !partial.skip_unread);
+        // "Unlock all" belongs to each game now: an old global value
+        // unlocks nothing and is not written back.
+        fs::write(&path, br#"{"unlock_all": true, "music": 2}"#).unwrap();
+        let old = Settings::load(&path);
+        assert_eq!((old.unlock_all, old.music), (false, 2));
+        let unlocked = Settings {
+            unlock_all: true,
+            ..old
+        };
+        unlocked.store(&path).unwrap();
+        assert!(
+            !String::from_utf8(fs::read(&path).unwrap())
+                .unwrap()
+                .contains("unlock_all")
+        );
         fs::remove_dir_all(dir).unwrap();
         assert_eq!(Settings::load(&path), Settings::default());
+    }
+
+    #[test]
+    fn game_settings_live_in_the_save_folder() {
+        let dir = std::env::temp_dir().join(format!("vnr-game-settings-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(GameSettings::load(&dir), GameSettings::default());
+        let unlocked = GameSettings { unlock_all: true };
+        unlocked.store(&dir).unwrap();
+        assert_eq!(GameSettings::load(&dir), unlocked);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

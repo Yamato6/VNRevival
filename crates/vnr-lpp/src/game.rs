@@ -1292,6 +1292,18 @@ pub struct Game {
     stager: Option<Machine>,
 }
 
+/// The scripts in which "unlock all" shows every kept flag as set (see
+/// [`Machine::reveal_in`]): the title enables おまけ from `f4000` and the
+/// extras screens show what the kept flags hold; scenes replayed from
+/// them run other scripts and read the real flags.
+fn revealed(unlock_all: bool) -> Vec<&'static str> {
+    if unlock_all {
+        vec![START, DEFINE, "CGMODE", "BGMMODE", "HMODE"]
+    } else {
+        Vec::new()
+    }
+}
+
 impl Game {
     pub fn new(
         root: &Path,
@@ -1483,6 +1495,7 @@ impl Game {
             let mut vm = defined_machine(&mut self.engine.assets, &config)?;
             vm.restore(&snapshot, &mut self.engine)?;
             vm.vars.config = config;
+            vm.reveal_in = revealed(self.engine.player.unlock_all);
             self.vm = vm;
         }
         Ok(())
@@ -1522,6 +1535,7 @@ impl Game {
     fn fresh_machine(&mut self) -> Result<Machine, String> {
         let config = self.engine.machine_config();
         let mut vm = defined_machine(&mut self.engine.assets, &config)?;
+        vm.reveal_in = revealed(self.engine.player.unlock_all);
         self.engine.global.apply(&mut vm.vars.flags);
         self.engine.global.apply_plays(&mut vm.vars.bytes);
         let seed = std::time::SystemTime::now()
@@ -2594,15 +2608,17 @@ impl Session for Game {
     }
 
     fn apply(&mut self, settings: &PlayerSettings) {
+        let unlocked = self.engine.player.unlock_all;
         self.engine.player = settings.clone();
-        // The title enables おまけ from `f4000` and the extras screens
-        // show what the kept flags hold; scenes replayed from them run
-        // other scripts and read the real flags.
-        self.vm.reveal_in = if settings.unlock_all {
-            vec![START, DEFINE, "CGMODE", "BGMMODE", "HMODE"]
-        } else {
-            Vec::new()
-        };
+        self.vm.reveal_in = revealed(settings.unlock_all);
+        // `START.OBJ` reads `f4000` before it shows the title: run it
+        // again, so that おまけ follows the change at once.
+        if settings.unlock_all != unlocked
+            && self.at_title()
+            && let Err(e) = self.boot(START)
+        {
+            eprintln!("could not show the title again: {e}");
+        }
         self.engine.apply_volumes();
         if self
             .engine
@@ -2812,6 +2828,47 @@ mod tests {
             }
         }
         panic!("not reached in {limit} frames: {:?}", game.engine.mode);
+    }
+
+    /// With "unlock all" the title offers おまけ from the first start, and
+    /// follows a change made while it is shown; the kept flags are never
+    /// written (needs `LPP_GAME_DIR`).
+    #[test]
+    fn unlock_all_opens_the_titles_extras() {
+        let Some(mut game) = open() else {
+            eprintln!("LPP_GAME_DIR not set or no font, skipping");
+            return;
+        };
+        let title = |e: &Engine, _| {
+            matches!(
+                e.mode,
+                Mode::Screen {
+                    kind: ScreenKind::Title(0),
+                    ..
+                }
+            ) && e.transition.is_none()
+        };
+        let extras = |game: &Game| match &game.engine.mode {
+            Mode::Screen { menu, .. } => menu.items[2].enabled,
+            other => panic!("not at the title: {other:?}"),
+        };
+        let unlock = |on| PlayerSettings {
+            unlock_all: on,
+            ..PlayerSettings::default()
+        };
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        // Set before the start, as when a game opens.
+        game.apply(&unlock(true));
+        game.start(Start::OriginalTitle).unwrap();
+        let mut n = run_until(&mut game, &mut canvas, 0, 60 * 60, 30, (5, 5), title);
+        assert!(extras(&game));
+        game.apply(&unlock(false));
+        n = run_until(&mut game, &mut canvas, n, 60 * 20, 1000, (5, 5), title);
+        assert!(!extras(&game));
+        game.apply(&unlock(true));
+        run_until(&mut game, &mut canvas, n, 60 * 20, 1000, (5, 5), title);
+        assert!(extras(&game));
+        assert!(!game.vm.vars.flag(4000));
     }
 
     #[test]

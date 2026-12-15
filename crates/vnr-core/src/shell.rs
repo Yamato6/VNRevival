@@ -35,7 +35,7 @@ use crate::lang::{Language, Strings};
 use crate::library::Library;
 use crate::saves::{QUICK, SLOTS, SlotSummary, Slots};
 use crate::session::{HistoryEntry, Pointer, Session, SessionEvent, Start};
-use crate::settings::{MAX_LEVEL, MAX_STEP, Outline, Settings, StartScreen, Upscale};
+use crate::settings::{GameSettings, MAX_LEVEL, MAX_STEP, Outline, Settings, StartScreen, Upscale};
 use crate::text::{Font, FontChoice, FontFamily, TextStyle};
 use crate::ui::{self, Rect, State, theme};
 use crate::upscale::Upscaler;
@@ -451,11 +451,13 @@ const HISTORY_BOTTOM: i32 = HISTORY_PANEL.y + 640 - 50;
 impl Shell {
     pub fn new(session: Box<dyn Session>, font: Font, options: ShellOptions) -> Self {
         let mut font = font;
-        let settings: Settings = options
+        let mut settings: Settings = options
             .data_dir
             .as_ref()
             .map(|d| Settings::load(&d.join("settings.json")))
             .unwrap_or_default();
+        settings.unlock_all =
+            (options.saves.as_deref()).is_some_and(|d| GameSettings::load(d).unlock_all);
         if options.font_file.is_none() && settings.font != FontChoice::default() {
             match settings.font.load(FontFamily::Gothic) {
                 Ok(chosen) => font = chosen,
@@ -556,8 +558,9 @@ impl Shell {
             .detect(root)?
             .ok_or_else(|| format!("no supported game in {} any more", root.display()))?;
         let session = launcher.open(&info)?;
-        self.set_session(session);
         self.slots = crate::save_dir(&info).map(Slots::new);
+        self.read_game_settings();
+        self.set_session(session);
         self.library.touch(root);
         self.game_root = Some(root.to_path_buf());
         self.store_cover();
@@ -596,8 +599,9 @@ impl Shell {
     /// Closes the game and shows the library.
     fn change_game(&mut self) {
         self.session.silence();
-        self.set_session(Box::new(NoGame));
         self.slots = None;
+        self.read_game_settings();
+        self.set_session(Box::new(NoGame));
         self.game_root = None;
         self.screens = vec![self.library_screen()];
     }
@@ -618,8 +622,34 @@ impl Shell {
         &self.settings
     }
 
+    /// Takes the open game's own settings from its save folder.
+    fn read_game_settings(&mut self) {
+        let game = (self.slots.as_ref()).map(|s| GameSettings::load(s.dir()));
+        self.settings.unlock_all = game.is_some_and(|g| g.unlock_all);
+    }
+
+    /// The rows of settings tab `tab`. The open game's own settings show
+    /// only while a game with a save folder is open.
+    fn setting_rows(&self, tab: usize) -> Vec<Setting> {
+        let game = self.slots.is_some();
+        (Setting::tab(tab).iter().copied())
+            .filter(|&s| game || s != Setting::UnlockAll)
+            .collect()
+    }
+
     /// Changes the settings (as the settings screen does).
     pub fn set_settings(&mut self, settings: Settings) {
+        let unlock_all = self.settings.unlock_all;
+        if settings.unlock_all != unlock_all
+            && let Some(slots) = &self.slots
+        {
+            let game = GameSettings {
+                unlock_all: settings.unlock_all,
+            };
+            if let Err(e) = game.store(slots.dir()) {
+                eprintln!("could not save the game's settings: {e}");
+            }
+        }
         let language = self.settings.language;
         let fullscreen = self.settings.fullscreen;
         let (font, game_font) = (self.settings.font, self.settings.game_font);
@@ -1287,7 +1317,7 @@ impl Shell {
                         actions.push(Action::Close);
                         continue;
                     }
-                    let rows = Setting::tab(*tab);
+                    let rows = self.setting_rows(*tab);
                     match *event {
                         InputEvent::MouseMove { x, y } => {
                             if let Some(i) =
@@ -1648,7 +1678,7 @@ impl Shell {
                 let title = self.strings.get("settings.title").to_string();
                 ui::heading(canvas, &mut self.font, panel, &title);
                 self.draw_tabs(canvas, *tab);
-                for (i, &setting) in Setting::tab(*tab).iter().enumerate() {
+                for (i, setting) in self.setting_rows(*tab).into_iter().enumerate() {
                     let row = setting_row(i);
                     ui::item(canvas, row, State::of(*focus == Some(i), true));
                     let name = self.strings.get(setting.key()).to_string();
@@ -2661,6 +2691,48 @@ mod tests {
         log.borrow_mut().own_history = false;
         step(&mut shell, &mixer, &mut canvas, &[InputEvent::Wheel(1)]);
         assert!(matches!(shell.screens.last(), Some(Screen::History { .. })));
+    }
+
+    /// "Unlock all" belongs to each game: it is kept in the game's save
+    /// folder, not in the shared settings, and offered only while a game
+    /// is open.
+    #[test]
+    fn unlock_all_belongs_to_each_game() {
+        if font().is_none() {
+            eprintln!("no font, skipping");
+            return;
+        }
+        let dir = scratch("unlock");
+        let options = |saves: &str| ShellOptions {
+            data_dir: Some(dir.join("data")),
+            saves: Some(dir.join(saves)),
+            font_file: None,
+        };
+        let open = |saves: &str| {
+            Shell::new(
+                Box::new(Counter::default()),
+                font().unwrap(),
+                options(saves),
+            )
+        };
+        let mut shell = open("a");
+        assert!(!shell.settings().unlock_all);
+        assert!(shell.setting_rows(0).contains(&Setting::UnlockAll));
+        let mut settings = shell.settings().clone();
+        settings.unlock_all = true;
+        shell.set_settings(settings);
+        assert!(GameSettings::load(&dir.join("a")).unlock_all);
+        let shared = std::fs::read_to_string(dir.join("data/settings.json")).unwrap();
+        assert!(!shared.contains("unlock_all"));
+        // Another game starts locked; the first stays unlocked.
+        assert!(!open("b").settings().unlock_all);
+        assert!(open("a").settings().unlock_all);
+        // The library has no game to unlock.
+        shell.change_game();
+        assert!(!shell.settings().unlock_all);
+        assert!(!shell.setting_rows(0).contains(&Setting::UnlockAll));
+        assert!(GameSettings::load(&dir.join("a")).unlock_all);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
