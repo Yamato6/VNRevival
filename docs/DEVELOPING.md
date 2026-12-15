@@ -47,7 +47,16 @@ VNTools-rs (format crates)      VNRevival
   windows or devices, so it runs headless in tests.
 * **`vnrevival`** is the executable. It drives the shell with SDL2
   (window, scaling, vsync, audio, input) or without any device for
-  screenshots.
+  screenshots. Game logic runs at 60 frames a second; when the window
+  falls behind, it runs the frames it missed (up to four) but only the
+  last one draws the interface, and the picture goes to the graphics
+  card only when it changed. Everything is drawn on the CPU at the
+  window's size, so keep an eye on the cost of a frame at 1440p: the
+  ignored test `interface_timing` times the main menu, the game and the
+  pause menu at 720p, 1080p and 1440p
+  (`cargo test --release -p vnr-core interface_timing -- --ignored --nocapture`),
+  and `gallery` saves every screen of the interface as PNG files
+  (`VNR_GALLERY=dir cargo test -p vnr-core gallery -- --ignored`).
 * **`vnr-<engine>`** crates are backends: they use the format crates to
   turn an original engine's scripts and assets into a `Session`.
 
@@ -438,7 +447,9 @@ transition of `sys 40`, with the effects of the CPU module the original
 loads (`SSE2.DLL`, as `GrpMix` asks: the ordered 4 × 4 dissolve of
 `XFade`, the mosaic and slide of `Effect`, the subtract-mask wipe of the
 welcome screen, figures walking in from the right); music, effects and
-voices with the original's fade speed; and the original's screens: the
+voices with the original's fade speed (the effects and voices are
+22 050 Hz, as the original opens its sound device, and are resampled to
+the mixer's 44.1 kHz); and the original's screens: the
 title (`sys d5`), the uniform select (`sys dc`), the map with the day,
 the clock and the heroines (`sys db`), the falling snow of the opening
 (`sys dd`) and of the staff roll (`sys df`), and the history
