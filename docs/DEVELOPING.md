@@ -471,8 +471,19 @@ known differences are deliberate:
   not have), so the extras are VNRevival's: the event pictures
   (`EVnnNNx`) seen, grouped by number, and the ten tracks heard.
 - The text is typed at VNRevival's text speed and drawn in the font
-  chosen there, at the original's size; the history's middle-button
-  drag is left out. With high contrast on, the history is VNRevival's.
+  chosen there. VNRevival's other text settings scale the original's
+  look rather than replace it (`window::Look`): at their defaults the
+  text is the original's 28 pixels with 4 between lines, the frame as
+  opaque as its picture and the styles' own shadows; the text size and
+  line spacing scale the glyphs (markup sizes included) and the room
+  between lines from there, the window keeps paging as the original
+  does, the edge setting picks no shadow, the styles' shadows or an
+  outline, the opacity fades the frame out below the default and makes
+  it solid above, and high contrast turns it black. Choices and the
+  history follow. With high contrast on, the history is VNRevival's.
+- The history's middle-button drag moves one entry or four every 100 ms;
+  the original moves on each time it has drawn the screen again, so as
+  fast as the machine draws.
 - Translated text is drawn as written: the original's parser treats
   every single-byte character as markup, so a translation keeps only
   line breaks, wraps between words and leaves out the space at a wrap.

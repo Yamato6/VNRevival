@@ -3,10 +3,18 @@
 //! the click-wait mark (`CURSOR01.ANM`, `CURSOR02.ANM` in auto mode) and
 //! the glyphs with their shadow. Loaded by `FUN_0041f20f`, drawn by
 //! `screen_present_mode` (`0x4107d0`) and `menu_loop_run` (`0x4273db`).
+//!
+//! VNRevival's text settings change it through a [`Look`]: at their
+//! defaults it is the original's; the text size and line spacing scale
+//! the glyphs and the room between lines from there, the edge setting
+//! picks between no shadow, the styles' own shadow and an outline, the
+//! window opacity makes the frame lighter or more solid, and high contrast
+//! turns it black and opaque with white text.
 
 use std::sync::Arc;
 
-use vnr_core::{Canvas, Color, Font, FontFamily, Sprite, TextStyle};
+use vnr_core::settings::{MAX_LEVEL, Settings as PlayerSettings};
+use vnr_core::{Canvas, Color, Font, FontFamily, Outline, Sprite, TextStyle};
 
 use crate::assets::{Assets, Placed};
 use crate::ini::{Ini, Style};
@@ -23,24 +31,91 @@ pub const MARK_STEP_MS: u64 = 170;
 /// Base glyph size (`DAT_00bf0b74`).
 pub const GLYPH_SIZE: i32 = 0x1c;
 
-/// Where a speaker's name goes: from `(0x38, 0x14)` in the window.
-pub const NAME_FRAME: Frame = Frame {
-    left: 0x38,
-    top: 0x14,
-    page_top: 0x14,
-    right_room: 0x54,
-    bottom_room: 4,
-    gap: 4,
-    width: 800,
-    height: HEIGHT,
-};
+/// Room between lines (`DAT_00bf0b78`).
+pub const LINE_GAP: i32 = 4;
 
-/// Where the text goes: one glyph further in than the name
-/// (`DAT_00bf0b64 + DAT_00bf0b74`).
-pub const TEXT_FRAME: Frame = Frame {
-    left: 0x38 + GLYPH_SIZE,
-    ..NAME_FRAME
-};
+/// How VNRevival's settings show the text and the window. The defaults
+/// give the original's look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Look {
+    /// Base glyph size: [`GLYPH_SIZE`] at the default text size, scaled
+    /// as VNRevival's sizes are.
+    pub size: i32,
+    /// Room between lines: [`LINE_GAP`] at the default line spacing,
+    /// plus what VNRevival's spacing adds to (or takes from) a line.
+    pub gap: i32,
+    pub outline: Outline,
+    pub high_contrast: bool,
+    /// Window opacity level (0 to [`MAX_LEVEL`]).
+    pub window: u8,
+}
+
+impl Look {
+    pub fn new(player: &PlayerSettings) -> Self {
+        let default = PlayerSettings::default();
+        let size = (GLYPH_SIZE as f32 * player.text_px() / default.text_px()).round();
+        let more = player.line_height(size) - default.line_height(size);
+        Self {
+            size: size as i32,
+            gap: (LINE_GAP + more as i32).max(0),
+            outline: player.outline,
+            high_contrast: player.high_contrast,
+            window: player.window.min(MAX_LEVEL),
+        }
+    }
+
+    /// A glyph of `size` pixels at the original base size, at this one.
+    pub fn scale(&self, size: i32) -> i32 {
+        if self.size == GLYPH_SIZE {
+            return size;
+        }
+        ((size * self.size) as f32 / GLYPH_SIZE as f32).round() as i32
+    }
+
+    /// Where a speaker's name goes: from `(0x38, 0x14)` in the window.
+    pub fn name_frame(&self) -> Frame {
+        Frame {
+            left: 0x38,
+            top: 0x14,
+            page_top: 0x14,
+            right_room: 0x54,
+            bottom_room: 4,
+            gap: self.gap,
+            width: 800,
+            height: HEIGHT,
+        }
+    }
+
+    /// Where the text goes: one glyph further in than the name
+    /// (`DAT_00bf0b64 + DAT_00bf0b74`).
+    pub fn text_frame(&self) -> Frame {
+        Frame {
+            left: 0x38 + self.size,
+            ..self.name_frame()
+        }
+    }
+
+    /// The alpha of a frame pixel of alpha `a`: as the picture has it at
+    /// the default opacity, fading to nothing below it and to opaque
+    /// above it.
+    fn frame_alpha(&self, a: u8) -> u8 {
+        let default = PlayerSettings::default().window.clamp(1, MAX_LEVEL - 1);
+        let (a, level) = (u32::from(a), u32::from(self.window));
+        let (default, max) = (u32::from(default), u32::from(MAX_LEVEL));
+        let alpha = if level <= default {
+            a * level / default
+        } else {
+            a + (255 - a) * (level - default) / (max - default)
+        };
+        alpha.min(255) as u8
+    }
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self::new(&PlayerSettings::default())
+    }
+}
 
 /// The buttons of the bar, by the codes of their hit map.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +128,9 @@ pub enum Button {
 
 /// The pictures of the window.
 pub struct Skin {
+    /// `WAKUH` tinted, as the original draws it.
+    original: Placed,
+    /// The same with the player's opacity or high contrast.
     frame: Placed,
     bar: Option<Placed>,
     history: Option<Placed>,
@@ -99,9 +177,10 @@ pub(crate) fn covers(p: &Placed, x: i32, y: i32) -> bool {
 impl Skin {
     /// Loads the window's pictures; `None` without `WAKUH.CHD`.
     pub fn load(assets: &mut Assets, ini: &Ini) -> Option<Self> {
-        let frame = tinted(&assets.picture("WAKUH.CHD")?, ini.window);
+        let original = tinted(&assets.picture("WAKUH.CHD")?, ini.window);
         Some(Self {
-            frame,
+            frame: original.clone(),
+            original,
             bar: assets.picture("BOT.CHD"),
             history: assets.picture("BSC.CHD"),
             auto_off: assets.picture("AUTO_OFF.CHD"),
@@ -111,6 +190,30 @@ impl Skin {
                 assets.animation("CURSOR02.ANM"),
             ],
         })
+    }
+
+    /// Makes the frame as `look` asks: black and opaque in high contrast,
+    /// otherwise the original with its opacity changed.
+    pub fn set_look(&mut self, look: &Look) {
+        let mut pixels = self.original.sprite.pixels.clone();
+        for px in pixels.chunks_exact_mut(4) {
+            if look.high_contrast {
+                if px[3] != 0 {
+                    px.copy_from_slice(&[0, 0, 0, 255]);
+                }
+            } else {
+                px[3] = look.frame_alpha(px[3]);
+            }
+        }
+        self.frame = Placed {
+            sprite: Arc::new(Sprite {
+                width: self.original.sprite.width,
+                height: self.original.sprite.height,
+                pixels,
+            }),
+            x: self.original.x,
+            y: self.original.y,
+        };
     }
 
     /// Draws the window with its bar (`screen_present_mode` 1 and 3):
@@ -193,21 +296,26 @@ pub struct Cell {
     pub style: Style,
 }
 
-/// Lays `text` out in `frame` with `style`, as screen cells, page by page.
-/// Returns the pages and the top of the next line, in window pixels.
-/// `plain` text is a translation's, without markup ([`text::parse_plain`]).
+/// Lays `text` out in `frame` with `style`, as screen cells, page by page,
+/// its glyphs scaled to `look`'s size. Returns the pages and the top of
+/// the next line, in window pixels. `plain` text is a translation's,
+/// without markup ([`text::parse_plain`]).
 pub fn cells(
     fonts: &mut Fonts,
     text: &str,
     style: &Style,
     frame: Frame,
     plain: bool,
+    look: &Look,
 ) -> (Vec<Vec<Cell>>, i32, Vec<Glyph>) {
-    let glyphs = if plain {
+    let mut glyphs = if plain {
         text::parse_plain(text, GLYPH_SIZE, 0)
     } else {
         text::parse(text, GLYPH_SIZE, 0)
     };
+    for g in &mut glyphs {
+        g.size = look.scale(g.size);
+    }
     let family = style.family;
     let sizes: Vec<(i32, i32)> = glyphs
         .iter()
@@ -237,32 +345,62 @@ pub fn cells(
     (pages, layout.end, glyphs)
 }
 
-/// Draws one glyph: its shadow two pixels down and right (the 4-level
-/// darkening of `FUN_00429714`), then the glyph in the style's colour.
-pub fn draw_cell(canvas: &mut Canvas, fonts: &mut Fonts, cell: &Cell, high_contrast: bool) {
+/// Draws `s` at `(x, y)` in `color`, set off as `look` asks: with the
+/// edge setting at *Shadow*, a shadow two pixels down and right where the
+/// style has one (the 4-level darkening of `FUN_00429714`; always in high
+/// contrast), with *Outline* a dark border, with *Off* nothing.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_text(
+    canvas: &mut Canvas,
+    font: &mut Font,
+    (x, y): (i32, i32),
+    s: &str,
+    size: i32,
+    color: Color,
+    style: &Style,
+    look: &Look,
+) {
+    let color = if look.high_contrast {
+        Color::WHITE
+    } else {
+        color
+    };
+    let outline = look.outline == Outline::Outline;
+    let text = TextStyle {
+        size: size as f32,
+        color,
+        shadow: outline.then_some(Color::BLACK),
+        outline,
+        bold: style.bold,
+    };
+    let shadow =
+        !outline && (look.high_contrast || look.outline == Outline::Shadow && style.shadow);
+    if shadow {
+        let shadow = TextStyle {
+            color: Color::BLACK,
+            ..text
+        };
+        font.draw_line(canvas, (x + 2) as f32, (y + 2) as f32, s, shadow);
+    }
+    font.draw_line(canvas, x as f32, y as f32, s, text);
+}
+
+/// Draws one glyph in its style's colour (see [`draw_text`]).
+pub fn draw_cell(canvas: &mut Canvas, fonts: &mut Fonts, cell: &Cell, look: &Look) {
     let mut buf = [0u8; 4];
     let s = cell.ch.encode_utf8(&mut buf);
     let font = fonts.get(cell.style.family);
-    let color = if high_contrast {
-        Color::WHITE
-    } else {
-        cell.style.color
-    };
-    let style = TextStyle {
-        size: cell.size as f32,
-        color,
-        shadow: None,
-        outline: false,
-        bold: cell.style.bold,
-    };
-    if cell.style.shadow || high_contrast {
-        let shadow = TextStyle {
-            color: Color::BLACK,
-            ..style
-        };
-        font.draw_line(canvas, (cell.x + 2) as f32, (cell.y + 2) as f32, s, shadow);
-    }
-    font.draw_line(canvas, cell.x as f32, cell.y as f32, s, style);
+    let at = (cell.x, cell.y);
+    draw_text(
+        canvas,
+        font,
+        at,
+        s,
+        cell.size,
+        cell.style.color,
+        &cell.style,
+        look,
+    );
 }
 
 #[cfg(test)]
@@ -270,6 +408,38 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     use vnr_core::FontChoice;
+
+    #[test]
+    fn the_default_settings_give_the_original_look() {
+        let look = Look::default();
+        assert_eq!((look.size, look.gap), (GLYPH_SIZE, LINE_GAP));
+        assert_eq!(look.text_frame().left, 0x54);
+        assert_eq!(look.frame_alpha(200), 200);
+        // Larger text and more space between lines from there.
+        let big = Look::new(&PlayerSettings {
+            text_size: 4,
+            line_spacing: 4,
+            ..PlayerSettings::default()
+        });
+        assert!(big.size > GLYPH_SIZE && big.gap > LINE_GAP);
+        assert_eq!(
+            big.scale(53),
+            (53.0 * big.size as f32 / 28.0).round() as i32
+        );
+        let small = Look::new(&PlayerSettings {
+            text_size: 0,
+            line_spacing: 0,
+            ..PlayerSettings::default()
+        });
+        assert!(small.size < GLYPH_SIZE && small.gap < LINE_GAP);
+        // The window from clear to solid.
+        let level = |window| Look {
+            window,
+            ..Look::default()
+        };
+        assert_eq!(level(0).frame_alpha(200), 0);
+        assert_eq!(level(MAX_LEVEL).frame_alpha(200), 255);
+    }
 
     /// Draws a message over a background into `VNR_SHOT_DIR/window.png`.
     /// Runs when `ADV3_GAME_DIR` names the install.
@@ -292,15 +462,23 @@ mod tests {
         skin.draw(&mut canvas, false, Some(Button::History));
         let name_style = ini.style(0);
         let style = ini.style(Ini::style_index(2));
-        let (name, end, _) = cells(&mut fonts, "【神楽】", &name_style, NAME_FRAME, false);
+        let look = Look::default();
+        let (name, end, _) = cells(
+            &mut fonts,
+            "【神楽】",
+            &name_style,
+            look.name_frame(),
+            false,
+            &look,
+        );
         let frame = Frame {
             top: end,
-            ..TEXT_FRAME
+            ..look.text_frame()
         };
         let text = "親戚のおうちが大波良市にある初花ちゃんが、夏休みに一度それらしい大学をいくつか見て回ってくれたけど・・・それでも、お兄さんは見つからなかった。";
-        let (pages, _, _) = cells(&mut fonts, text, &style, frame, false);
+        let (pages, _, _) = cells(&mut fonts, text, &style, frame, false, &look);
         for c in name[0].iter().chain(&pages[0]) {
-            draw_cell(&mut canvas, &mut fonts, c, false);
+            draw_cell(&mut canvas, &mut fonts, c, &look);
         }
         skin.draw_mark(&mut canvas, false, 0);
         // The first text line is right under the name.

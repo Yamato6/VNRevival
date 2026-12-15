@@ -9,12 +9,15 @@
 //! window's `MesWin_R/G/B` for the rest (`FUN_0041f20f`). The text, in
 //! style 1, is centred on the bar at half brightness, full under the
 //! pointer, light blue for an item picked before.
+//!
+//! The text takes VNRevival's text size and edge ([`Look`]); it stays
+//! centred on the bar, and a bar never grows past the screen.
 
-use vnr_core::{Canvas, Color, TextStyle};
+use vnr_core::{Canvas, Color};
 
 use crate::assets::Placed;
 use crate::ini::Ini;
-use crate::window::{Fonts, GLYPH_SIZE, tinted};
+use crate::window::{self, Fonts, GLYPH_SIZE, Look, tinted};
 
 /// What an item is, for its colours.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,10 +59,11 @@ pub struct Layout {
 }
 
 impl Layout {
-    /// Bars as wide as the widest text plus 87, in steps of 64, centred.
+    /// Bars as wide as the widest text plus 87, in steps of 64, centred
+    /// (no wider than the screen).
     pub fn new(text: Vec<i32>, screen: (i32, i32)) -> Self {
         let widest = text.iter().copied().max().unwrap_or(0);
-        let width = (widest + 0x57) & !0x3f;
+        let width = ((widest + 0x57) & !0x3f).min(screen.0 & !0x3f);
         let n = text.len() as i32;
         Self {
             x: (screen.0 - width) / 2,
@@ -94,10 +98,10 @@ pub fn step(hover: Option<usize>, last: usize, count: usize, d: i32) -> usize {
 }
 
 /// The width of `text` in the items' style.
-pub fn text_width(fonts: &mut Fonts, ini: &Ini, text: &str) -> i32 {
+pub fn text_width(fonts: &mut Fonts, ini: &Ini, text: &str, look: &Look) -> i32 {
     let family = ini.style(STYLE).family;
     text.chars()
-        .map(|c| fonts.measure(family, c, GLYPH_SIZE).0)
+        .map(|c| fonts.measure(family, c, look.size).0)
         .sum()
 }
 
@@ -112,7 +116,7 @@ pub fn draw(
     items: &[String],
     kinds: &[Kind],
     hover: Option<usize>,
-    high_contrast: bool,
+    look: &Look,
 ) {
     let style = ini.style(STYLE);
     for (i, item) in items.iter().enumerate() {
@@ -141,32 +145,18 @@ pub fn draw(
         } else {
             style.color
         };
-        let color = if high_contrast {
-            Color::WHITE
-        } else if lit {
+        let color = if lit {
             full
         } else {
             Color::rgb(full.r / 2, full.g / 2, full.b / 2)
         };
         let text_width = layout.text.get(i).copied().unwrap_or(0);
         let x = layout.x + (layout.width - text_width) / 2;
-        let y = top + TEXT_TOP;
+        // At the original size the text's top is at `TEXT_TOP`; another
+        // size keeps the same centre.
+        let y = top + TEXT_TOP - (look.size - GLYPH_SIZE) / 2;
         let font = fonts.get(style.family);
-        let text = TextStyle {
-            size: GLYPH_SIZE as f32,
-            color,
-            shadow: None,
-            outline: false,
-            bold: style.bold,
-        };
-        if style.shadow || high_contrast {
-            let shadow = TextStyle {
-                color: Color::BLACK,
-                ..text
-            };
-            font.draw_line(canvas, (x + 2) as f32, (y + 2) as f32, item, shadow);
-        }
-        font.draw_line(canvas, x as f32, y as f32, item, text);
+        window::draw_text(canvas, font, (x, y), item, look.size, color, &style, look);
     }
 }
 

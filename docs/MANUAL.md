@@ -375,9 +375,13 @@ it was, the current message in the middle and the others above and
 below it at half brightness, and a bar on the right (four back, one
 back, the voice, one on, four on). Click a message to bring it to the
 middle, and once more to hear its voice again (Enter does the same).
-The wheel and the arrows move one message, Page Up and Page Down four;
-moving on past the last one, a right click, Escape, Backspace or Space
-close it. With high contrast on, the history is VNRevival's.
+The wheel and the up and down arrows move one message, Page Up, Page
+Down and the left and right arrows four; moving on one past the last, a
+right click, Escape, Backspace or Space close it. Press the middle
+button to scroll with the mouse: a mark shows where you pressed, and
+moving the pointer above or below it scrolls that way, faster further
+away. The next click or key stops scrolling. With high contrast on, the
+history is VNRevival's.
 
 ## Extras
 
@@ -456,7 +460,9 @@ limited instead of distorting.
   shows in light blue, and lights up green under the pointer. Large
   PonPon does the same with its own window (the bottom of the scene
   darkened) and its choice rows, which light up blue when new and green
-  when picked before.
+  when picked before. Snow Radish Vacation keeps its own window at any
+  size: at the default size and spacing the text is the original's,
+  larger text simply takes more pages, and its choice bars hold it.
 * *Line spacing*.
 * *Text edge*: none, a shadow (as the original) or a full outline.
 * *High contrast*: white text on an opaque black window.

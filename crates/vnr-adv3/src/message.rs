@@ -6,7 +6,7 @@
 use vnr_core::Canvas;
 
 use crate::ini::{Ini, Style};
-use crate::window::{self, Button, Cell, Fonts, Skin};
+use crate::window::{self, Button, Cell, Fonts, Look, Skin};
 
 /// The pause before the text (`local_458` in `text_show_entries`).
 pub const PAUSE_MS: u64 = 100;
@@ -42,6 +42,10 @@ pub struct Message {
     pub speaker: String,
     pub text: String,
     pub voice: Option<String>,
+    /// Text mode (`sys 05`) and whether the text is a translation, to lay
+    /// it out again.
+    mode: i32,
+    translated: bool,
     name: Vec<Cell>,
     pages: Vec<Vec<Cell>>,
     page: usize,
@@ -56,40 +60,68 @@ impl Message {
     /// Lays out `text` for text mode `mode` (`sys 05`). The speaker's name
     /// is drawn when the mode is not 1, in style 0. A `translated` text
     /// has no markup.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         fonts: &mut Fonts,
         ini: &Ini,
+        look: &Look,
         mode: i32,
         speaker: &str,
         text: &str,
         translated: bool,
         voice: Option<String>,
     ) -> Self {
-        let (name, top) = if mode != 1 {
-            let plain = crate::text::literal(speaker);
-            let (pages, end, _) =
-                window::cells(fonts, speaker, &ini.style(0), window::NAME_FRAME, plain);
-            (pages.into_iter().next().unwrap_or_default(), end)
-        } else {
-            (Vec::new(), window::TEXT_FRAME.top)
-        };
-        let style: Style = ini.style(Ini::style_index(mode));
-        let frame = crate::text::Frame {
-            top,
-            ..window::TEXT_FRAME
-        };
-        let (pages, _, _) = window::cells(fonts, text, &style, frame, translated);
-        Self {
+        let mut m = Self {
             speaker: speaker.to_string(),
             text: text.to_string(),
             voice,
-            name,
-            pages,
+            mode,
+            translated,
+            name: Vec::new(),
+            pages: Vec::new(),
             page: 0,
             shown: 0,
             reveal: 0.0,
             state: State::Pause,
             elapsed: 0,
+        };
+        m.lay_out(fonts, ini, look);
+        m
+    }
+
+    fn lay_out(&mut self, fonts: &mut Fonts, ini: &Ini, look: &Look) {
+        let (name, top) = if self.mode != 1 {
+            let plain = crate::text::literal(&self.speaker);
+            let frame = look.name_frame();
+            let (pages, end, _) =
+                window::cells(fonts, &self.speaker, &ini.style(0), frame, plain, look);
+            (pages.into_iter().next().unwrap_or_default(), end)
+        } else {
+            (Vec::new(), look.text_frame().top)
+        };
+        let style: Style = ini.style(Ini::style_index(self.mode));
+        let frame = crate::text::Frame {
+            top,
+            ..look.text_frame()
+        };
+        let (pages, _, _) = window::cells(fonts, &self.text, &style, frame, self.translated, look);
+        self.name = name;
+        self.pages = pages;
+    }
+
+    /// Lays the text out again for new settings: the page it was on (or
+    /// the last one), shown whole if it was.
+    pub fn relayout(&mut self, fonts: &mut Fonts, ini: &Ini, look: &Look) {
+        let whole = self.shown >= self.page_len();
+        self.lay_out(fonts, ini, look);
+        self.page = self.page.min(self.pages.len().saturating_sub(1));
+        let total = self.page_len();
+        self.shown = if whole { total } else { self.shown.min(total) };
+        let last = self.page + 1 >= self.pages.len();
+        match self.state {
+            State::Page if last => self.state = State::End,
+            State::End if !last => self.state = State::Page,
+            _ => {}
         }
     }
 
@@ -171,7 +203,7 @@ impl Message {
         skin: &Skin,
         auto: bool,
         hover: Option<Button>,
-        high_contrast: bool,
+        look: &Look,
     ) {
         skin.draw(canvas, auto, hover);
         if self.state == State::Done {
@@ -179,12 +211,12 @@ impl Message {
         }
         if self.page == 0 {
             for c in &self.name {
-                window::draw_cell(canvas, fonts, c, high_contrast);
+                window::draw_cell(canvas, fonts, c, look);
             }
         }
         if let Some(page) = self.pages.get(self.page) {
             for c in &page[..self.shown.min(page.len())] {
-                window::draw_cell(canvas, fonts, c, high_contrast);
+                window::draw_cell(canvas, fonts, c, look);
             }
         }
         if matches!(self.state, State::Page | State::End) {
@@ -218,7 +250,8 @@ mod tests {
         };
         let ini = Ini::default();
         let text = "あ".repeat(80);
-        let mut m = Message::new(&mut fonts, &ini, 2, "【神楽】", &text, false, None);
+        let look = Look::default();
+        let mut m = Message::new(&mut fonts, &ini, &look, 2, "【神楽】", &text, false, None);
         let idle = Input::default();
         let click = Input {
             advance: true,
@@ -239,12 +272,58 @@ mod tests {
     }
 
     #[test]
+    fn larger_text_takes_more_pages_and_keeps_the_place() {
+        let Some(mut fonts) = fonts() else {
+            return;
+        };
+        let ini = Ini::default();
+        let text = "あ".repeat(80);
+        let look = Look::default();
+        let mut m = Message::new(&mut fonts, &ini, &look, 2, "【神楽】", &text, false, None);
+        let click = Input {
+            advance: true,
+            ..Input::default()
+        };
+        m.update(click, None, 200);
+        assert_eq!((m.page, m.state), (0, State::Page));
+        let pages = m.pages.len();
+        let big = Look {
+            size: 38,
+            gap: 16,
+            ..look
+        };
+        m.relayout(&mut fonts, &ini, &big);
+        assert!(m.pages.len() > pages, "{} pages", m.pages.len());
+        assert_eq!((m.page, m.state), (0, State::Page));
+        assert_eq!(m.shown, m.page_len(), "still shown whole");
+        assert!(m.pages[0].iter().all(|c| c.size == 38));
+        // Back to the original: one page fewer, the state follows.
+        for _ in 0..m.pages.len() - 1 {
+            m.update(click, None, 16);
+        }
+        assert_eq!(m.state, State::End);
+        m.relayout(&mut fonts, &ini, &look);
+        assert_eq!(m.page, pages - 1);
+        assert_eq!(m.state, State::End);
+    }
+
+    #[test]
     fn skipping_runs_through_every_wait() {
         let Some(mut fonts) = fonts() else {
             return;
         };
         let text = "あ".repeat(200);
-        let mut m = Message::new(&mut fonts, &Ini::default(), 1, "", &text, false, None);
+        let look = Look::default();
+        let mut m = Message::new(
+            &mut fonts,
+            &Ini::default(),
+            &look,
+            1,
+            "",
+            &text,
+            false,
+            None,
+        );
         let skip = Input {
             skip: true,
             ..Input::default()

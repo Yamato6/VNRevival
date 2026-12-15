@@ -45,7 +45,7 @@ use crate::stage::{self, Op, Stage};
 use crate::system::{ReadMessages, SeenPictures};
 use crate::title::TitleView;
 use crate::vm::{Flow, Host, KIND_STRING, KIND_VARIABLE, Library, Machine, Snapshot, Stop, kind};
-use crate::window::{self, Button, Fonts, Skin};
+use crate::window::{self, Button, Fonts, Look, Skin};
 use crate::wipe::{self, Mask, Wipe};
 
 /// Mixer channels.
@@ -446,9 +446,11 @@ impl Engine {
             self.speaker.clone()
         };
         let voice = (!voice.is_empty()).then_some(voice);
+        let look = Look::new(&self.player);
         let message = Message::new(
             &mut self.fonts,
             &self.ini,
+            &look,
             self.text_mode,
             &speaker,
             &text,
@@ -534,6 +536,34 @@ impl Engine {
 
     /// `choice_menu_run`: the window goes away and the items show as
     /// bars (see [`choice`]).
+    fn choice_layout(&mut self, items: &[String]) -> choice::Layout {
+        let look = Look::new(&self.player);
+        let widths = (items.iter())
+            .map(|s| choice::text_width(&mut self.fonts, &self.ini, s, &look))
+            .collect();
+        choice::Layout::new(widths, (stage::WIDTH as i32, stage::HEIGHT as i32))
+    }
+
+    /// Lays out again what is on screen after the text settings changed:
+    /// the window, the message and the choices.
+    fn apply_look(&mut self) {
+        let look = Look::new(&self.player);
+        if let Some(skin) = &mut self.skin {
+            skin.set_look(&look);
+        }
+        if let Some(m) = &mut self.message {
+            m.relayout(&mut self.fonts, &self.ini, &look);
+        }
+        if let Mode::Choice { items, .. } = &self.mode {
+            let items = items.clone();
+            let new = self.choice_layout(&items);
+            if let Mode::Choice { layout, .. } = &mut self.mode {
+                *layout = new;
+            }
+        }
+    }
+
+    /// Choice items laid out as bars (see [`choice`]).
     fn choice(
         &mut self,
         items: Vec<String>,
@@ -543,10 +573,7 @@ impl Engine {
         target: Option<u32>,
         start: i32,
     ) -> Flow {
-        let widths = (items.iter())
-            .map(|s| choice::text_width(&mut self.fonts, &self.ini, s))
-            .collect();
-        let layout = choice::Layout::new(widths, (stage::WIDTH as i32, stage::HEIGHT as i32));
+        let layout = self.choice_layout(&items);
         self.window_shown = false;
         self.mode = Mode::Choice {
             last: (start.max(1) as usize - 1).min(items.len() - 1),
@@ -1116,6 +1143,13 @@ impl Game {
         matches!(self.engine.mode, Mode::Map { .. })
     }
 
+    /// The current entry of the game's own history, while it is open, and
+    /// whether a drag goes on.
+    pub fn history_at(&self) -> Option<(usize, bool)> {
+        let (view, _) = self.engine.history_view.as_ref()?;
+        Some((view.at, view.drag.is_some()))
+    }
+
     pub fn new(root: &Path, title: String) -> Result<Self, BackendError> {
         let library = crate::library(root)?;
         let assets = Assets::open(root)?;
@@ -1172,6 +1206,7 @@ impl Game {
             chosen: ChosenOptions::default(),
         };
         engine.skin = Skin::load(&mut engine.assets, &engine.ini);
+        engine.apply_look();
         engine.shown_canvas.clear(Color::BLACK);
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1695,7 +1730,7 @@ impl Game {
                 items,
                 kinds,
                 *hover,
-                e.player.high_contrast,
+                &Look::new(&e.player),
             );
             return;
         }
@@ -1718,9 +1753,9 @@ impl Game {
             return;
         }
         let Some(skin) = &e.skin else { return };
-        let high_contrast = e.player.high_contrast;
+        let look = Look::new(&e.player);
         if let Some(m) = &e.message {
-            m.draw(canvas, &mut e.fonts, skin, e.auto, e.hover, high_contrast);
+            m.draw(canvas, &mut e.fonts, skin, e.auto, e.hover, &look);
         }
     }
 
@@ -1749,9 +1784,29 @@ impl Game {
         };
         let mut actions = Vec::new();
         for event in frame.input {
+            if let Some(drag) = &mut view.drag {
+                // The drag follows the pointer; the next click or key ends
+                // it and does nothing else.
+                match event {
+                    InputEvent::MouseMove { x, y } => drag.pointer = (*x, *y),
+                    InputEvent::MouseDown { .. }
+                    | InputEvent::Wheel(_)
+                    | InputEvent::KeyDown(_) => view.drag = None,
+                    _ => {}
+                }
+                continue;
+            }
             let action = match event {
                 InputEvent::MouseMove { x, y } => {
                     view.hover = e.history_art.as_ref().and_then(|a| a.button_at(*x, *y));
+                    None
+                }
+                InputEvent::MouseDown {
+                    button: MouseButton::Middle,
+                    x,
+                    y,
+                } => {
+                    view.drag = Some(history::Drag::new((*x, *y)));
                     None
                 }
                 InputEvent::MouseDown {
@@ -1776,8 +1831,8 @@ impl Game {
                 InputEvent::Wheel(n) if *n < 0 => Some(Action::Move(1)),
                 InputEvent::KeyDown(Key::Up) => Some(Action::Move(-1)),
                 InputEvent::KeyDown(Key::Down) => Some(Action::Move(1)),
-                InputEvent::KeyDown(Key::PageUp) => Some(Action::Move(-4)),
-                InputEvent::KeyDown(Key::PageDown) => Some(Action::Move(4)),
+                InputEvent::KeyDown(Key::PageUp | Key::Left) => Some(Action::Move(-4)),
+                InputEvent::KeyDown(Key::PageDown | Key::Right) => Some(Action::Move(4)),
                 InputEvent::KeyDown(Key::Enter) => Some(Action::Voice),
                 InputEvent::KeyDown(Key::Escape | Key::Backspace | Key::Space) => {
                     Some(Action::Close)
@@ -1785,6 +1840,11 @@ impl Game {
                 _ => None,
             };
             actions.extend(action);
+        }
+        if let Some(drag) = &mut view.drag
+            && let Some(n) = drag.tick(1000 / FPS as u64)
+        {
+            actions.push(Action::Move(n));
         }
         for action in actions {
             let Some((view, lines)) = e.history_view.as_mut() else {
@@ -1814,15 +1874,7 @@ impl Game {
         else {
             return;
         };
-        view.draw(
-            canvas,
-            &e.shown_canvas,
-            &mut e.fonts,
-            &e.ini,
-            lines,
-            art,
-            e.player.high_contrast,
-        );
+        view.draw(canvas, &e.shown_canvas, &mut e.fonts, &e.ini, lines, art);
     }
 
     /// The gallery's pictures, listed from the pack the first time.
@@ -2058,7 +2110,8 @@ impl Session for Game {
                 voice: h.voice.clone(),
             })
             .collect();
-        e.history_view = Some((history::View::new(lines.len()), lines));
+        let view = history::View::new(lines.len(), Look::new(&e.player));
+        e.history_view = Some((view, lines));
         true
     }
 
@@ -2118,6 +2171,7 @@ impl Session for Game {
 
     fn apply(&mut self, settings: &PlayerSettings) {
         let font_changed = settings.game_font != self.engine.player.game_font;
+        let look_changed = Look::new(settings) != Look::new(&self.engine.player);
         self.engine.player = settings.clone();
         self.engine.apply_volumes();
         if font_changed {
@@ -2125,6 +2179,9 @@ impl Session for Game {
                 Ok(fonts) => self.engine.fonts = fonts,
                 Err(e) => eprintln!("{e}"),
             }
+        }
+        if font_changed || look_changed {
+            self.engine.apply_look();
         }
     }
 

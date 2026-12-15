@@ -612,6 +612,136 @@ fn shows_the_games_own_history() {
     assert!(p.game.history().len() > lines, "the game did not go on");
 }
 
+/// Changes the player's settings while a message, a choice and the history
+/// are on screen: VNRevival's defaults keep the original's look, and the
+/// text size, line spacing, edge, window opacity and high contrast change
+/// it at once. The middle button drags the history.
+#[test]
+fn applies_the_text_settings() {
+    let Some(dir) = game_dir() else {
+        eprintln!("ADV3_GAME_DIR not set, skipping");
+        return;
+    };
+    let scratch = std::env::temp_dir().join(format!("vnr-adv3-look-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    let mut p = new_game(&dir, &scratch);
+    let defaults = Settings::default();
+    let large = Settings {
+        text_size: 4,
+        line_spacing: 4,
+        outline: vnr_core::Outline::Outline,
+        ..Settings::default()
+    };
+    // A message, shown whole.
+    while p.game.history().is_empty() {
+        assert!(p.frame < 60 * 120, "no message in two minutes");
+        p.first_item();
+        p.click(100, 470);
+        p.idle(10);
+    }
+    p.idle(300);
+    p.step(&[]);
+    let original = p.canvas.rgba().to_vec();
+    p.shot("50-look-default.png");
+    let mut looks = Vec::new();
+    for (name, settings) in [
+        ("51-look-large.png", large.clone()),
+        (
+            "52-look-small-clear.png",
+            Settings {
+                text_size: 0,
+                line_spacing: 0,
+                outline: vnr_core::Outline::Off,
+                window: 0,
+                ..Settings::default()
+            },
+        ),
+        (
+            "53-look-solid.png",
+            Settings {
+                window: vnr_core::settings::MAX_LEVEL,
+                ..Settings::default()
+            },
+        ),
+        (
+            "54-look-contrast.png",
+            Settings {
+                high_contrast: true,
+                ..Settings::default()
+            },
+        ),
+    ] {
+        p.game.apply(&settings);
+        p.step(&[]);
+        p.shot(name);
+        let shown = p.canvas.rgba().to_vec();
+        assert_ne!(shown, original, "{name} looks as the default");
+        assert!(!looks.contains(&shown), "{name} looks as another");
+        looks.push(shown);
+    }
+    p.game.apply(&defaults);
+    p.step(&[]);
+    assert_eq!(
+        p.canvas.rgba(),
+        &original[..],
+        "the defaults look as before"
+    );
+
+    // Large text, skipping on to the first choice, then the history.
+    p.game.apply(&Settings {
+        skip_unread: true,
+        ..large.clone()
+    });
+    p.step(&[InputEvent::KeyDown(Key::Control)]);
+    let mut frames = 0;
+    while !p.game.on_choice() {
+        assert!(frames < 60 * 600, "no choice in ten minutes");
+        p.click(100, 470);
+        p.idle(8);
+        frames += 10;
+    }
+    p.step(&[InputEvent::KeyUp(Key::Control)]);
+    p.game.apply(&large);
+    p.idle(30);
+    p.shot("55-look-large-choice.png");
+    assert!(p.game.open_history());
+    let (last, _) = p.game.history_at().unwrap();
+    p.step(&[]);
+    p.shot("56-look-large-history.png");
+    // The middle button drags: 100 pixels up moves four entries at once,
+    // then again a moment later; a click ends it, doing nothing else.
+    let (x, y) = (400, 300);
+    p.step(&[InputEvent::MouseDown {
+        button: MouseButton::Middle,
+        x,
+        y,
+    }]);
+    p.step(&[InputEvent::MouseUp {
+        button: MouseButton::Middle,
+        x,
+        y,
+    }]);
+    assert_eq!(p.game.history_at(), Some((last, true)));
+    p.step(&[InputEvent::MouseMove { x, y: y - 20 }]);
+    assert_eq!(p.game.history_at(), Some((last, true)), "too near to move");
+    p.step(&[InputEvent::MouseMove { x, y: y - 100 }]);
+    p.shot("57-look-history-drag.png");
+    assert_eq!(p.game.history_at(), Some((last.saturating_sub(4), true)));
+    // 100 ms: seven frames of 16.
+    p.idle(5);
+    assert_eq!(p.game.history_at(), Some((last.saturating_sub(4), true)));
+    p.idle(2);
+    assert_eq!(p.game.history_at(), Some((last.saturating_sub(8), true)));
+    p.step(&[InputEvent::MouseDown {
+        button: MouseButton::Right,
+        x,
+        y,
+    }]);
+    let (at, dragging) = p.game.history_at().expect("still open");
+    assert!(!dragging && at == last.saturating_sub(8));
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
 /// Quotes a text for a PO file.
 fn po_quote(text: &str) -> String {
     let escaped = text
