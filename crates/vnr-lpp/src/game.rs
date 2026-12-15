@@ -2572,6 +2572,16 @@ impl Session for Game {
         true
     }
 
+    fn at_title(&self) -> bool {
+        matches!(
+            self.engine.mode,
+            Mode::Screen {
+                kind: ScreenKind::Title(_),
+                ..
+            }
+        )
+    }
+
     fn own_screen(&self) -> bool {
         self.engine.log.is_some()
     }
@@ -2585,6 +2595,14 @@ impl Session for Game {
 
     fn apply(&mut self, settings: &PlayerSettings) {
         self.engine.player = settings.clone();
+        // The title enables おまけ from `f4000` and the extras screens
+        // show what the kept flags hold; scenes replayed from them run
+        // other scripts and read the real flags.
+        self.vm.reveal_in = if settings.unlock_all {
+            vec![START, DEFINE, "CGMODE", "BGMMODE", "HMODE"]
+        } else {
+            Vec::new()
+        };
         self.engine.apply_volumes();
         if self
             .engine

@@ -56,6 +56,10 @@ pub enum SessionEvent {
     QuickSave,
     /// The game's own button loads the quick slot, if it holds a save.
     QuickLoad,
+    /// The game's own Exit (on its title, say): the player leaves the
+    /// game. The interface goes back to the library, or quits without
+    /// one.
+    Exit,
     Quit,
 }
 
@@ -200,6 +204,12 @@ pub trait Session {
     /// if it has one it can show now; `false` lets the interface show
     /// its own.
     fn open_history(&mut self) -> bool {
+        false
+    }
+
+    /// Whether the game's own title waits for the player, so that the
+    /// interface can offer the extras over it.
+    fn at_title(&self) -> bool {
         false
     }
 

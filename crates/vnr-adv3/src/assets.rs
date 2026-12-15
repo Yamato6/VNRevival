@@ -241,10 +241,11 @@ impl Assets {
         let clip = (|| {
             let data = self.sound_data(&format!("{name}.ADPS"))?;
             let music = audio::decode_adps(&data).ok()?;
-            let start = music.intro.len() / 2;
+            // In frames at the mixer's rate, twice the source's.
+            let start = music.intro.len() / 2 * 2;
             let mut samples = music.intro;
             samples.extend_from_slice(&music.looped);
-            let clip = Clip::stereo(samples).lossy();
+            let clip = Clip::stereo(at_mixer_rate(&samples)).lossy();
             Some(Arc::new(if looping {
                 clip.looping_from(start)
             } else {
@@ -261,9 +262,9 @@ impl Assets {
     /// Voice `name` of the voice pack (`.ADP4`).
     pub fn voice(&mut self, name: &str) -> Option<Arc<Clip>> {
         let data = self.voice_data(&format!("{name}.ADP4"))?;
-        Some(Arc::new(
-            Clip::mono(&audio::decode_adp4(&data).ok()?).lossy(),
-        ))
+        let mono = audio::decode_adp4(&data).ok()?;
+        let stereo: Vec<i16> = mono.iter().flat_map(|&s| [s, s]).collect();
+        Some(Arc::new(Clip::stereo(at_mixer_rate(&stereo)).lossy()))
     }
 
     /// The bytes of `name` in the sound pack.
@@ -333,9 +334,30 @@ pub fn crop(sprite: &Sprite) -> Placed {
     }
 }
 
+/// Rate of every sound and voice: the engine opens `waveOut` at
+/// `22050 × DAT_006cc648` Hz, and that factor is always 1 (`0x42e63a`), so
+/// the mixer takes one source sample per output sample.
+const SOURCE_RATE: u32 = 22_050;
+
+/// Interleaved stereo samples at [`SOURCE_RATE`], resampled to the mixer's
+/// rate (twice as many frames).
+fn at_mixer_rate(stereo: &[i16]) -> Vec<i16> {
+    vnr_core::ogg::resample_stereo(stereo, SOURCE_RATE, vnr_core::audio::SAMPLE_RATE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sounds_play_at_the_engine_rate() {
+        // One second at the source rate lasts one second in the mixer.
+        let second = vec![0i16; SOURCE_RATE as usize * 2];
+        assert_eq!(
+            at_mixer_rate(&second).len() / 2,
+            vnr_core::audio::SAMPLE_RATE as usize
+        );
+    }
 
     #[test]
     fn crop_keeps_the_position() {

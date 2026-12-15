@@ -3253,6 +3253,10 @@ impl Session for Game {
         art
     }
 
+    fn at_title(&self) -> bool {
+        matches!(self.engine.mode, Mode::Title { .. })
+    }
+
     fn own_screen(&self) -> bool {
         self.engine.history_view.is_some()
     }

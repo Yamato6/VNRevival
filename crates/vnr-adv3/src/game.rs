@@ -1039,7 +1039,7 @@ impl Host for Engine {
                 return Flow::Wait;
             }
             0x1a => {
-                self.event = Some(SessionEvent::ToMenu);
+                self.event = Some(SessionEvent::Exit);
                 self.mode = Mode::Paused;
                 return Flow::Wait;
             }
@@ -2089,6 +2089,10 @@ impl Session for Game {
         self.move_mouths();
         self.draw(frame.canvas);
         self.engine.event.take().unwrap_or(SessionEvent::Continue)
+    }
+
+    fn at_title(&self) -> bool {
+        self.on_title()
     }
 
     fn open_history(&mut self) -> bool {

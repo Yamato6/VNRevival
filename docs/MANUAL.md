@@ -98,6 +98,14 @@ the arrows in the bottom right corner (or Left and Right) change it.
 You can pick the first style, the game's own and those of the heroines
 whose ending you have seen, or all of them with *Unlock all extras*.
 
+With the game's own title, *Main menu* in the pause menu goes back to
+that title, and the title's own Exit goes back to the library (so does
+*Change game* in the pause menu). In Large PonPon *Unlock all extras*
+also opens おまけ on the title, and the original's CG, music and H
+scenes screens show everything. Snow Radish Vacation's title has no
+extras button in the original: open the pause menu over it and choose
+*Extras*.
+
 ## Playing
 
 | Action | Mouse | Keyboard |
@@ -119,7 +127,8 @@ the message and on *Reading → Auto mode speed*; it can also wait for the
 voice to end. A choice always waits for you.
 
 The **pause menu** has: back to the game, save, load, history, auto mode,
-settings, main menu and quit. Escape or a right click closes any screen.
+settings, extras (over the game's own title only), main menu, change
+game and quit. Escape or a right click closes any screen.
 
 In **果てしなく青い** the row of buttons under the message window works
 as in the original: save, load, quick save, quick load, system (the

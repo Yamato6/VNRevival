@@ -68,6 +68,13 @@ const TEXTS: &[(&str, &str, &str, &str)] = &[
     ("pause.auto", "Auto mode", "Modo auto", "オートモード"),
     ("game.auto", "AUTO", "AUTO", "AUTO"),
     ("pause.menu", "Main menu", "Menú principal", "タイトルへ"),
+    ("pause.extras", "Extras", "Extras", "おまけ"),
+    (
+        "pause.library",
+        "Change game",
+        "Cambiar juego",
+        "ゲームを変更",
+    ),
     ("pause.quit", "Quit", "Salir", "終了"),
     ("slots.save", "Save", "Guardar partida", "セーブ"),
     ("slots.load", "Load", "Cargar partida", "ロード"),

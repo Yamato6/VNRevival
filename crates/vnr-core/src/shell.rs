@@ -77,14 +77,16 @@ const MENU_ITEMS: [&str; 6] = [
     "menu.library",
     "menu.quit",
 ];
-const PAUSE_ITEMS: [&str; 8] = [
+const PAUSE_ITEMS: [&str; 10] = [
     "pause.resume",
     "pause.save",
     "pause.load",
     "pause.history",
     "pause.auto",
     "pause.settings",
+    "pause.extras",
     "pause.menu",
+    "pause.library",
     "pause.quit",
 ];
 /// Settings tabs; the last one, the game's options, only for a game
@@ -930,8 +932,17 @@ impl Shell {
             SessionEvent::ToMenu => {
                 self.in_game = false;
                 self.session.silence();
+                if self.settings.start == StartScreen::Original {
+                    // The game's own title is the menu.
+                    self.start(Start::OriginalTitle);
+                    if self.in_game {
+                        return;
+                    }
+                }
                 self.screens = vec![Screen::MainMenu { focus: None }];
             }
+            SessionEvent::Exit if self.launcher.is_some() => self.change_game(),
+            SessionEvent::Exit => self.quit = true,
             SessionEvent::OpenLoad => {
                 let screen = self.slots_screen(false, true);
                 self.screens.push(screen);
@@ -1186,6 +1197,10 @@ impl Shell {
                                 focus: None,
                             }),
                             "pause.menu" => Action::ToMenu,
+                            "pause.extras" => {
+                                Action::Replace(self.extras_screen(false, extras::GALLERY))
+                            }
+                            "pause.library" => Action::ChangeGame,
                             "pause.auto" => {
                                 self.set_auto(!self.auto);
                                 Action::Close
@@ -1358,6 +1373,8 @@ impl Shell {
             "pause.save" => self.can_save(),
             "pause.load" => self.slots.is_some(),
             "pause.history" => self.session.can_save(),
+            "pause.extras" => self.extras && !self.replaying && self.session.at_title(),
+            "pause.library" => self.launcher.is_some(),
             _ => true,
         }
     }
@@ -1851,6 +1868,16 @@ fn pause_rects() -> Vec<Rect> {
     (0..PAUSE_ITEMS.len())
         .map(|i| Rect::new(500, top + i as i32 * 60, 280, 48))
         .collect()
+}
+
+/// The place of pause menu item `key`.
+#[cfg(test)]
+fn pause_item(key: &str) -> Rect {
+    let i = PAUSE_ITEMS
+        .iter()
+        .position(|&k| k == key)
+        .expect("no such item");
+    pause_rects()[i]
 }
 
 fn slot_rect(i: usize) -> Rect {
@@ -2696,7 +2723,7 @@ mod tests {
         let frames = log.borrow().frames;
         step(&mut shell, &mixer, &mut canvas, &[]);
         assert_eq!(log.borrow().frames, frames);
-        let save = pause_rects()[1];
+        let save = pause_item("pause.save");
         step(
             &mut shell,
             &mixer,
@@ -2716,7 +2743,7 @@ mod tests {
         assert_eq!(saved.chapter, "One");
 
         // Load it from the pause menu: back in the game.
-        let load = pause_rects()[2];
+        let load = pause_item("pause.load");
         step(
             &mut shell,
             &mixer,
@@ -2765,7 +2792,7 @@ mod tests {
             &mut canvas,
             &[InputEvent::KeyDown(Key::Escape)],
         );
-        let menu = pause_rects()[6];
+        let menu = pause_item("pause.menu");
         step(
             &mut shell,
             &mixer,
@@ -2905,7 +2932,7 @@ mod tests {
             &mut canvas,
             &[InputEvent::KeyDown(Key::Escape)],
         );
-        let menu = pause_rects()[6];
+        let menu = pause_item("pause.menu");
         step(
             &mut shell,
             &mixer,
@@ -2939,6 +2966,46 @@ mod tests {
             shell.screens.len()
         );
         assert_eq!(log.borrow().started.last(), Some(&Start::OriginalTitle));
+
+        // There "Main menu" is the game's own title again.
+        log.borrow_mut().next = Some(SessionEvent::ToMenu);
+        step(&mut shell, &mixer, &mut canvas, &[]);
+        assert!(shell.in_game() && shell.screens.is_empty());
+        assert_eq!(log.borrow().started.len(), 3);
+        assert_eq!(log.borrow().started.last(), Some(&Start::OriginalTitle));
+
+        // The game's own Exit leaves for the library.
+        log.borrow_mut().next = Some(SessionEvent::Exit);
+        step(&mut shell, &mixer, &mut canvas, &[]);
+        assert!(matches!(shell.screens.as_slice(), [Screen::Library(_)]));
+        assert!(!shell.quit);
+
+        // So does "Change game" in the pause menu.
+        step(
+            &mut shell,
+            &mixer,
+            &mut canvas,
+            &[click(card.x + 40, card.y + 60)],
+        );
+        assert!(shell.in_game());
+        step(
+            &mut shell,
+            &mixer,
+            &mut canvas,
+            &[InputEvent::KeyDown(Key::Escape)],
+        );
+        // Not at the game's title: no extras from there.
+        let extras = PAUSE_ITEMS.iter().position(|&k| k == "pause.extras");
+        assert!(!shell.pause_enabled(extras.unwrap()));
+        let change = pause_item("pause.library");
+        step(
+            &mut shell,
+            &mixer,
+            &mut canvas,
+            &[click(change.x + 5, change.y + 5)],
+        );
+        assert!(matches!(shell.screens.as_slice(), [Screen::Library(_)]));
+        assert_eq!(shell.session().title(), "VNRevival");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -3180,7 +3247,7 @@ mod tests {
         let slot = slot_rect(0);
         shoot(&mut shell, "12-saved", &[click(slot.x + 5, slot.y + 5)]);
         // Saving goes back to the pause menu.
-        let load = pause_rects()[2];
+        let load = pause_item("pause.load");
         shoot(&mut shell, "13-load", &[click(load.x + 5, load.y + 5)]);
         shoot(&mut shell, "13-load-hover", &[hover(slot_rect(0))]);
         shoot(&mut shell, "14-pause", &escape);

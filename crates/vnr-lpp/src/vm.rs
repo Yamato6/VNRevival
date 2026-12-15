@@ -265,11 +265,27 @@ pub struct Machine {
     pub vars: Vars,
     frames: Vec<Frame>,
     subs: HashMap<u8, Place>,
+    /// Scripts in which the global flags (`f1024`-`f4095`) read as set,
+    /// as long as no other script is running or waiting to be returned
+    /// to: VNRevival's "unlock everything" for the original's title and
+    /// extras. Nothing is written, so saves and the kept flags never see
+    /// it. Empty: off.
+    pub reveal_in: Vec<&'static str>,
 }
 
 impl Machine {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Whether flag `n` reads as set because of [`Machine::reveal_in`].
+    fn reveals(&self, n: i32) -> bool {
+        let global = crate::system::GLOBAL_START as i32 * 8..crate::system::GLOBAL_END as i32 * 8;
+        let allowed = |place: &Place| self.reveal_in.contains(&place.code.name.as_str());
+        global.contains(&n)
+            && !self.reveal_in.is_empty()
+            && !self.frames.is_empty()
+            && (self.frames.iter()).all(|f| allowed(&f.at) && f.returns.iter().all(allowed))
     }
 
     /// Whether any frame runs.
@@ -380,6 +396,9 @@ impl Machine {
         let mut stack: Vec<i32> = Vec::new();
         for token in &expr.0 {
             match token {
+                Token::Var(v) if v.kind == VarKind::Flag && self.reveals(v.index) => {
+                    stack.push(1);
+                }
                 Token::Var(v) => {
                     let value = self.vars.get(*v);
                     stack.push(value);
@@ -623,6 +642,34 @@ mod tests {
 
     fn code(name: &str, bytes: &[u8]) -> Arc<Code> {
         Arc::new(Code::new(name, Script::parse(bytes).unwrap()))
+    }
+
+    #[test]
+    fn reveals_global_flags_only_in_the_menus() {
+        let flag = |index| {
+            Expr(vec![Token::Var(Var {
+                kind: VarKind::Flag,
+                index,
+            })])
+        };
+        let mut vm = Machine::new();
+        vm.reveal_in = vec!["START", "CGMODE"];
+        // Nothing runs yet.
+        assert_eq!(vm.eval(&flag(4000)), 0);
+        vm.call(code("START", &[0x00]));
+        assert_eq!(vm.eval(&flag(4000)), 1);
+        // Only the kept flags, and nothing is written.
+        assert_eq!(vm.eval(&flag(92)), 0);
+        assert!(!vm.vars.flag(4000));
+        vm.call(code("CGMODE", &[0x00]));
+        assert_eq!(vm.eval(&flag(1530)), 1);
+        // A scene replayed from there reads the real flags.
+        vm.call(code("F4016", &[0x00]));
+        assert_eq!(vm.eval(&flag(4000)), 0);
+        vm.reveal_in.clear();
+        vm.stop();
+        vm.call(code("START", &[0x00]));
+        assert_eq!(vm.eval(&flag(4000)), 0);
     }
 
     #[test]

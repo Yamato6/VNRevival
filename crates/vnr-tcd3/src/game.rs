@@ -1195,7 +1195,7 @@ impl Game {
             Reply::Quit => {
                 self.config = None;
                 self.system.save();
-                self.e.event = Some(SessionEvent::Quit);
+                self.e.event = Some(SessionEvent::Exit);
             }
         }
     }
@@ -1732,7 +1732,11 @@ impl Game {
             // The original's settings screen (`CONF_*`) is not there yet:
             // VNRevival's own are in its menu.
             Action::Config => self.open_config(true),
-            Action::Quit | Action::Menu => {
+            Action::Quit => {
+                self.e.sound.stop_all(0);
+                self.e.event = Some(SessionEvent::Exit);
+            }
+            Action::Menu => {
                 self.e.sound.stop_all(0);
                 self.e.event = Some(SessionEvent::ToMenu);
             }
@@ -2729,6 +2733,10 @@ impl Session for Game {
         e.cockpit_hover = None;
         self.rec = Some(Rec::new(pages));
         true
+    }
+
+    fn at_title(&self) -> bool {
+        matches!(self.e.mode, Mode::Title(_)) && !self.own_screen()
     }
 
     fn own_screen(&self) -> bool {
