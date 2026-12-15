@@ -394,6 +394,9 @@ pub struct Shell {
     /// The frontend can show the game's screen itself, upscaled (see
     /// [`Shell::game_layer`]).
     layer_support: bool,
+    /// The next frame leaves the canvas as it is (see
+    /// [`Shell::skip_drawing`]).
+    skip_draw: bool,
     /// The game's screen at its size in the interface canvas.
     game_view: Upscaler,
     /// `game_view` darkened for the menus over it; `None` when out of
@@ -496,6 +499,7 @@ impl Shell {
             game: Canvas::new(w, h),
             game_frame: 0,
             layer_support: false,
+            skip_draw: false,
             game_view: Upscaler::new(),
             dimmed: None,
             started: false,
@@ -761,6 +765,12 @@ impl Shell {
     /// layer of its own (see [`Shell::game_layer`]).
     pub fn support_game_layer(&mut self) {
         self.layer_support = true;
+    }
+
+    /// The next frame runs without drawing the interface: the frontend
+    /// is catching up and only shows the last of the frames it runs.
+    pub fn skip_drawing(&mut self) {
+        self.skip_draw = true;
     }
 
     /// The game's screen and where it goes (in interface pixels), when
@@ -2034,7 +2044,9 @@ impl App for Shell {
             self.frozen = frozen;
             self.session.freeze(frozen);
         }
-        self.draw(&mut ui::Surface::new(frame.canvas));
+        if !std::mem::take(&mut self.skip_draw) {
+            self.draw(&mut ui::Surface::new(frame.canvas));
+        }
         if self.quit {
             self.session.silence();
             Flow::Quit
@@ -2370,6 +2382,26 @@ mod tests {
             mixer,
         };
         shell.update(&mut frame)
+    }
+
+    /// A frame run while the frontend catches up leaves the canvas as it
+    /// is; the next one draws again.
+    #[test]
+    fn skipped_frames_do_not_draw() {
+        let Some(font) = font() else {
+            eprintln!("no font, skipping");
+            return;
+        };
+        let mixer = Mixer::new(1);
+        let mut shell = Shell::new(Box::new(Counter::default()), font, ShellOptions::default());
+        let mut canvas = Canvas::new(ui::WIDTH, ui::HEIGHT);
+        canvas.clear(Color::rgb(1, 2, 3));
+        let blank = canvas.clone();
+        shell.skip_drawing();
+        step(&mut shell, &mixer, &mut canvas, &[]);
+        assert_eq!(canvas, blank);
+        step(&mut shell, &mixer, &mut canvas, &[]);
+        assert_ne!(canvas, blank);
     }
 
     #[test]

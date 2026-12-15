@@ -260,6 +260,8 @@ pub fn run(app: &mut Shell, mixer: &Mixer, scale: u32) -> Result<(), String> {
     // canvas until the shell draws on it.
     let mut canvas = Canvas::new(width, height);
     let mut drawn = false;
+    // A picture was drawn that the texture does not have yet.
+    let mut fresh = false;
     let step = Duration::from_secs(1) / FPS;
     let mut next = Instant::now();
     let mut number = 0u64;
@@ -308,8 +310,19 @@ pub fn run(app: &mut Shell, mixer: &Mixer, scale: u32) -> Result<(), String> {
             drawn = false;
         }
 
-        let mut ran = 0;
-        while Instant::now() >= next && ran < MAX_CATCH_UP {
+        // The logic frames due, all run now; only the last one draws, as
+        // only it is shown.
+        let now = Instant::now();
+        let due = if now < next {
+            0
+        } else {
+            let behind = (now - next).as_nanos() / step.as_nanos();
+            u32::try_from(behind).map_or(MAX_CATCH_UP, |b| (b + 1).min(MAX_CATCH_UP))
+        };
+        for ran in 0..due {
+            if ran + 1 < due {
+                app.skip_drawing();
+            }
             let input = std::mem::take(&mut pending);
             let mut frame = Frame {
                 number,
@@ -326,12 +339,14 @@ pub fn run(app: &mut Shell, mixer: &Mixer, scale: u32) -> Result<(), String> {
                 let _ = screen.window_mut().set_title(&wanted);
                 title = wanted;
             }
-            drawn = true;
             number += 1;
             next += step;
-            ran += 1;
         }
-        if ran == MAX_CATCH_UP {
+        if due > 0 {
+            drawn = true;
+            fresh = true;
+        }
+        if due == MAX_CATCH_UP && Instant::now() >= next {
             next = Instant::now() + step;
         }
 
@@ -365,8 +380,10 @@ pub fn run(app: &mut Shell, mixer: &Mixer, scale: u32) -> Result<(), String> {
             typing = wanted;
         }
 
-        // Until the new canvas is drawn on, the old picture stays.
-        if drawn {
+        // Until the new canvas is drawn on, the old picture stays; it is
+        // sent to the graphics card once per new picture, not once per
+        // refresh of the display.
+        if drawn && std::mem::take(&mut fresh) {
             let (cw, ch) = (canvas.width(), canvas.height());
             let fits = texture.as_ref().is_some_and(|t| {
                 let q = t.query();

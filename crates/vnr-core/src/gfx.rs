@@ -244,10 +244,34 @@ impl Canvas {
             return;
         };
         let stride = self.width as usize * 4;
-        for row in dy..dy + ch {
-            let start = row * stride + dx * 4;
-            for px in self.pixels[start..start + cw * 4].chunks_exact_mut(4) {
-                over(px, color.r, color.g, color.b, color.a);
+        let rows = (dy..dy + ch).map(|row| row * stride + dx * 4);
+        match color.a {
+            0 => {}
+            // Opaque: the colour replaces whatever was there, holes too.
+            255 => {
+                let px = [color.r, color.g, color.b, 255];
+                for start in rows {
+                    for dp in self.pixels[start..start + cw * 4].chunks_exact_mut(4) {
+                        dp.copy_from_slice(&px);
+                    }
+                }
+            }
+            a => {
+                // `blend8` with the colour's share worked out once.
+                let keep = 255 - u32::from(a);
+                let add = [color.r, color.g, color.b].map(|v| u32::from(v) * u32::from(a) + 128);
+                for start in rows {
+                    for dp in self.pixels[start..start + cw * 4].chunks_exact_mut(4) {
+                        if dp[3] == 255 {
+                            for (d, add) in dp[..3].iter_mut().zip(add) {
+                                let x = u32::from(*d) * keep + add;
+                                *d = ((x + (x >> 8)) >> 8) as u8;
+                            }
+                        } else {
+                            over(dp, color.r, color.g, color.b, a);
+                        }
+                    }
+                }
             }
         }
     }
@@ -553,6 +577,33 @@ mod tests {
         assert_eq!(blend8(0, 255, 128), 128);
         assert_eq!(blend8(200, 100, 0), 200);
         assert_eq!(blend8(200, 100, 255), 100);
+    }
+
+    /// Filling a rectangle gives what blending each pixel would, over
+    /// opaque pixels and over a hole alike.
+    #[test]
+    fn fills_blend_like_each_pixel() {
+        for color in [
+            Color::rgba(10, 200, 30, 0),
+            Color::rgba(250, 120, 7, 77),
+            Color::rgba(243, 235, 221, 254),
+            Color::rgb(24, 27, 40),
+        ] {
+            let mut canvas = Canvas::new(8, 4);
+            for (i, b) in canvas.rgba_mut().iter_mut().enumerate() {
+                *b = (i * 37 % 256) as u8;
+            }
+            canvas.set_alpha(0, 0, 8, 2, 255);
+            canvas.set_alpha(2, 2, 3, 1, 0);
+            let mut expected = canvas.clone();
+            for px in expected.rgba_mut().chunks_exact_mut(4).skip(1) {
+                over(px, color.r, color.g, color.b, color.a);
+            }
+            expected.rgba_mut()[..4].copy_from_slice(&canvas.rgba()[..4]);
+            canvas.fill_rect(1, 0, 7, 1, color);
+            canvas.fill_rect(0, 1, 8, 3, color);
+            assert_eq!(canvas, expected, "{color:?}");
+        }
     }
 
     #[test]

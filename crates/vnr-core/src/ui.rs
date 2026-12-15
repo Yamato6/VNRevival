@@ -220,16 +220,56 @@ impl<'a> Surface<'a> {
     /// The corners are worked out at the real size, their edge pixels
     /// blended by how much of them the curve covers.
     pub fn fill_round(&mut self, r: Rect, radius: f32, color: Color) {
+        self.fill_round_except(r, radius, color, None);
+    }
+
+    /// `radius` of a rounded `r` in real pixels, with `r` in real pixels.
+    fn real_radius(&self, radius: f32, w: u32, h: u32) -> u32 {
+        (radius * self.sy).round().clamp(0.0, (w.min(h) / 2) as f32) as u32
+    }
+
+    /// The band of [`Self::fill_round`]`(r, radius, ..)` that is filled
+    /// edge to edge, in real pixels: an opaque colour there hides all
+    /// that was under it.
+    fn round_core(&self, r: Rect, radius: f32) -> Rect {
+        let (x, y, w, h) = self.map(r.x, r.y, r.w, r.h);
+        let rad = self.real_radius(radius, w, h);
+        Rect::new(x, y + rad as i32, w, h.saturating_sub(2 * rad))
+    }
+
+    /// Fills `(x, y, w, h)`, in real pixels, but for what is in `hole`.
+    fn fill_except(&mut self, x: i32, y: i32, w: u32, h: u32, color: Color, hole: Option<Rect>) {
+        let (right, bottom) = (x + w as i32, y + h as i32);
+        let cut = hole.and_then(|o| {
+            let (x0, y0) = (o.x.max(x), o.y.max(y));
+            let (x1, y1) = (o.right().min(right), o.bottom().min(bottom));
+            (x0 < x1 && y0 < y1).then_some((x0, y0, x1, y1))
+        });
+        let Some((x0, y0, x1, y1)) = cut else {
+            self.canvas.fill_rect(x, y, w, h, color);
+            return;
+        };
+        let span = |a: i32, b: i32| (b - a) as u32;
+        self.canvas.fill_rect(x, y, w, span(y, y0), color);
+        self.canvas.fill_rect(x, y1, w, span(y1, bottom), color);
+        self.canvas
+            .fill_rect(x, y0, span(x, x0), span(y0, y1), color);
+        self.canvas
+            .fill_rect(x1, y0, span(x1, right), span(y0, y1), color);
+    }
+
+    /// [`Self::fill_round`] but for what is in `hole` (real pixels): a
+    /// part that something opaque covers next.
+    fn fill_round_except(&mut self, r: Rect, radius: f32, color: Color, hole: Option<Rect>) {
         self.touch(r);
         let (x, y, w, h) = self.map(r.x, r.y, r.w, r.h);
-        let rad = (radius * self.sy).round().clamp(0.0, (w.min(h) / 2) as f32) as u32;
+        let rad = self.real_radius(radius, w, h);
         if rad == 0 {
-            self.canvas.fill_rect(x, y, w, h, color);
+            self.fill_except(x, y, w, h, color, hole);
             return;
         }
         // The middle band, then the rows of the corners.
-        self.canvas
-            .fill_rect(x, y + rad as i32, w, h - 2 * rad, color);
+        self.fill_except(x, y + rad as i32, w, h - 2 * rad, color, hole);
         let rf = rad as f32;
         for j in 0..rad {
             // Distance down from the corners' centre to this row's middle.
@@ -255,8 +295,7 @@ impl<'a> Surface<'a> {
             }
             let inner = w - 2 * (rad - solid);
             for &row in &rows {
-                self.canvas
-                    .fill_rect(x + (rad - solid) as i32, row, inner, 1, color);
+                self.fill_except(x + (rad - solid) as i32, row, inner, 1, color, hole);
             }
         }
     }
@@ -432,23 +471,34 @@ pub fn backdrop(canvas: &mut Surface) {
 
 /// A soft shadow under `r`, a little lower than it.
 pub fn shadow(canvas: &mut Surface, r: Rect, radius: f32) {
+    shadow_except(canvas, r, radius, None);
+}
+
+/// [`shadow`] but for what is in `hole` (real pixels), which something
+/// opaque covers next.
+fn shadow_except(canvas: &mut Surface, r: Rect, radius: f32, hole: Option<Rect>) {
     for d in 1..=4 {
         let s = Rect::new(r.x - d, r.y - d + 4, r.w + 2 * d as u32, r.h + 2 * d as u32);
-        canvas.fill_round(s, radius + d as f32, theme::SHADOW);
+        canvas.fill_round_except(s, radius + d as f32, theme::SHADOW, hole);
     }
 }
 
 /// A rounded one-pixel line along the edge of `r`, over `inside`
-/// (opaque): the outline is filled, then the inside again.
+/// (opaque): the outline is filled, then the inside again. The first
+/// two fills leave out what the last one covers.
 fn rule(canvas: &mut Surface, r: Rect, radius: f32, color: Color, inside: Color) {
-    canvas.fill_round(r, radius, inside);
-    canvas.fill_round(r, radius, color);
-    canvas.fill_round(r.inset(1), (radius - 1.0).max(0.0), inside);
+    let (inner, inner_radius) = (r.inset(1), (radius - 1.0).max(0.0));
+    let hole = (inside.a == 255).then(|| canvas.round_core(inner, inner_radius));
+    canvas.fill_round_except(r, radius, inside, hole);
+    canvas.fill_round_except(r, radius, color, hole);
+    canvas.fill_round(inner, inner_radius, inside);
 }
 
 /// A panel: opaque ink with the seal's double rule, over a shadow.
 pub fn panel(canvas: &mut Surface, r: Rect) {
-    shadow(canvas, r, PANEL_RADIUS);
+    // Under the panel's opaque middle the shadow is never seen.
+    let hole = canvas.round_core(r.inset(1), PANEL_RADIUS - 1.0);
+    shadow_except(canvas, r, PANEL_RADIUS, Some(hole));
     rule(canvas, r, PANEL_RADIUS, theme::BORDER, theme::PANEL);
     rule(
         canvas,
