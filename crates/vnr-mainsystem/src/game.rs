@@ -2213,7 +2213,6 @@ impl Session for Game {
 mod tests {
     use super::*;
 
-    #[path = "../../walkthrough.rs"]
     mod walkthrough;
 
     fn game_dir() -> Option<PathBuf> {

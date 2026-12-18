@@ -593,7 +593,7 @@ The behaviour comes from reading the program, not from traces of the
 original running; a difference found by playing both side by side is
 a bug.
 
-`every_heroine_has_her_ending` (`src/walkthrough.rs`) plays two
+`every_heroine_has_her_ending` (`src/game/tests/walkthrough.rs`) plays two
 published walkthroughs, picking each choice by its text, to every
 heroine's staff roll, in their order on one game, since some routes
 only open after others (ユマ's needs 麻由夏's, 秋帆's, 春瑠's and 冬乃's
