@@ -240,6 +240,61 @@ impl Art {
     }
 }
 
+/// Where text goes: into the game's screen, or, for the overlay
+/// ([`vnr_core::Session::draw_overlay`]), kept to be written later at the
+/// window's resolution, in the same place and order.
+#[derive(Debug, Clone, Default)]
+pub struct Pen {
+    kept: Option<Vec<Written>>,
+}
+
+/// One line kept for the overlay.
+#[derive(Debug, Clone)]
+pub struct Written {
+    pub x: f32,
+    pub y: f32,
+    pub text: String,
+    pub style: TextStyle,
+}
+
+impl Pen {
+    /// A pen that writes into the screen (`false`) or keeps the lines
+    /// for the overlay (`true`).
+    pub fn new(overlay: bool) -> Self {
+        Self {
+            kept: overlay.then(Vec::new),
+        }
+    }
+
+    /// Writes one line with its top-left corner at `(x, y)`, or keeps it.
+    pub fn line(
+        &mut self,
+        canvas: &mut Canvas,
+        font: &mut Font,
+        x: f32,
+        y: f32,
+        text: &str,
+        style: TextStyle,
+    ) {
+        match &mut self.kept {
+            Some(kept) => kept.push(Written {
+                x,
+                y,
+                text: text.to_string(),
+                style,
+            }),
+            None => {
+                font.draw_line(canvas, x, y, text, style);
+            }
+        }
+    }
+
+    /// The lines kept for the overlay.
+    pub fn kept(&self) -> &[Written] {
+        self.kept.as_deref().unwrap_or_default()
+    }
+}
+
 /// How VNRevival's settings show the text: the original's at their
 /// defaults.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -269,7 +324,7 @@ impl Look {
         }
     }
 
-    fn style(&self, color: Color) -> TextStyle {
+    pub fn style(&self, color: Color) -> TextStyle {
         let color = if self.high_contrast {
             Color::WHITE
         } else {
@@ -464,6 +519,7 @@ impl Message {
         &self,
         canvas: &mut Canvas,
         font: &mut Font,
+        pen: &mut Pen,
         art: &Art,
         look: &Look,
         pace: Pace,
@@ -484,7 +540,7 @@ impl Message {
                     let w = font.measure(name, size);
                     let x = PLATE.0 as f32 + (PLATE_SIZE.0 as f32 - w).max(0.0) / 2.0;
                     let y = PLATE.1 as f32 + (PLATE_SIZE.1 as f32 - size) / 2.0;
-                    font.draw_line(canvas, x, y, name, style);
+                    pen.line(canvas, font, x, y, name, style);
                 }
             }
         }
@@ -501,7 +557,7 @@ impl Message {
             left -= n;
             let text: String = line.chars().take(n).collect();
             let y = TEXT.1 + i as i32 * look.line;
-            font.draw_line(canvas, TEXT.0 as f32, y as f32, &text, style);
+            pen.line(canvas, font, TEXT.0 as f32, y as f32, &text, style);
         }
         // The box: with the orbs while waiting, unless skipping.
         let waiting = matches!(self.state, State::Page | State::End);

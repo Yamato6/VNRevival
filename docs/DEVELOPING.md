@@ -545,7 +545,14 @@ rests and changes); the mouths of the event pictures and sprites
 while the voice is louder than its threshold; the opening movie
 (`OPEN.avi`, Indeo 5 with Microsoft ADPCM sound); the original's title
 (the logo with its voice once the game is finished, the cover, the menu
-of `menu.TEXB` and its extras submenu); and the staff roll of `Ending`
+of `menu.TEXB` and its extras submenu); the original's backlog
+(`backlog`, states 0xc8 and 0xc9: the scene under black at half
+opacity, the entries laid out around the current one as `FUN_10012990`
+does, in their characters' colours, and the bar of `BKLOG.TEXB` with
+its six buttons, from the table at `0x10041b50`); the text of the
+window, the choices and the backlog as an overlay at the window's
+resolution (`message::Pen` keeps each line in place of writing it, and
+`draw_overlay` writes them all at the real size); and the staff roll of `Ending`
 (state 0x212: twelve staff cards over six of the heroine's pictures,
 then her last two, to `KOIYORI`; it can only be cut short once it has
 been seen through, and leads back to the logo).
@@ -573,9 +580,16 @@ known differences are deliberate or not yet settled:
   are not read.
 - The original title only shows with *At start* set to it. Its
   つづきから, おぷしょん and the extras submenu open VNRevival's load,
-  settings and extras screens, and so do the window's BACKLOG and OPTION
-  tabs: the original's own backlog, save, option and extras screens are
-  not drawn.
+  settings and extras screens, and so does the window's OPTION tab: the
+  original's own save, option and extras screens are not drawn. Its
+  BACKLOG tab opens the original's backlog, except with high contrast
+  on, which gets VNRevival's history.
+- The backlog's keys are read from `InputKeybord.mod` by index, which
+  was not followed into that module: VNRevival gives them the up and
+  down arrows, Page Up and Page Down (and left and right), Enter or
+  Space, and Escape or Backspace, by what each one does. Its text is
+  written in the font and size chosen in VNRevival, not in the font
+  the original picks for each character.
 - The text is typed at VNRevival's text speed and drawn in the font
   chosen there; at the default size and spacing the window holds the
   original's 28-pixel text, four lines a page, and the other text
@@ -603,7 +617,8 @@ walkthroughs: two of 郁子's choices that belong to 冬乃's route, and
 sets her count to 美織's plus one (`730mi`), and her ending then never
 comes. `the_staff_roll_runs_to_the_logo`, `every_scene_replays_to_its_end`
 and `every_gallery_picture_and_track_is_there` check the rest of the
-extras and the ending.
+extras and the ending, and `the_backlog_shows_the_history` the
+backlog.
 
 ## Working on VNTools-rs at the same time
 

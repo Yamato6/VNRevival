@@ -7,6 +7,7 @@
 //! follows.
 
 pub mod assets;
+pub mod backlog;
 pub mod flags;
 pub mod gallery;
 pub mod game;

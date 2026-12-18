@@ -151,7 +151,7 @@ F4 and the pause menu open VNRevival's. "Jump to the next choice"
 already finished once.
 
 In **妹でいこう！** the tabs above the message window work as in the
-original: BACKLOG opens the history, SKIP turns skipping on and off,
+original: BACKLOG opens the original's backlog, SKIP turns skipping on and off,
 AUTO MODE turns auto mode on and off, OPTION opens the settings, and the
 round button at the top right hides the window until the next click. The
 orb at the bottom right turns while the game waits for you.
@@ -421,6 +421,17 @@ button to scroll with the mouse: a mark shows where you pressed, and
 moving the pointer above or below it scrolls that way, faster further
 away. The next click or key stops scrolling. With high contrast on, the
 history is VNRevival's.
+
+妹でいこう！ shows its own backlog: the scene darkened, the current
+message in the middle in its character's colour and the others above
+and below it, and a bar on the right (half a page back, one back, the
+voice, one on, half a page on, close). Click a message to bring it to
+the middle and hear its voice, or press the voice button or Enter for
+the one in the middle. The wheel and the up and down arrows move one
+message, Page Up, Page Down and the left and right arrows half a page;
+moving on past the last message closes it, and so do the close button,
+a right click, Escape and Backspace. With high contrast on, the history
+is VNRevival's.
 
 ## Extras
 

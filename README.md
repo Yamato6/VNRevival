@@ -97,9 +97,9 @@ Whatever the settings:
   pictures, which characters are voiced) are there too, and
   果てしなく青い keeps its own settings screen next to VNRevival's.
   Snow Radish Vacation keeps its own title, map, uniform select and
-  history screens, and 妹でいこう！ offers the switches of the original's
-  option screen (hair-down pictures, manga symbols, which characters are
-  voiced).
+  history screens, and 妹でいこう！ keeps its own backlog and offers the
+  switches of the original's option screen (hair-down pictures, manga
+  symbols, which characters are voiced).
 
 | Action | Mouse | Keyboard |
 |---|---|---|
@@ -148,7 +148,7 @@ one and how to make your own.
 | Overflow `MAIN.EXE` | Large PonPon (Overflow, 1999) | Playable from start to finish on its original scripts, with the title, the map, the heart menu, the original's message window, choices and log, every transition, animated mouths and the staff roll. Every engine function is implemented and checked against the original program. Its MIDI music plays through the bundled SoundFont, so it sounds close to, not exactly like, the original's synthesizer. Automated tests play two published walkthroughs to every ending (every heroine's, with and without a child where there is one, メルチナ's, all five together, the head nurse's, and さつき's over four playthroughs in a row), with their epilogues and staff roll, and a route of their own reaches the bad ending. |
 | TOPCAT TCD3 (`AO_VO.exe`) | 果てしなく青い、この空の下で…。[完全版] (TOPCAT) | Playable from start to finish on its original scripts, with the original's own screens: the three bookmarks and the season select, the message windows (also written vertically), the buttons under them, its history, settings and save screens, the extra story and the opening movie. Every command the scripts use is implemented and checked against the original program. Automated tests play a published walkthrough to every heroine's true and bad ending, the extra story and the after-stories of the expert clear. |
 | OverflowADV3 (`OF_ADV3.EXE`) | Snow Radish Vacation (Overflow, 2001) | Playable from start to finish on its original scripts, with the original's own screens: the title, the uniform select, the map with its clock, the message window, choices and history, the falling snow of the opening and the staff roll. Its transitions are drawn as the original's CPU module draws them (dissolves, mosaic, slides, figures walking in). Scene replay offers the scenes the original saved for itself, plus the opening and the ending. Automated tests play a published walkthrough to 神楽's happy ending and the two endings that branch from it, checking the map's clock at every visit, and replay every scene to its end. |
-| Overflow MainSystem (`MainSystem.exe`) | 妹でいこう！ (Overflow, 2002) | Playable from start to finish on its original scripts, with the original's own title (the logo, the cover and its menu with the extras), message window with its buttons and turning orbs, name plates, choices, manga symbols, mouths moving with the voice, every transition (fades, cross-fades and mask wipes), the opening movie and the staff roll. Every command the scripts use is implemented and checked against the original program, and the gallery, music room and scene replay follow the original's own tables. Automated tests play two published walkthroughs to every heroine's ending through the staff roll, in the order the routes open, and replay every scene to its end. |
+| Overflow MainSystem (`MainSystem.exe`) | 妹でいこう！ (Overflow, 2002) | Playable from start to finish on its original scripts, with the original's own title (the logo, the cover and its menu with the extras), message window with its buttons and turning orbs, name plates, choices, its backlog, manga symbols, mouths moving with the voice, every transition (fades, cross-fades and mask wipes), the opening movie and the staff roll. Every command the scripts use is implemented and checked against the original program, and the gallery, music room and scene replay follow the original's own tables. Automated tests play two published walkthroughs to every heroine's ending through the staff roll, in the order the routes open, and replay every scene to its end. |
 
 More engines are planned. If you would like a game supported, open a
 [game request](https://github.com/Yamato6/VNRevival/issues/new/choose).

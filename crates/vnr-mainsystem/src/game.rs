@@ -16,6 +16,7 @@ use std::sync::Arc;
 use overflow_mainsystem::text::Translation;
 use serde::{Deserialize, Serialize};
 use vnr_core::mods::{self, ModEntry};
+use vnr_core::ui::Surface;
 use vnr_core::{
     BackendError, Canvas, Clip, Color, Ducking, FPS, Font, FontFamily, Frame, GalleryEntry,
     GameOption, HistoryEntry, InputEvent, Key, Language, Mixer, MouseButton, ReplayScene, SaveData,
@@ -23,11 +24,12 @@ use vnr_core::{
 };
 
 use crate::assets::Assets;
+use crate::backlog::{self, Action as LogAction};
 use crate::flags::{CHOICE_FLAGS, Flags, PICTURE_FLAGS, Store};
 use crate::gallery::{self, SCENES, TRACKS};
 use crate::ini::Ini;
 use crate::manpu::{self, Anim, Kept};
-use crate::message::{self, Art, Button, Look, Message, Pace, State};
+use crate::message::{self, Art, Button, Look, Message, Pace, Pen, State};
 use crate::movie::Movie;
 use crate::stage::{self, Base, CENTRE, Figure, LEFT, Placed, RIGHT, ScreenMouth, Stage};
 use crate::title::{self, Item as TitleItem, Menu};
@@ -184,6 +186,13 @@ struct Entry {
     speaker: Option<String>,
     text: String,
     voice: Option<String>,
+    /// `chr_set`'s character, for the backlog's colour and name (absent
+    /// in saves made before it was kept).
+    #[serde(default)]
+    character: Option<i32>,
+    /// A picked choice.
+    #[serde(default)]
+    choice: bool,
 }
 
 /// What `Setmes` prepared.
@@ -263,6 +272,14 @@ pub struct Engine {
     /// The manga symbols' slots.
     manpu: Vec<Option<Anim>>,
     movie: Option<Movie>,
+    /// The original's backlog, while it is open, and its pictures.
+    backlog: Option<backlog::View>,
+    backlog_art: Option<backlog::Art>,
+    /// The text is written by [`Session::draw_overlay`], at the window's
+    /// resolution, and not into the screen.
+    overlay: bool,
+    /// The text of the last frame drawn, kept for the overlay.
+    pen: Pen,
     /// Which music channel plays (`+0x1e14`).
     music_player: usize,
 
@@ -525,6 +542,8 @@ impl Engine {
             speaker: (!self.speaker.is_empty()).then(|| self.speaker.clone()),
             text: prepared.text,
             voice,
+            character: Some(self.character),
+            choice: false,
         });
         if self.history.len() > HISTORY_LIMIT {
             self.history.remove(0);
@@ -1178,6 +1197,10 @@ impl Game {
             music: None,
             manpu: vec![None; manpu::SLOTS],
             movie: None,
+            backlog: None,
+            backlog_art: None,
+            overlay: false,
+            pen: Pen::default(),
             music_player: 0,
             skipping: false,
             auto: false,
@@ -1333,6 +1356,7 @@ impl Game {
         e.character = 0;
         e.manpu.iter_mut().for_each(|a| *a = None);
         e.movie = None;
+        e.backlog = None;
     }
 
     /// The game is over (state 0xe6): what it found is kept, and the
@@ -1534,6 +1558,8 @@ impl Game {
             speaker: None,
             text: format!("→ {}", item.text),
             voice: None,
+            character: None,
+            choice: true,
         });
         self.vm.set_system(PICKED, i as i32);
         self.resume();
@@ -1776,8 +1802,159 @@ impl Game {
         }
     }
 
+    /// The backlog's line for each entry of the history.
+    fn backlog_lines(&self) -> Vec<backlog::Line> {
+        let e = &self.engine;
+        (e.history.iter())
+            .map(|h| {
+                // Saves made before `choice` was kept mark one by its arrow.
+                let old_choice =
+                    h.character.is_none() && h.speaker.is_none() && h.text.starts_with("→ ");
+                if h.choice || old_choice {
+                    return backlog::Line {
+                        name: None,
+                        text: h.text.trim_start_matches("→ ").to_string(),
+                        color: Color::WHITE,
+                        voice: None,
+                    };
+                }
+                let named = match h.character {
+                    Some(c) => c != backlog::NARRATOR,
+                    None => h.speaker.is_some(),
+                };
+                backlog::Line {
+                    name: named.then(|| h.speaker.clone().unwrap_or_default()),
+                    text: h.text.clone(),
+                    color: e.ini.text_color(h.character.unwrap_or(0)),
+                    voice: h.voice.clone(),
+                }
+            })
+            .collect()
+    }
+
+    /// Opens the original's backlog (state 200), unless high contrast asks
+    /// for VNRevival's own history.
+    fn open_backlog(&mut self) -> bool {
+        let e = &self.engine;
+        let at_text = matches!(e.mode, Mode::Message | Mode::Choice { .. });
+        if !at_text || e.history.is_empty() || e.player.high_contrast {
+            return false;
+        }
+        let lines = self.backlog_lines();
+        let e = &mut self.engine;
+        if e.backlog_art.is_none() {
+            e.backlog_art = backlog::Art::load(&mut e.assets);
+        }
+        e.stop(CHANNEL_VOICE);
+        e.backlog = Some(backlog::View::new(lines, e.look));
+        true
+    }
+
+    /// The backlog's input (state 0xc9).
+    fn backlog_input(&mut self, frame: &Frame<'_>) {
+        let e = &mut self.engine;
+        let Some(view) = e.backlog.as_mut() else {
+            return;
+        };
+        let mut actions = Vec::new();
+        for event in frame.input {
+            let action = match event {
+                InputEvent::MouseMove { x, y } => {
+                    e.pointer = (*x, *y);
+                    None
+                }
+                InputEvent::MouseDown {
+                    button: MouseButton::Left,
+                    x,
+                    y,
+                } => {
+                    e.pointer = (*x, *y);
+                    match backlog::button_at(*x, *y) {
+                        Some(b) => Some(b.action()),
+                        None => view.entry_at(&mut e.font, *x, *y).map(LogAction::Show),
+                    }
+                }
+                InputEvent::MouseDown {
+                    button: MouseButton::Right,
+                    ..
+                }
+                | InputEvent::KeyDown(Key::Escape | Key::Backspace) => Some(LogAction::Close),
+                InputEvent::Wheel(n) if *n > 1 => Some(LogAction::Page(-1)),
+                InputEvent::Wheel(n) if *n > 0 => Some(LogAction::Move(-1)),
+                InputEvent::Wheel(n) if *n < 0 => Some(LogAction::OnOrClose { page: *n < -1 }),
+                InputEvent::KeyDown(Key::Up) => Some(LogAction::Move(-1)),
+                InputEvent::KeyDown(Key::Down) => Some(LogAction::OnOrClose { page: false }),
+                InputEvent::KeyDown(Key::PageUp | Key::Left) => Some(LogAction::Page(-1)),
+                InputEvent::KeyDown(Key::PageDown | Key::Right) => Some(LogAction::Page(1)),
+                InputEvent::KeyDown(Key::Enter | Key::Space) => Some(LogAction::Voice),
+                _ => None,
+            };
+            actions.extend(action);
+        }
+        view.hover = backlog::button_at(e.pointer.0, e.pointer.1);
+        for action in actions {
+            let Some(view) = e.backlog.as_mut() else {
+                break;
+            };
+            let mut voice = false;
+            match action {
+                LogAction::Move(n) => view.step(n),
+                LogAction::Page(d) => {
+                    let page = view.page(&mut e.font);
+                    view.step(d * page);
+                }
+                LogAction::OnOrClose { .. } if view.at_last() => e.backlog = None,
+                LogAction::OnOrClose { page } => {
+                    let n = if page { view.page(&mut e.font) } else { 1 };
+                    view.step(n);
+                }
+                LogAction::Show(i) => {
+                    view.at = i;
+                    voice = true;
+                }
+                LogAction::Voice => voice = true,
+                LogAction::Close => {
+                    e.backlog = None;
+                    e.stop(CHANNEL_VOICE);
+                }
+            }
+            let line = e.backlog.as_ref().map(|v| &v.lines[v.at]);
+            if voice && let Some(v) = line.and_then(|l| l.voice.clone()) {
+                e.stop(CHANNEL_VOICE);
+                e.play_voice(&v);
+            }
+        }
+    }
+
+    /// Draws the frame again, as `update` last did.
+    #[cfg(test)]
+    fn draw_now(&mut self, canvas: &mut Canvas) {
+        if self.engine.backlog.is_some() {
+            self.draw_backlog(canvas);
+        } else {
+            self.draw(canvas);
+        }
+    }
+
+    /// The scene, without the window, and the backlog over it.
+    fn draw_backlog(&mut self, canvas: &mut Canvas) {
+        let e = &mut self.engine;
+        e.pen = Pen::new(e.overlay);
+        canvas.blend_from(&e.shown_canvas, 255);
+        for m in &e.mouths {
+            m.draw(canvas, 0);
+        }
+        for a in e.manpu.iter().flatten() {
+            a.draw(canvas);
+        }
+        if let Some(view) = &mut e.backlog {
+            view.draw(canvas, &mut e.font, &mut e.pen, e.backlog_art.as_ref());
+        }
+    }
+
     fn draw(&mut self, canvas: &mut Canvas) {
         let e = &mut self.engine;
+        e.pen = Pen::new(e.overlay);
         if let (Mode::Movie, Some(m)) = (&e.mode, &e.movie) {
             m.draw(canvas);
             return;
@@ -1807,7 +1984,8 @@ impl Game {
             return;
         }
         if let Mode::Choice { items, hover } = &e.mode {
-            draw_choice(canvas, &mut e.font, e.art.as_ref(), items, *hover, &e.look);
+            let art = e.art.as_ref();
+            draw_choice(canvas, &mut e.font, &mut e.pen, art, items, *hover, &e.look);
             return;
         }
         if !e.window_shown || e.window_hidden {
@@ -1821,7 +1999,7 @@ impl Game {
             Pace::Normal
         };
         if let (Some(m), Some(art)) = (&e.message, &e.art) {
-            m.draw(canvas, &mut e.font, art, &e.look, pace, e.hover);
+            m.draw(canvas, &mut e.font, &mut e.pen, art, &e.look, pace, e.hover);
         }
     }
 
@@ -1907,6 +2085,7 @@ fn choice_at(items: &[Item], x: i32, y: i32) -> Option<usize> {
 fn draw_choice(
     canvas: &mut Canvas,
     font: &mut Font,
+    pen: &mut Pen,
     art: Option<&Art>,
     items: &[Item],
     hover: Option<usize>,
@@ -1924,7 +2103,7 @@ fn draw_choice(
         let tx = ((longest * 0x20) as f32 - w) / 2.0 - 16.0 + x as f32 + 16.0;
         let color = if lit { CHOICE_LIT } else { CHOICE_TEXT };
         let text_style = vnr_core::TextStyle::plain(size, color);
-        font.draw_line(canvas, tx, y as f32, &item.text, text_style);
+        pen.line(canvas, font, tx, y as f32, &item.text, text_style);
     }
 }
 
@@ -2026,6 +2205,12 @@ impl Session for Game {
                 self.engine.play_music(&name, 0);
             }
         }
+        if self.engine.backlog.is_some() {
+            // The game waits while the backlog is open.
+            self.backlog_input(frame);
+            self.draw_backlog(frame.canvas);
+            return self.engine.event.take().unwrap_or(SessionEvent::Continue);
+        }
         self.input(frame);
         self.animate();
         self.tick();
@@ -2039,6 +2224,25 @@ impl Session for Game {
             &self.engine.mode,
             Mode::Menu(_) | Mode::Cover | Mode::Logo { .. }
         )
+    }
+
+    fn open_history(&mut self) -> bool {
+        self.open_backlog()
+    }
+
+    fn set_overlay(&mut self, on: bool) {
+        self.engine.overlay = on;
+    }
+
+    fn draw_overlay(&mut self, surface: &mut Surface) {
+        let e = &mut self.engine;
+        for w in e.pen.kept() {
+            surface.text(&mut e.font, w.x, w.y, &w.text, w.style);
+        }
+    }
+
+    fn own_screen(&self) -> bool {
+        self.engine.backlog.is_some()
     }
 
     fn can_save(&self) -> bool {
@@ -2207,6 +2411,16 @@ impl Session for Game {
     fn set_auto(&mut self, auto: bool) {
         self.engine.auto = auto;
     }
+
+    /// The movie's sound is its clock: it holds behind the interface's
+    /// screens, so the picture goes on where it stopped.
+    fn freeze(&mut self, frozen: bool) {
+        if let Some(mixer) = &self.engine.mixer
+            && self.engine.movie.is_some()
+        {
+            mixer.set_paused(CHANNEL_MOVIE, frozen);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2244,6 +2458,200 @@ mod tests {
         assert_eq!(ys, vec![200, 264]);
         assert_eq!(choice_at(&items, x, 270), Some(1));
         assert_eq!(choice_at(&items, x, 100), None);
+    }
+
+    /// As an overlay, the screen comes without its text, and the overlay
+    /// drawn over it pixel for pixel gives the same picture: the message
+    /// window's and the backlog's. At twice the size it is where it was.
+    #[test]
+    fn the_overlay_writes_the_text_left_out() {
+        let Some(dir) = game_dir() else { return };
+        let mut game = Game::new(&dir, "妹でいこう！".into()).unwrap();
+        game.start(Start::NewGame).unwrap();
+        let mixer = Mixer::new(16);
+        let mut canvas = Canvas::new(stage::WIDTH, stage::HEIGHT);
+        let named = |game: &Game| {
+            (game.engine.message.as_ref()).is_some_and(|m| {
+                m.state == State::End && !m.speaker.is_empty() && game.engine.mode == Mode::Message
+            })
+        };
+        while !named(&game) || game.engine.history.len() < 3 {
+            let number = game.engine.frame + 1;
+            let at_end = (game.engine.message.as_ref()).is_some_and(|m| m.state == State::End);
+            let click = [InputEvent::MouseDown {
+                button: MouseButton::Left,
+                x: 400,
+                y: 300,
+            }];
+            let input: &[InputEvent] = if at_end && number.is_multiple_of(10) {
+                &click
+            } else {
+                &[]
+            };
+            game.update(&mut Frame {
+                number,
+                input,
+                canvas: &mut canvas,
+                mixer: &mixer,
+            });
+            assert!(number < 60 * 600, "the prologue does not move on");
+        }
+        let same_with_overlay = |game: &mut Game, what: &str| {
+            let (w, h) = (stage::WIDTH, stage::HEIGHT);
+            game.set_overlay(false);
+            let mut whole = Canvas::new(w, h);
+            game.draw_now(&mut whole);
+            assert!(game.engine.pen.kept().is_empty());
+            game.set_overlay(true);
+            let mut screen = Canvas::new(w, h);
+            game.draw_now(&mut screen);
+            assert!(!game.engine.pen.kept().is_empty(), "{what}: no text kept");
+            let differs = (0..h).any(|y| (0..w).any(|x| screen.pixel(x, y) != whole.pixel(x, y)));
+            assert!(differs, "{what}: the text is still in the screen");
+            let mut text = Surface::unscaled(&mut screen);
+            game.draw_overlay(&mut text);
+            let touched = text.touched_real().expect("no overlay");
+            for y in 0..h {
+                for x in 0..w {
+                    assert_eq!(screen.pixel(x, y), whole.pixel(x, y), "{what}: ({x}, {y})");
+                }
+            }
+            // At twice the size, over white: the text is where it was.
+            let mut large = Canvas::new(w * 2, h * 2);
+            large.clear(Color::WHITE);
+            let mut surface = Surface::unscaled(&mut large);
+            let mut text = surface.region(vnr_core::ui::Rect::new(0, 0, w * 2, h * 2), (w, h));
+            game.draw_overlay(&mut text);
+            let large_touched = text.touched_real().expect("no overlay");
+            assert_eq!(large_touched.y / 2, touched.y, "{what}");
+            assert!(large_touched.h >= touched.h * 2 - 4, "{what}");
+            game.set_overlay(false);
+        };
+        same_with_overlay(&mut game, "message");
+        assert!(game.open_history());
+        same_with_overlay(&mut game, "backlog");
+    }
+
+    /// The original's backlog: opens over the scene on the last message,
+    /// moves, replays a voice and closes, and VNRevival's history takes
+    /// its place in high contrast. Writes `backlog*.png` to
+    /// `MAINSYSTEM_SHOTS` if set.
+    #[test]
+    fn the_backlog_shows_the_history() {
+        let Some(dir) = game_dir() else { return };
+        let shots = std::env::var_os("MAINSYSTEM_SHOTS").map(PathBuf::from);
+        let mut game = Game::new(&dir, "妹でいこう！".into()).unwrap();
+        game.start(Start::NewGame).unwrap();
+        let mixer = Mixer::new(16);
+        let mut canvas = Canvas::new(stage::WIDTH, stage::HEIGHT);
+        let step = |game: &mut Game, canvas: &mut Canvas, input: &[InputEvent]| {
+            game.update(&mut Frame {
+                number: game.engine.frame + 1,
+                input,
+                canvas,
+                mixer: &mixer,
+            })
+        };
+        let click = |button, x, y| InputEvent::MouseDown { button, x, y };
+        // Twelve messages in.
+        while game.engine.history.len() < 12 {
+            let at_end = (game.engine.message.as_ref())
+                .is_some_and(|m| m.state == State::End && game.engine.mode == Mode::Message);
+            let number = game.engine.frame;
+            let input = if at_end && number.is_multiple_of(10) {
+                vec![click(MouseButton::Left, 400, 300)]
+            } else {
+                vec![]
+            };
+            step(&mut game, &mut canvas, &input);
+            assert!(number < 60 * 600, "the prologue does not move on");
+        }
+        while game.engine.mode != Mode::Message {
+            step(&mut game, &mut canvas, &[]);
+        }
+
+        // The wheel up opens it, through the interface, on the last entry.
+        assert_eq!(
+            step(&mut game, &mut canvas, &[InputEvent::Wheel(1)]),
+            SessionEvent::OpenHistory
+        );
+        assert!(game.open_history());
+        assert!(game.own_screen());
+        let count = game.engine.history.len();
+        let at = |game: &Game| game.engine.backlog.as_ref().unwrap().at;
+        assert_eq!(at(&game), count - 1);
+        let message = game.engine.message.as_ref().unwrap().elapsed;
+        step(&mut game, &mut canvas, &[]);
+        assert_eq!(
+            game.engine.message.as_ref().unwrap().elapsed,
+            message,
+            "the game waits"
+        );
+        if let Some(dir) = &shots {
+            canvas.save_png(&dir.join("backlog.png")).unwrap();
+        }
+        // The bar is there, and the scene is darkened.
+        assert_eq!(canvas.pixel(790, 10), {
+            let mut c = Canvas::new(800, 600);
+            c.draw(
+                &game.engine.backlog_art.as_ref().unwrap().bar_for_tests(),
+                744,
+                0,
+                255,
+            );
+            c.pixel(790, 10)
+        });
+
+        // Back with the wheel and the arrow, half a page with the button.
+        step(&mut game, &mut canvas, &[InputEvent::Wheel(1)]);
+        step(&mut game, &mut canvas, &[InputEvent::KeyDown(Key::Up)]);
+        assert_eq!(at(&game), count - 3);
+        step(
+            &mut game,
+            &mut canvas,
+            &[click(MouseButton::Left, 770, 150)],
+        );
+        let paged = at(&game);
+        assert!(paged < count - 4, "{paged}");
+        if let Some(dir) = &shots {
+            canvas.save_png(&dir.join("backlog_back.png")).unwrap();
+        }
+        // The current entry's voice with the voice button.
+        let voiced = (0..count)
+            .rev()
+            .find(|&i| game.engine.history[i].voice.is_some());
+        if let Some(i) = voiced {
+            game.engine.backlog.as_mut().unwrap().at = i;
+            step(
+                &mut game,
+                &mut canvas,
+                &[click(MouseButton::Left, 770, 300)],
+            );
+            assert!(mixer.is_playing(CHANNEL_VOICE));
+        }
+        // The down arrow at the last entry closes it.
+        game.engine.backlog.as_mut().unwrap().at = count - 1;
+        step(&mut game, &mut canvas, &[InputEvent::KeyDown(Key::Down)]);
+        assert!(!game.own_screen());
+        assert_eq!(game.engine.mode, Mode::Message);
+
+        // A right click closes it too, and stops the voice.
+        assert!(game.open_history());
+        step(
+            &mut game,
+            &mut canvas,
+            &[click(MouseButton::Right, 400, 300)],
+        );
+        assert!(!game.own_screen());
+        assert!(!mixer.is_playing(CHANNEL_VOICE));
+
+        // In high contrast VNRevival's history takes its place.
+        let settings = PlayerSettings {
+            high_contrast: true,
+            ..PlayerSettings::default()
+        };
+        game.apply(&settings);
+        assert!(!game.open_history());
     }
 
     /// Plays the start of the prologue, a click a second, and writes a
@@ -2342,6 +2750,47 @@ mod tests {
             let scripts = play_through(&dir, pick);
             eprintln!("pick {pick}: {}", scripts.join(" "));
         }
+    }
+
+    /// The opening plays on its own channel, holds behind the interface's
+    /// screens and ends with a click.
+    #[test]
+    fn the_opening_holds_behind_a_menu() {
+        let Some(dir) = game_dir() else { return };
+        let mut game = Game::new(&dir, String::new()).unwrap();
+        let mixer = Mixer::new(16);
+        game.engine.mixer = Some(mixer.clone());
+        assert!(matches!(game.engine.movie("OPEN.avi"), Flow::Wait));
+        assert_eq!(game.engine.mode, Mode::Movie);
+        assert!(mixer.is_playing(CHANNEL_MOVIE));
+
+        // Behind a menu the sound, and with it the picture, holds.
+        mixer.mix(&mut [0i16; 1470]);
+        let position = mixer.position(CHANNEL_MOVIE);
+        game.freeze(true);
+        mixer.mix(&mut [0i16; 1470]);
+        assert_eq!(mixer.position(CHANNEL_MOVIE), position);
+        game.freeze(false);
+        mixer.mix(&mut [0i16; 1470]);
+        assert!(mixer.position(CHANNEL_MOVIE) > position);
+
+        // A click ends it.
+        let mut canvas = Canvas::new(stage::WIDTH, stage::HEIGHT);
+        let click = [InputEvent::MouseDown {
+            button: MouseButton::Left,
+            x: 400,
+            y: 300,
+        }];
+        for (number, input) in [(1, &click[..]), (2, &[][..])] {
+            game.update(&mut Frame {
+                number,
+                input,
+                canvas: &mut canvas,
+                mixer: &mixer,
+            });
+        }
+        assert!(game.engine.movie.is_none());
+        assert!(!mixer.is_playing(CHANNEL_MOVIE));
     }
 
     /// The mouths step through the pattern every 125 ms while the voice
