@@ -1,0 +1,20 @@
+[package]
+name = "vnr-mainsystem"
+description = "VNRevival backend for Overflow's MainSystem engine (妹でいこう！)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+vnr-core.workspace = true
+overflow-mainsystem.workspace = true
+indeo.workspace = true
+encoding_rs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

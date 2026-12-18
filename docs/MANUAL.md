@@ -6,8 +6,9 @@ game: you need the game installed (or copied) on your computer first.
 
 Supported today: **Pure Mail** (Overflow, 2001), the DVD edition,
 **Large PonPon** (らーじPonPon, Overflow, 1999),
-**果てしなく青い、この空の下で…。[完全版]** (TOPCAT) and
-**Snow Radish Vacation** (Overflow, 2001).
+**果てしなく青い、この空の下で…。[完全版]** (TOPCAT),
+**Snow Radish Vacation** (Overflow, 2001) and **妹でいこう！** (Overflow,
+2002).
 
 * [Starting VNRevival](#starting-vnrevival)
 * [The library](#the-library)
@@ -68,7 +69,9 @@ with a picture from the game and when you last played it.
   `MAINSYS.INI` and the `PACK` folder; for 果てしなく青い, the one with
   `AO_VO.exe`, `AO_VO.TSD` and the `DATA*.TCD` files; for Snow Radish
   Vacation, the one with `OF_ADV3.EXE`, `OF_ADV3.INI` and the `PACK`
-  folder. When VNRevival recognises it, the game's name
+  folder; for 妹でいこう！, the one with `MainSystem.exe`, `GAME.INI` and
+  the `pack` and `module` folders. When VNRevival recognises it, the
+  game's name
   appears at the bottom; click **Use this folder**. The drives are listed
   on the left (Windows); `..` goes up one folder.
 * Click a game to play it.
@@ -107,6 +110,14 @@ scenes screens show everything. Snow Radish Vacation's title has no
 extras button in the original: open the pause menu over it and choose
 *Extras*.
 
+妹でいこう！'s own title starts, as the original, with the Overflow logo
+(a click shortens it) and the cover; a click on the cover shows the
+menu. つづきから opens VNRevival's load screen once there is a save,
+おぷしょん VNRevival's settings, and おたのしみ, which appears once you
+have finished the game (or with *Unlock this game's extras*), leads to
+VNRevival's gallery, music room and scenes. After the staff roll the
+game goes back to the logo.
+
 ## Playing
 
 | Action | Mouse | Keyboard |
@@ -138,6 +149,12 @@ the window. Save, load and system open the original's screens; F2, F3,
 F4 and the pause menu open VNRevival's. "Jump to the next choice"
 (次の選択肢までジャンプ) asks first, and only works in scenes you have
 already finished once.
+
+In **妹でいこう！** the tabs above the message window work as in the
+original: BACKLOG opens the history, SKIP turns skipping on and off,
+AUTO MODE turns auto mode on and off, OPTION opens the settings, and the
+round button at the top right hides the window until the next click. The
+orb at the bottom right turns while the game waits for you.
 
 ## Bookmarks and seasons
 
@@ -330,6 +347,18 @@ commands (such as `P` for the text size) only apply to Japanese text,
 and text with spaces wraps between words. Here too `mod.json` needs no
 `names`.
 
+For **妹でいこう！** the mods folder is `mods/mainsystem/`, and the PO
+files come from its script pack:
+
+```
+vntools mainsystem text export "<game>/pack/SCRIPT.cmp" --output text --lang es
+vntools mainsystem text check "<game>/pack/SCRIPT.cmp" text
+```
+
+They hold the messages, the speakers' names and the choices. The main
+characters' names are pictures in the original; a translated name is
+written in their place.
+
 ## Saving and loading
 
 Each game has **10 slots**. You can save whenever the game is waiting
@@ -421,7 +450,13 @@ ending; a scene opens once you have read its first message. The
 original's gallery never recorded anything, so its pictures and music
 fill in as you play in VNRevival. Large
 PonPon's own copy of that folder already has everything unlocked, so its
-extras are all open from the start.
+extras are all open from the start. For 妹でいこう！ VNRevival reads
+`SAVE\SYSTEM.BIN` and the `SAVE\*.BIT` files (what you have read); its
+gallery, music room and scene list are the original's own, by heroine.
+The music room fills in as you hear the tracks in VNRevival, or all at
+once when you have finished the game, as in the original. Some routes
+only open after others: ユマ's, for instance, once 麻由夏's, 秋帆's,
+春瑠's and 冬乃's endings have been seen.
 
 Large PonPon also remembers how many times you have finished the game:
 some of キリシマ's scenes only happen once you have finished it at least
@@ -492,7 +527,11 @@ limited instead of distorting.
 
 **Game** appears for games with options of their own: for Pure Mail,
 [the hero's name](#the-heros-name); for Large PonPon, the names and the
-original's options (same section); for 果てしなく青い and Snow Radish
+original's options (same section); for 妹でいこう！, the switches of the
+original's option screen (pictures with the hair down, the manga
+symbols, the music lowered under voices, no transitions while skipping,
+and which characters are voiced; they start as the game's `GAME.INI`
+has them) and the translation; for 果てしなく青い and Snow Radish
 Vacation, the translation.
 
 ## Fonts
@@ -562,7 +601,8 @@ below it. For Pure Mail it must have `PMAIL.EXE`, `OF_ADV2.INI` and
 `PACK\SCRIPT.DAT`; for Large PonPon, `MAINSYS.INI` and
 `PACK\SCRIPT.DAT`; for 果てしなく青い, `AO_VO.exe`, `AO_VO.TSD` and the
 `DATA*.TCD` files it lists; for Snow Radish Vacation, `OF_ADV3.EXE` or
-`OF_ADV3.INI` and `PACK\SCRIPT.DAT`.
+`OF_ADV3.INI` and `PACK\SCRIPT.DAT`; for 妹でいこう！, `MainSystem.exe`
+and `pack\SCRIPT.cmp`.
 
 **There is no sound.** VNRevival still runs without a sound device. Check
 the volumes in *Settings → Sound* and that the system has an output

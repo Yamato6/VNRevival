@@ -10,6 +10,7 @@ releases are made. For playing, see the [user manual](MANUAL.md).
 * [Large PonPon: what is implemented](#large-ponpon-what-is-implemented)
 * [果てしなく青い: what is implemented](#果てしなく青い-what-is-implemented)
 * [Snow Radish Vacation: what is implemented](#snow-radish-vacation-what-is-implemented)
+* [妹でいこう！: what is implemented](#妹でいこう-what-is-implemented)
 * [Release packages](#release-packages)
 * [Working on VNTools-rs at the same time](#working-on-vntools-rs-at-the-same-time)
 
@@ -22,7 +23,8 @@ VNTools-rs (format crates)      VNRevival
 │   packs, LZSS, ...   │        │ vnr-lpp    backend: engine → Session   │
 │ overflow-lpp         │──────▶ │ vnr-tcd3   backend: engine → Session   │
 │ topcat-tcd3          │──────▶ │ vnr-adv3   backend: engine → Session   │
-│ overflow-adv3        │──────▶ │ vnr-core   runtime, interface, Backend │
+│ overflow-adv3        │──────▶ │ vnr-mainsystem  backend → Session      │
+│ overflow-mainsystem  │──────▶ │ vnr-core   runtime, interface, Backend │
 │ indeo, mpeg1 (video) │        │ vnrevival  the executable              │
 │ vntools-po           │        │                                        │
 └──────────────────────┘        └───────────────────────────────────────┘
@@ -88,9 +90,12 @@ cargo test
 Tests that need real game data are skipped unless an environment variable
 points at the install: `ADV2_GAME_DIR` for Pure Mail, `LPP_GAME_DIR` for
 Large PonPon, `TCD3_GAME_DIR` for 果てしなく青い, `ADV3_GAME_DIR` for Snow
-Radish Vacation. With `VNR_SHOT_DIR` set,
+Radish Vacation, `MAINSYSTEM_GAME_DIR` for 妹でいこう！ (whose own tests
+save screenshots of the prologue, the title and the staff roll to
+`MAINSYSTEM_SHOTS`). With `VNR_SHOT_DIR` set,
 some of them also save screenshots there (`interface_tour`,
-`lpp_interface_tour` and `tcd3_interface_tour` go through the
+`lpp_interface_tour`, `tcd3_interface_tour` and
+`mainsystem_interface_tour` go through the
 interface with each game; `walks_a_route` plays a Large PonPon route
 through its choices, map and heart menu, `follows_the_guide` plays it
 to its five-heroine ending, and `routes_of_the_walkthrough` plays every
@@ -104,7 +109,8 @@ checks that every installed game is recognised by its own backend only.
 
 ```sh
 ADV2_GAME_DIR="/path/to/PMAILDVD" LPP_GAME_DIR="/path/to/LPONPON" \
-TCD3_GAME_DIR="/path/to/AO_VO" ADV3_GAME_DIR="/path/to/SNOWRADISH" cargo test
+TCD3_GAME_DIR="/path/to/AO_VO" ADV3_GAME_DIR="/path/to/SNOWRADISH" \
+MAINSYSTEM_GAME_DIR="/path/to/PlentyOfPretty" cargo test
 ```
 
 CI runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`
@@ -513,6 +519,92 @@ out. `every_memory_replays_to_its_end` plays every scene of the replay
 list, down each branch of its choices, to the return that ends its
 section.
 
+## 妹でいこう！: what is implemented
+
+妹でいこう！ runs on Overflow's modular engine: `MainSystem.exe` loads
+modules from `module/`, the script commands live in `scrth.dll` (class
+`CScrTh`) and the script machine in `runscrmod.dll`. VNTools-rs's
+`overflow-mainsystem` reads the `.CMP` packs, the compiled scripts and
+the pictures, and its `FORMATS.md` documents the engine with the
+modules' addresses. `vnr-mainsystem` runs the scripts on a
+reimplementation of that machine (typed stack entries, 0x800 `system`
+slots, user variables by name, read marks per message) at 800 × 600.
+
+Implemented: every command the scripts use (`Setmes` and `Putmes` with
+the hero's names and voices, `Setsel`, `Ldbg`, `Ldev` with the `_h`
+pictures, the sprites of `Ldchr`, `LLdchr`, `RLdchr` and the `Cch`
+family, `Fade`, `Playbgm`, `Playse`, `Wait`, `EVScr`, the flags and
+system bits, `Setrcflag`, `Change`, `Ending`, `BgdXY`, `Manpu` and
+`Movie`); the message window of `WIN.TEXB` with its name plates
+(`NAME.TEXB`, 80 speakers), the tabs above it and the turning orbs;
+the choice plates; every transition of `Fade`: to and from black or
+white, the cross-fade and the 29 `ALP` mask wipes of the three wipe
+modules; the manga symbols of `GObj_Manpu` (`MANP` sequences with their
+rests and changes); the mouths of the event pictures and sprites
+(`GObj_SubAnime`), moved every 125 ms through the original's pattern
+while the voice is louder than its threshold; the opening movie
+(`OPEN.avi`, Indeo 5 with Microsoft ADPCM sound); the original's title
+(the logo with its voice once the game is finished, the cover, the menu
+of `menu.TEXB` and its extras submenu); and the staff roll of `Ending`
+(state 0x212: twelve staff cards over six of the heroine's pictures,
+then her last two, to `KOIYORI`; it can only be cut short once it has
+been seen through, and leads back to the logo).
+
+What outlives a play-through is kept as the original keeps it and
+imported from its `SAVE` folder the first time: the system buffer
+(`SYSTEM.BIN`, merged into each game and back as the original merges
+it) and the read marks of each script (`*.BIT`). The extras come from
+the original's own tables in `scrth.dll`: 215 pictures of 11 heroines
+for the gallery (a picture opens with its flag 0x400 + n), 22 tracks
+for the music room (all open once the game is finished, as in the
+original; before that VNRevival counts the ones heard), and 29
+recollection scenes, opened by `Setrcflag`, with the thumbnails of
+`LBSAMnn.TEXB`. A scene replays as a game of its own.
+
+The original's `GAME.INI` gives the settings VNRevival's do not cover
+(`ini`): the text colour of each character, the length of a `Fade`
+without one of its own, and the switches of its option screen, which
+*Settings → Game* offers (`options`) and keeps in `options.json`.
+
+Every command has been checked against its handler in `scrth.dll`. The
+known differences are deliberate or not yet settled:
+
+- VNRevival's own save format; the original's saves (`SISGOnn.BIN`)
+  are not read.
+- The original title only shows with *At start* set to it. Its
+  つづきから, おぷしょん and the extras submenu open VNRevival's load,
+  settings and extras screens, and so do the window's BACKLOG and OPTION
+  tabs: the original's own backlog, save, option and extras screens are
+  not drawn.
+- The text is typed at VNRevival's text speed and drawn in the font
+  chosen there; at the default size and spacing the window holds the
+  original's 28-pixel text, four lines a page, and the other text
+  settings scale it (`message::Look`).
+- The mouths follow the loudest sample of the next 10 ms of the voice;
+  the original reads one sample at the play cursor.
+- How a mask wipe's progress runs over its time is computed in floating
+  point the decompiler loses; it is taken to run from 0 to
+  `128 + (128 >> s)` so that the last pixels finish at the end.
+- 春瑠's first recollection is listed twice in the original's table (the
+  same scene, with two thumbnails); VNRevival lists it once. 冬乃's
+  fourth has no thumbnail, as in the original: her sheet holds three.
+
+The behaviour comes from reading the program, not from traces of the
+original running; a difference found by playing both side by side is
+a bug.
+
+`every_heroine_has_her_ending` (`src/walkthrough.rs`) plays two
+published walkthroughs, picking each choice by its text, to every
+heroine's staff roll, in their order on one game, since some routes
+only open after others (ユマ's needs 麻由夏's, 秋帆's, 春瑠's and 冬乃's
+endings: system bits 100 to 103). The file notes where it leaves the
+walkthroughs: two of 郁子's choices that belong to 冬乃's route, and
+好きだよ… on 7/30 in place of おやすみ, because in these scripts おやすみ
+sets her count to 美織's plus one (`730mi`), and her ending then never
+comes. `the_staff_roll_runs_to_the_logo`, `every_scene_replays_to_its_end`
+and `every_gallery_picture_and_track_is_there` check the rest of the
+extras and the ending.
+
 ## Working on VNTools-rs at the same time
 
 The format crates are a git dependency. To use a local checkout instead,
@@ -524,6 +616,7 @@ overflow-adv2 = { path = "../VNTools-rs/overflow-adv2" }
 overflow-lpp = { path = "../VNTools-rs/overflow-lpp" }
 topcat-tcd3 = { path = "../VNTools-rs/topcat-tcd3" }
 overflow-adv3 = { path = "../VNTools-rs/overflow-adv3" }
+overflow-mainsystem = { path = "../VNTools-rs/overflow-mainsystem" }
 indeo = { path = "../VNTools-rs/indeo" }
 mpeg1 = { path = "../VNTools-rs/mpeg1" }
 vntools-po = { path = "../VNTools-rs/vntools-po" }
