@@ -599,6 +599,9 @@ known differences are deliberate or not yet settled:
 - How a mask wipe's progress runs over its time is computed in floating
   point the decompiler loses; it is taken to run from 0 to
   `128 + (128 >> s)` so that the last pixels finish at the end.
+- The original has no mouse pointer of its own (only the system
+  arrow); its `Movie.mod` hides the pointer while the opening movie
+  plays, and VNRevival leaves it visible.
 - 春瑠's first recollection is listed twice in the original's table (the
   same scene, with two thumbnails); VNRevival lists it once. 冬乃's
   fourth has no thumbnail, as in the original: her sheet holds three.
