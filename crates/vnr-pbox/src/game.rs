@@ -33,13 +33,23 @@
 //! | `1b` | `0x430bd0` | stop skipping |
 //! | `9d` | `0x4314e0` | auto advance of the minigames (kept) |
 //! | `15` | `0x432710` | note from the script, printed on stderr |
-//! | `03`–`05`, `12`–`14`, `18`, `19`, `1c`, `30`–`34`, `36`, `41`, `42`, `45`, `60`, `63`, `64`, `70`, `73`, `74`, `79`, `80`, `83`, `89`, `93`, `95`, `98`, `a1`, `b1`, `c1` | | scene, sound and text state ([`Engine::present`]); nothing waits on them |
+//! | `30`, `31`, `42`, `45` | `0x432f30`, `0x433280`, `0x433900`, `0x4339a0` | the staged [`Scene`]: background (`dummy` when missing), characters, cleared to black, plain colour |
+//! | `33`, `34`, `36` | `0x4334a0`, `0x433100`, `0x433080` | pop-ups ([`stage::POPUPS`]), labels (one more number than Pure Mail), the PC clock |
+//! | `40`, `41`, `79` | `0x433910`, `0x4338e0`, `0x430ee0` | the staged scene goes on screen, with a transition ([`Pause::Transition`]) or at once; `79` drives the oden-stall scene ([`stage::Sanm`]) |
+//! | `60`, `63`, `64`, `70`, `73`, `74`, `80`, `83`, `89` | `0x433a20` … `0x433d50` | [`Audio`] cues ([`Engine::take_audio`]); skipping stops the effect or voice instead |
+//! | `03`, `04`, `05`, `12`, `18`, `19` | | window off, history line, speaker, date, clear the history, chapter |
+//! | `13`, `14`, `1c`, `32`, `93`, `95`, `98`, `a1`, `b1`, `c1` | | not kept yet (restore points, wallpaper, shortcuts, the typing game's pictures, logs this game never fills) |
 //!
 //! The other registered numbers (`02`, `08`, `16`, `22`, `23`, `61`,
 //! `62`, `84`, `88`, `99`, `a0`, `a2`–`a4`, `b0`, `b2`, `b3`, `c0`, `c2`,
 //! `c3`, `d0`–`d2`, `d4`, `d6`, `d7`, `e0`, `e2`, `e9`, `eb`, `f0`–`f3`)
 //! are never called by the game's scripts; a call is reported once on
 //! stderr, as is a number outside the table.
+//!
+//! Messages, choices, labels and the history expand the hero's names
+//! (`$M0`…). The scripts name 114 voices that `VOICE.DAT` does not hold;
+//! those lines play no voice, as in the original. Any other file the
+//! scripts ask for and the packs lack is kept in [`Engine::missing`].
 //!
 //! Engine variables (`0x5000`–`0x5FFF`) are `GetFlag` (`0x4171a0`) and
 //! `SetFlag` (`0x417180`): 4096 flags, except that reading ids `0x00`–
@@ -50,8 +60,12 @@ use std::path::Path;
 
 use chrono::Timelike;
 use vnr_adv2::assets::Assets;
+use vnr_adv2::character::CharacterState;
+use vnr_adv2::names::Names;
 use vnr_adv2::vm::{Control, Host, Kind, Machine, Status, Value};
 use vnr_core::BackendError;
+
+use crate::stage::{self, Audio, Label, Popup, Scene};
 
 /// Scripts loaded for their functions, in the order `pleasure.exe` loads
 /// them, then the script it starts.
@@ -68,6 +82,10 @@ const STEP_BUDGET: usize = 1_000_000;
 const QUIZ_SIZE: usize = 1000;
 /// Most words the typing table holds (`AddTypingWord`).
 const TYPING_SIZE: usize = 700;
+/// Characters with a voice switch (`0x15696ce`); `sys 80` counts any
+/// number outside 3–20 as the last one.
+const VOICE_SWITCHES: usize = 0x16;
+const OTHER_VOICES: usize = 0x15;
 
 /// The arguments of an engine function, split by kind as the handlers of
 /// `pleasure.exe` read them.
@@ -109,11 +127,11 @@ impl Args {
         out
     }
 
-    fn number(&self, i: usize) -> i32 {
+    pub fn number(&self, i: usize) -> i32 {
         self.numbers.get(i).copied().unwrap_or(0)
     }
 
-    fn text(&self, i: usize) -> String {
+    pub fn text(&self, i: usize) -> String {
         self.texts.get(i).cloned().unwrap_or_default()
     }
 
@@ -132,7 +150,7 @@ impl Args {
     }
 }
 
-/// A message to show.
+/// A message to show, with the hero's names in place.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
     /// Window style (`SetMessageWindowStyle`, `0x4243d0`).
@@ -140,7 +158,17 @@ pub struct Message {
     /// Speaker set by `sys 05` (style, name).
     pub speaker: (i32, String),
     pub text: String,
-    /// The voice file: the pool entry after the text.
+    /// The voice file: of the two pool entries after the text, the plain
+    /// one or the one saying the hero's default name ([`Names::pick_voice`]).
+    /// `None` while skipping.
+    pub voice: Option<String>,
+}
+
+/// A line of the history (`sys 04` and every message).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Spoken {
+    pub speaker: Option<String>,
+    pub text: String,
     pub voice: Option<String>,
 }
 
@@ -314,8 +342,25 @@ pub struct Engine {
     speaker: (i32, String),
     /// History recording mode (`sys d8`).
     pub history_mode: i32,
+    pub history: Vec<Spoken>,
     pub skipping: bool,
     pub auto_advance: i32,
+    /// The hero's names (`$M0`, `$N0`…).
+    pub names: Names,
+    /// Voice switches of the settings, one per character.
+    pub voices: [bool; VOICE_SWITCHES],
+    /// The scene being built and the one on screen.
+    staged: Scene,
+    shown: Scene,
+    /// Sound cues not yet taken by the interface.
+    audio: Vec<Audio>,
+    /// Whether the message window is up (`sys 03` takes it down).
+    pub window_visible: bool,
+    /// The date (`sys 12`) and the chapter (`sys 19`).
+    pub date: String,
+    pub chapter: String,
+    /// Files the scripts asked for that the packs do not hold.
+    missing: BTreeSet<String>,
     request: Option<Request>,
     /// Variables the answer of the request goes into.
     pending: Vec<u16>,
@@ -338,8 +383,18 @@ impl Engine {
             typing: Typing::default(),
             speaker: (0, String::new()),
             history_mode: 0,
+            history: Vec::new(),
             skipping: false,
             auto_advance: 0,
+            names: Names::default(),
+            voices: [true; VOICE_SWITCHES],
+            staged: Scene::default(),
+            shown: Scene::default(),
+            audio: Vec::new(),
+            window_visible: false,
+            date: String::new(),
+            chapter: String::new(),
+            missing: BTreeSet::new(),
             request: None,
             pending: Vec::new(),
             unknown: BTreeSet::new(),
@@ -425,18 +480,27 @@ impl Engine {
         for value in logged {
             if let Some(t) = vm.text(value) {
                 text.push_str(&t);
-                voice = vm
-                    .pool_text(value.script(), value.low().wrapping_add(1))
-                    .filter(|v| !v.is_empty())
-                    .or(voice);
+                let entry =
+                    |offset: u16| vm.pool_text(value.script(), value.low().wrapping_add(offset));
+                voice = self.names.pick_voice(entry(1), entry(2)).or(voice);
             }
         }
+        let text = self.names.expand(&text);
         if text.trim().is_empty() {
             return Control::Continue;
         }
+        // Skipping plays no voice.
+        let voice = voice.filter(|v| !self.skipping && self.has_voice(v));
+        let speaker = (self.speaker.0, self.names.expand(&self.speaker.1));
+        self.history.push(Spoken {
+            speaker: (!speaker.1.is_empty()).then(|| speaker.1.clone()),
+            text: text.clone(),
+            voice: voice.clone(),
+        });
+        self.window_visible = true;
         let message = Message {
             style,
-            speaker: self.speaker.clone(),
+            speaker,
             text,
             voice,
         };
@@ -444,7 +508,11 @@ impl Engine {
     }
 
     fn choice(&mut self, vm: &mut Machine, style: u8, args: &Args) -> Control {
-        let options = vm.take_log();
+        let options = vm
+            .take_log()
+            .iter()
+            .map(|option| self.names.expand(option))
+            .collect();
         let request = Request::Choice {
             style,
             options,
@@ -468,13 +536,212 @@ impl Engine {
         }
     }
 
+    /// The scene on screen.
+    pub fn scene(&self) -> &Scene {
+        &self.shown
+    }
+
+    /// The scene being built.
+    pub fn staged(&self) -> &Scene {
+        &self.staged
+    }
+
+    /// The sound cues given since the last call, oldest first.
+    pub fn take_audio(&mut self) -> Vec<Audio> {
+        std::mem::take(&mut self.audio)
+    }
+
+    /// Files the scripts asked for that are not in the packs, as
+    /// `PACK/name`.
+    pub fn missing(&self) -> &BTreeSet<String> {
+        &self.missing
+    }
+
+    fn require(&mut self, found: bool, pack: &str, file: &str) -> bool {
+        if !found && self.missing.insert(format!("{pack}/{file}")) {
+            eprintln!("note: {pack} has no {file}");
+        }
+        found
+    }
+
+    fn require_graphic(&mut self, file: &str) -> bool {
+        let found = self.assets.has_graphic(file);
+        self.require(found, "GRAPHIC.DAT", file)
+    }
+
+    fn require_sound(&mut self, file: &str) -> bool {
+        let found = self.assets.has_sound(file);
+        self.require(found, "SOUND.DAT", file)
+    }
+
+    /// Whether voice `name` was shipped. The scripts name 114 voices
+    /// that `VOICE.DAT` does not hold; the original plays nothing for
+    /// them, so they are not counted as missing.
+    fn has_voice(&self, name: &str) -> bool {
+        self.assets.has_voice(&format!("{name}.adp4"))
+    }
+
+    /// The background picture `0x408460` loads for `name`, or
+    /// [`stage::MISSING_BACKGROUND`]. The engine first tries an `H`
+    /// variant of names starting with a heroine's prefix (`HIRO`, `MIKA`…,
+    /// `0x408260`) when her switch is on; no picture of this game has
+    /// such a name.
+    fn background(&mut self, name: &str) -> String {
+        if self.require_graphic(&format!("{name}.crgb")) {
+            name.to_string()
+        } else {
+            stage::MISSING_BACKGROUND.to_string()
+        }
+    }
+
+    /// The staged scene goes on screen (`sys 40`, `41`, `79 0`).
+    fn show_staged(&mut self) {
+        self.shown = self.staged.clone();
+    }
+
+    fn transition(&mut self, kind: i32, mode: i32, speed: i32) -> Control {
+        self.show_staged();
+        let pause = Pause::Transition { kind, mode, speed };
+        self.ask(Request::Pause(pause), Vec::new())
+    }
+
+    fn cue(&mut self, audio: Audio) {
+        self.audio.push(audio);
+    }
+
     /// Scene, sound and text functions: they change what is seen or
     /// heard, and the script goes on at once.
     fn present(&mut self, number: u8, args: &Args) {
         match number {
+            0x03 => self.window_visible = false,
+            0x04 => {
+                let voice = self
+                    .names
+                    .pick_voice(args.texts.get(1).cloned(), args.texts.get(2).cloned());
+                self.history.push(Spoken {
+                    speaker: None,
+                    text: self.names.expand(&args.text(0)),
+                    voice,
+                });
+            }
             0x05 => self.speaker = (args.number(0), args.text(0)),
+            0x12 => self.date = self.names.expand(&args.text(0)),
+            0x19 => self.chapter = self.names.expand(&args.text(0)),
             0x15 => eprintln!("note from the script: {}", args.text(0)),
+            0x18 => self.history.clear(),
             0x1b => self.skipping = false,
+            0x30 => {
+                let name = args.text(0);
+                if name.is_empty() {
+                    self.staged.clear_layers();
+                } else {
+                    let picture = self.background(&name);
+                    self.staged.set_background(picture);
+                }
+            }
+            0x31 => {
+                let name = args.text(0);
+                if !name.is_empty() {
+                    self.require_graphic(&format!("{name}.char"));
+                    let n = |i| args.number(i);
+                    self.staged.show_character(CharacterState {
+                        id: n(2),
+                        name,
+                        x: n(0),
+                        y: n(1),
+                        tint: [n(3), n(4), n(5)],
+                    });
+                }
+            }
+            0x33 => {
+                let kind = usize::try_from(args.number(0)).ok();
+                if let Some(kind) = kind.filter(|&k| k < stage::POPUPS.len()) {
+                    let popup = Popup {
+                        kind,
+                        x: args.number(1),
+                        y: args.number(2),
+                    };
+                    self.require_graphic(&format!("{}.anim", popup.name()));
+                    // Drawn over the screen at once, and into the work
+                    // buffer for what comes next.
+                    self.staged.add_popup(popup);
+                    self.shown.add_popup(popup);
+                }
+            }
+            0x34 => {
+                let values = std::array::from_fn(|i| args.number(i));
+                let text = self.names.expand(&args.text(0));
+                self.staged.add_label(Label { text, values });
+            }
+            0x36 => self.staged.clock = Some(args.text(0)),
+            0x42 => self.staged.clear(),
+            0x45 => {
+                let c = |i| args.number(i).clamp(0, 255) as u8;
+                self.staged.set_fill([c(0), c(1), c(2)]);
+            }
+            // Sound: skipping stops the effect or voice instead
+            // (`0x424e50`).
+            0x60 => {
+                let name = args.text(0);
+                if self.skipping {
+                    self.cue(Audio::StopSound);
+                } else if self.require_sound(&format!("{name}.ADPS")) {
+                    let looping = args.last_number() != 0;
+                    self.cue(Audio::Sound { name, looping });
+                }
+            }
+            0x63 => self.cue(Audio::StopSound),
+            0x64 => self.cue(Audio::FadeSound(args.last_number())),
+            0x70 => match Audio::music(args.number(0), args.number(1) != 0) {
+                Some(music) => {
+                    if let Audio::Music { name, midi, .. } = &music {
+                        self.require_sound(&format!("{name}.ADPS"));
+                        if let Some(midi) = midi {
+                            self.require_sound(midi);
+                        }
+                    }
+                    self.cue(music);
+                }
+                None => {
+                    let file = format!("music track {}", args.number(0));
+                    self.require(false, "SOUND.DAT", &file);
+                }
+            },
+            0x73 => self.cue(Audio::StopMusic),
+            0x74 => self.cue(Audio::FadeMusic(args.last_number())),
+            0x80 => {
+                let who = usize::try_from(args.number(0))
+                    .ok()
+                    .filter(|w| (3..=20).contains(w))
+                    .unwrap_or(OTHER_VOICES);
+                if self.voices[who] {
+                    let voice = self
+                        .names
+                        .pick_voice(args.texts.first().cloned(), args.texts.get(1).cloned());
+                    if self.skipping {
+                        self.cue(Audio::StopVoice);
+                    } else if let Some(voice) = voice
+                        && self.has_voice(&voice)
+                    {
+                        self.cue(Audio::Voice(voice));
+                    }
+                }
+            }
+            0x83 => self.cue(Audio::StopVoice),
+            0x89 => {
+                if let Some((who, name)) = stage::calendar_voice(args.number(0), args.number(1))
+                    && self.voices.get(who).copied().unwrap_or(true)
+                {
+                    if self.skipping {
+                        self.cue(Audio::StopSound);
+                    } else if self.require_sound(&format!("{name}.ADPS")) {
+                        self.cue(Audio::Sound {
+                            name,
+                            looping: false,
+                        });
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -517,13 +784,15 @@ impl Host for Engine {
                     return self.ask(Request::Pause(Pause::Time(ms)), Vec::new());
                 }
             }
-            0x40 => {
-                let pause = Pause::Transition {
-                    kind: args.number(0),
-                    mode: args.number(1),
-                    speed: args.number(2),
-                };
-                return self.ask(Request::Pause(pause), Vec::new());
+            0x40 => return self.transition(args.number(0), args.number(1), args.number(2)),
+            // The work buffer is copied to the screen (`0x4338e0`).
+            0x41 => self.show_staged(),
+            0x79 => {
+                let started = self.staged.sanm_command(args.number(0), args.number(1));
+                if let Some((kind, mode, speed)) = started {
+                    self.require_graphic(&format!("{}.crgb", stage::SANM_BACKGROUND));
+                    return self.transition(kind, mode, speed);
+                }
             }
             0x65 => return self.ask(Request::Pause(Pause::Sound), Vec::new()),
             0x75 => return self.ask(Request::Pause(Pause::Music), Vec::new()),
@@ -656,7 +925,12 @@ impl Host for Engine {
             0x9e => self.typing.scores.clear(),
             0x9b => {}
 
-            0xd8 => self.history_mode = args.numbers.last().copied().unwrap_or(values.len() as i32),
+            0xd8 => {
+                self.history_mode = args.numbers.last().copied().unwrap_or(values.len() as i32);
+                if self.history_mode == 0 {
+                    self.history.clear();
+                }
+            }
             0x9d => self.auto_advance = args.last_number(),
 
             0x03..=0x05
@@ -667,7 +941,6 @@ impl Host for Engine {
             | 0x1c
             | 0x30..=0x34
             | 0x36
-            | 0x41
             | 0x42
             | 0x45
             | 0x60
@@ -676,7 +949,6 @@ impl Host for Engine {
             | 0x70
             | 0x73
             | 0x74
-            | 0x79
             | 0x80
             | 0x83
             | 0x89
@@ -817,6 +1089,10 @@ mod tests {
                 Request::Message(m) => {
                     assert_eq!(m.style, 2);
                     assert!(m.voice.is_some_and(|v| v.starts_with('V')));
+                    assert!(!m.text.contains('$'), "{}", m.text);
+                    let scene = game.engine.scene();
+                    assert!(scene.background.is_some() || scene.fill.is_some());
+                    assert!(game.engine.window_visible);
                     messages += 1;
                 }
                 Request::Screen { screen, variables } => {

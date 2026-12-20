@@ -8,6 +8,7 @@
 //! documents the build 201 layout.
 
 pub mod game;
+pub mod stage;
 
 use std::path::Path;
 

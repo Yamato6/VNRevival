@@ -2,10 +2,11 @@
 //! answered at once by a fixed policy. Runs when `PBOX_GAME_DIR` names the
 //! install.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use vnr_pbox::game::{Game, Request, Screen};
+use vnr_pbox::stage::Audio;
 
 fn game_dir() -> Option<PathBuf> {
     std::env::var_os("PBOX_GAME_DIR").map(PathBuf::from)
@@ -19,6 +20,12 @@ struct Walk {
     /// Screens in the order they came, with the answer given.
     screens: Vec<(Screen, Vec<i32>)>,
     staff_rolls: usize,
+    /// Sound cues by kind.
+    audio: BTreeMap<String, usize>,
+    /// Backgrounds that reached the screen.
+    backgrounds: BTreeSet<String>,
+    /// Whether the oden-stall scene was on screen.
+    sanm: bool,
     /// Why the walk stopped.
     end: String,
 }
@@ -33,6 +40,17 @@ fn walk(
     let mut out = Walk::default();
     for _ in 0..limit {
         let request = game.run().clone();
+        for cue in game.engine.take_audio() {
+            let kind = format!("{cue:?}");
+            let kind = kind.split(['(', ' ', '{']).next().unwrap_or("").to_string();
+            *out.audio.entry(kind).or_default() += 1;
+            if let Audio::Music { midi: Some(_), .. } = cue {
+                *out.audio.entry("Midi".into()).or_default() += 1;
+            }
+        }
+        let scene = game.engine.scene();
+        out.backgrounds.extend(scene.background.clone());
+        out.sanm |= scene.sanm.is_some();
         let kind = format!("{request:?}");
         let kind = kind.split(['(', ' ', '{']).next().unwrap_or("").to_string();
         *out.counts.entry(kind).or_default() += 1;
@@ -167,4 +185,43 @@ fn every_start_menu_entry_comes_back() {
     // The last entry closes the game.
     let (_, w) = walk_entry(&dir, 8);
     assert_eq!(w.end, "quit");
+}
+
+#[test]
+fn every_file_the_walks_ask_for_exists() {
+    let Some(dir) = game_dir() else {
+        eprintln!("PBOX_GAME_DIR not set, skipping");
+        return;
+    };
+    let mut total = Walk::default();
+    for entry in 1..=7 {
+        let (game, w) = walk_entry(&dir, entry);
+        assert!(
+            game.engine.missing().is_empty(),
+            "entry {entry}: {:?}",
+            game.engine.missing()
+        );
+        for (kind, n) in w.audio {
+            *total.audio.entry(kind).or_default() += n;
+        }
+        total.backgrounds.extend(w.backgrounds);
+        total.sanm |= w.sanm;
+    }
+    eprintln!(
+        "{} backgrounds, sound: {:?}",
+        total.backgrounds.len(),
+        total.audio
+    );
+    for kind in [
+        "Music",
+        "Midi",
+        "Sound",
+        "StopMusic",
+        "FadeMusic",
+        "StopVoice",
+    ] {
+        assert!(total.audio.contains_key(kind), "no {kind} cue");
+    }
+    assert!(total.sanm, "the oden-stall scene never came");
+    assert!(!total.backgrounds.contains("dummy"));
 }

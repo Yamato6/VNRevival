@@ -1,0 +1,371 @@
+//! What the scripts put on screen and play, as `pleasure.exe` keeps it.
+//!
+//! The engine builds a [`Scene`] (the original's work buffer, `0x156ea82`)
+//! and shows it with a transition (`sys 40`) or at once (`sys 41`); it
+//! keeps names and positions, and the interface decodes and draws them.
+//! Sound goes out as [`Audio`] cues, in order.
+
+use vnr_adv2::character::CharacterState;
+
+/// The music table at `0x449968` (24-byte entries: name, flags at
+/// `+0x14`), indexed by the number `sys 70` gives. Bit 1 of the flags:
+/// there is a `.midd` version, which `PlayBgm` (`0x4067e0`) plays when
+/// MIDI music is selected.
+pub const TRACKS: [(&str, u8); 55] = [
+    ("mm000", 0),
+    ("mm001", 3),
+    ("mm002", 3),
+    ("mm003", 3),
+    ("mm004", 3),
+    ("mm005", 0),
+    ("mm006", 0),
+    ("mm007", 0),
+    ("mm008", 3),
+    ("mm009", 3),
+    ("mm010", 0),
+    ("mm011", 3),
+    ("mm012", 3),
+    ("mm013", 0),
+    ("mm014", 3),
+    ("mm015", 3),
+    ("mm016", 3),
+    ("mm017", 3),
+    ("mm018", 3),
+    ("mm019", 3),
+    ("mm020", 3),
+    ("mm021", 0),
+    ("mm022", 0),
+    ("mm023", 0),
+    ("mm024", 3),
+    ("mm025", 0),
+    ("mm026", 0),
+    ("mm027", 1),
+    ("mm028", 1),
+    ("mm029", 0),
+    ("mm030", 1),
+    ("tm001", 0),
+    ("tm002", 3),
+    ("tm003", 3),
+    ("tm004", 0),
+    ("tm005", 3),
+    ("tm006", 3),
+    ("tm007", 3),
+    ("tm008", 3),
+    ("tm009", 3),
+    ("tm010", 3),
+    ("tm011", 3),
+    ("tm013", 0),
+    ("tm014", 3),
+    ("tm015", 0),
+    ("tm016", 3),
+    ("pt001", 3),
+    ("pt002", 3),
+    ("pt003", 3),
+    ("pt004", 3),
+    ("pt006", 3),
+    ("pt007", 3),
+    ("pt008", 3),
+    ("pt100", 1),
+    ("pt101", 1),
+];
+
+/// Bit of a [`TRACKS`] entry's flags: a `.midd` version exists.
+const TRACK_MIDI: u8 = 2;
+
+/// Pictures of `sys 33` (`0x4334a0`): name, size, milliseconds per frame,
+/// whether the script waits for it, whether it loops. Kinds 0–18 are
+/// Pure Mail's table; 19–21 are new and go through another routine
+/// (`0x4091b0`, flags 7).
+pub const POPUPS: [(&str, u32, u32, u32, bool, bool); 22] = [
+    ("osboot", 320, 240, 54, true, false),
+    ("ikari", 67, 87, 125, false, true),
+    ("jitoase", 27, 97, 125, false, true),
+    ("ase", 80, 131, 125, false, true),
+    ("aser", 95, 120, 125, false, true),
+    ("mouse", 40, 64, 160, false, true),
+    ("ok", 98, 28, 200, false, true),
+    ("error", 98, 28, 200, false, true),
+    ("pass_o", 98, 28, 200, false, true),
+    ("pass_c", 98, 28, 200, false, true),
+    ("pass0103", 180, 12, 180, false, true),
+    ("pass0104", 180, 12, 180, false, true),
+    ("pass0105", 180, 12, 180, false, true),
+    ("pass0106", 180, 12, 180, false, true),
+    ("pass0107", 180, 12, 180, false, true),
+    ("pass0108", 180, 12, 180, false, true),
+    ("pass0109", 180, 12, 180, false, true),
+    ("pass0110", 180, 12, 180, false, true),
+    ("pass0111", 180, 12, 180, false, true),
+    ("vs", 180, 180, 68, false, true),
+    ("mayo2", 216, 200, 68, false, true),
+    ("mayo300", 264, 300, 68, false, true),
+];
+
+/// Picture shown in place of a missing background (`0x408460`; the
+/// engine alternates it with `dummy2`).
+pub const MISSING_BACKGROUND: &str = "dummy";
+
+/// Background of the oden-stall scene (`LoadSanmScene`, `0x401950`).
+pub const SANM_BACKGROUND: &str = "bg0001";
+/// The transition `sys 79 0` runs (`FUN_00413c00(10, 0, 2)`).
+pub const SANM_TRANSITION: (i32, i32, i32) = (10, 0, 2);
+/// Tracks switched on when the scene starts.
+const SANM_START_TRACKS: [i32; 5] = [0, 4, 5, 6, 7];
+
+/// Text placed with `sys 34`: the text and seven numbers, the first six
+/// as in Pure Mail (`x, y, w, h`, size, gap); the seventh is new.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Label {
+    pub text: String,
+    pub values: [i32; 7],
+}
+
+/// A pop-up animation (`sys 33`, see [`POPUPS`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Popup {
+    pub kind: usize,
+    pub x: i32,
+    pub y: i32,
+}
+
+impl Popup {
+    pub fn name(&self) -> &'static str {
+        POPUPS[self.kind].0
+    }
+
+    /// Whether the script waits for the animation to end.
+    pub fn waits(&self) -> bool {
+        POPUPS[self.kind].4
+    }
+}
+
+/// The oden-stall scene (`sys 79`, `SanmSceneCommand` `0x401850`): its
+/// tracks of `.sanm` patches, each switched by a value.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Sanm {
+    /// Track number and value, for every track set so far.
+    pub tracks: Vec<(i32, i32)>,
+}
+
+impl Sanm {
+    fn started() -> Self {
+        Self {
+            tracks: SANM_START_TRACKS.iter().map(|&t| (t, 1)).collect(),
+        }
+    }
+
+    fn set(&mut self, track: i32, value: i32) {
+        match self.tracks.iter_mut().find(|(t, _)| *t == track) {
+            Some(entry) => entry.1 = value,
+            None => self.tracks.push((track, value)),
+        }
+    }
+
+    /// The value of `track` (0 when never set).
+    pub fn track(&self, track: i32) -> i32 {
+        self.tracks
+            .iter()
+            .find(|(t, _)| *t == track)
+            .map_or(0, |&(_, v)| v)
+    }
+}
+
+/// What is on screen, or being built for it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Scene {
+    /// A plain colour (`sys 45`), under everything.
+    pub fill: Option<[u8; 3]>,
+    /// The background picture (`stem.crgb`).
+    pub background: Option<String>,
+    /// Characters in drawing order; a new one with the same id replaces
+    /// the old and goes on top (`0x4088e0`).
+    pub characters: Vec<CharacterState>,
+    /// Up to 10 labels (`0x157081e`).
+    pub labels: Vec<Label>,
+    /// The PC clock (`sys 36`, digits drawn by `0x41b290`).
+    pub clock: Option<String>,
+    pub popups: Vec<Popup>,
+    pub sanm: Option<Sanm>,
+}
+
+/// Most labels a scene holds.
+const LABELS: usize = 10;
+/// Most pop-ups on screen (`0x15707f2`).
+const POPUPS_SHOWN: usize = 5;
+
+impl Scene {
+    /// What a new background or fill clears (`0x433220`, `0x408890`):
+    /// the labels, the clock, the pop-ups and the characters.
+    pub fn clear_layers(&mut self) {
+        self.characters.clear();
+        self.labels.clear();
+        self.clock = None;
+        self.popups.clear();
+    }
+
+    pub fn set_background(&mut self, name: String) {
+        self.clear_layers();
+        self.fill = None;
+        self.background = Some(name);
+    }
+
+    pub fn set_fill(&mut self, rgb: [u8; 3]) {
+        self.clear_layers();
+        self.background = None;
+        self.fill = Some(rgb);
+    }
+
+    /// `sys 42`: the work buffer is cleared to black.
+    pub fn clear(&mut self) {
+        *self = Self {
+            fill: Some([0; 3]),
+            sanm: self.sanm.take(),
+            ..Self::default()
+        };
+    }
+
+    pub fn show_character(&mut self, character: CharacterState) {
+        self.characters.retain(|c| c.id != character.id);
+        self.characters.push(character);
+    }
+
+    pub fn add_popup(&mut self, popup: Popup) {
+        if self.popups.len() < POPUPS_SHOWN {
+            self.popups.push(popup);
+        }
+    }
+
+    pub fn add_label(&mut self, label: Label) {
+        if self.labels.len() < LABELS {
+            self.labels.push(label);
+        }
+    }
+
+    /// `sys 79`: the oden-stall scene. Returns the transition to run when
+    /// the command starts it.
+    pub fn sanm_command(&mut self, command: i32, value: i32) -> Option<(i32, i32, i32)> {
+        match command {
+            0 => {
+                self.sanm = Some(Sanm::started());
+                self.fill = None;
+                self.background = Some(SANM_BACKGROUND.to_string());
+                return Some(SANM_TRANSITION);
+            }
+            1..=10 => self.sanm.get_or_insert_default().set(command - 1, value),
+            0x14..=0x21 | 0x28..=0x35 => self.sanm.get_or_insert_default().set(command, value),
+            0xff => self.sanm = None,
+            _ => {}
+        }
+        None
+    }
+}
+
+/// A sound cue, for the interface to play.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Audio {
+    /// `sys 70`: a [`TRACKS`] entry; `midi` names its `.midd` version.
+    /// `once` is the second argument (not 0: no loop).
+    Music {
+        track: i32,
+        name: String,
+        midi: Option<String>,
+        once: bool,
+    },
+    StopMusic,
+    /// Fade-out with a time code (`sys 74`).
+    FadeMusic(i32),
+    /// A sound effect (`sys 60`, `89`).
+    Sound {
+        name: String,
+        looping: bool,
+    },
+    StopSound,
+    FadeSound(i32),
+    Voice(String),
+    StopVoice,
+}
+
+impl Audio {
+    /// The cue `sys 70` gives for `track`, or `None` past the table.
+    pub fn music(track: i32, once: bool) -> Option<Self> {
+        let &(name, flags) = TRACKS.get(usize::try_from(track).ok()?)?;
+        Some(Self::Music {
+            track,
+            name: name.to_string(),
+            midi: (flags & TRACK_MIDI != 0).then(|| format!("{name}.MIDD")),
+            once,
+        })
+    }
+}
+
+/// The voice of `sys 89` (`0x433d50`): character `who` saying date `day`
+/// (`MMDD`, June 13 to July 22), as `V<c><kind><c>00<nn>`. Characters
+/// 0–2 have kinds 51, 53, 55; 3–20 speak for themselves with kind 51;
+/// 21 is character 3 with kind 55 and 22 character 9 with kind 51. Also
+/// returns the character whose voice switch decides.
+pub fn calendar_voice(who: i32, day: i32) -> Option<(usize, String)> {
+    let n = match day {
+        613..=630 => day - 612,
+        701..=722 => day - 682,
+        _ => 0,
+    };
+    let (c, kind) = match who {
+        0 => (0, 51),
+        1 => (1, 53),
+        2 => (2, 55),
+        3..=20 => (who, 51),
+        21 => (3, 55),
+        22 => (9, 51),
+        _ => return None,
+    };
+    Some((c as usize, format!("V{c}{kind}{c}00{n:02}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calendar_voices_follow_the_table() {
+        assert_eq!(calendar_voice(3, 613), Some((3, "V35130001".into())));
+        assert_eq!(calendar_voice(1, 722), Some((1, "V15310040".into())));
+        assert_eq!(calendar_voice(21, 701), Some((3, "V35530019".into())));
+        assert_eq!(calendar_voice(22, 630), Some((9, "V95190018".into())));
+        assert_eq!(calendar_voice(23, 630), None);
+    }
+
+    #[test]
+    fn music_follows_the_table() {
+        let Some(Audio::Music { name, midi, .. }) = Audio::music(1, false) else {
+            panic!()
+        };
+        assert_eq!(
+            (name.as_str(), midi.as_deref()),
+            ("mm001", Some("mm001.MIDD"))
+        );
+        let Some(Audio::Music { name, midi, .. }) = Audio::music(42, false) else {
+            panic!()
+        };
+        assert_eq!((name.as_str(), midi), ("tm013", None));
+        assert_eq!(Audio::music(55, false), None);
+    }
+
+    #[test]
+    fn the_sanm_scene_switches_tracks() {
+        let mut scene = Scene::default();
+        assert_eq!(scene.sanm_command(0, 0), Some(SANM_TRANSITION));
+        let sanm = scene.sanm.as_ref().unwrap();
+        assert_eq!((sanm.track(0), sanm.track(4), sanm.track(1)), (1, 1, 0));
+        scene.sanm_command(2, 1);
+        scene.sanm_command(0x15, 1);
+        let sanm = scene.sanm.as_ref().unwrap();
+        assert_eq!((sanm.track(1), sanm.track(0x15)), (1, 1));
+        scene.clear();
+        assert!(
+            scene.sanm.is_some(),
+            "clearing the buffer keeps the scene running"
+        );
+        scene.sanm_command(0xff, 0);
+        assert!(scene.sanm.is_none());
+    }
+}

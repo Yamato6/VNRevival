@@ -74,3 +74,10 @@ player or for time (a message, a choice, one of its own screens, a pause),
 it stops with a `Request`, and `Game::answer` writes the answer into the
 handler's variables. The interface and the headless walk tests drive the
 same engine.
+
+**D15. The build 201 engine keeps names, the interface decodes.** The
+scene of `vnr_pbox::stage` holds picture names, positions and tints, and
+sound leaves the engine as a queue of cues (`Engine::take_audio`); the
+interface decodes, draws and plays them. The engine checks every name
+against the packs when the script gives it, so a walk test finds a
+missing file without drawing anything.

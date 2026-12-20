@@ -142,6 +142,21 @@ impl Assets {
         (image.format == PixelFormat::Gray8).then_some((image.width, image.height, image.pixels))
     }
 
+    /// Whether `GRAPHIC.DAT` holds `file` (name and extension, any case).
+    pub fn has_graphic(&self, file: &str) -> bool {
+        self.graphic.find(file).is_some()
+    }
+
+    /// Whether `SOUND.DAT` holds `file` (name and extension, any case).
+    pub fn has_sound(&self, file: &str) -> bool {
+        self.sound.as_ref().is_some_and(|p| p.find(file).is_some())
+    }
+
+    /// Whether `VOICE.DAT` holds `file` (name and extension, any case).
+    pub fn has_voice(&self, file: &str) -> bool {
+        self.voice.as_ref().is_some_and(|p| p.find(file).is_some())
+    }
+
     /// The first picture of `stem` with one of `extensions`, or `None`
     /// if there is no such file.
     pub fn picture(&mut self, stem: &str, extensions: &[&str]) -> Option<Arc<Sprite>> {
