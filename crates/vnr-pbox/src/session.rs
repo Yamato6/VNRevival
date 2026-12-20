@@ -21,6 +21,12 @@
 //! * **Skipping**: holding Ctrl skips only text read before
 //!   (`CheckReadMessage`, `0x424d80`), unless the player's settings skip
 //!   unread text too; the messages read are kept in `read.json`.
+//! * **Labels** (`sys 34`, `0x43e5d0`): black text wrapped at its width;
+//!   flags centre it and pick ＭＳ Ｐ明朝 in bold, as the PC episodes'
+//!   narration cards do (when the player keeps the game's own fonts).
+//! * **PC clock** (`sys 36`, `0x41b290`): Pure Mail's `MNUM` pictures.
+//! * **Oden-stall scene** (`sys 79`): its own buffer, moved on every
+//!   frame ([`crate::sanm`]).
 //! * **Message window**, style 0 (`0x4243d0`): 800 × 160 at the bottom of
 //!   the screen, text 56 pixels from the left edge and 16 from the top.
 //!   Every style is drawn so for now.
@@ -35,6 +41,7 @@ use vnr_adv2::character::{self, Cast, Character, MOUTH_PERIOD, MOUTH_WINDOW, Mou
 use vnr_adv2::game::{DUCK_HOLD_FRAMES, fade_base, fade_frames};
 use vnr_adv2::ini::Settings;
 use vnr_adv2::movie::Movie;
+use vnr_adv2::pc;
 use vnr_adv2::system::ReadMessages;
 use vnr_adv2::transition::{self, Effect, Transition};
 use vnr_core::midi::Song;
@@ -46,7 +53,8 @@ use vnr_core::{
 };
 
 use crate::game::{Game, Pause, Request, Screen};
-use crate::stage::{Audio, Popup, PopupPlay, Scene};
+use crate::sanm::SanmPlayer;
+use crate::stage::{Audio, Label, Popup, PopupPlay, Scene};
 
 pub const WIDTH: u32 = 800;
 pub const HEIGHT: u32 = 600;
@@ -72,6 +80,8 @@ const MESSAGE_PAUSE: u64 = 6;
 const REQUESTS_PER_FRAME: usize = 64;
 /// Shown in place of a missing character (`0x408960`), in turn.
 const MISSING_CHARACTERS: [&str; 2] = ["dummy", "dummy2"];
+/// Most rows of a label (`0x43e890`).
+const LABEL_ROWS: usize = 10;
 
 /// What the game waits for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +126,12 @@ struct Shown {
     /// The frames of each of the scene's pop-ups and the frame it
     /// started at.
     popups: Vec<(Option<Arc<Vec<Sprite>>>, u64)>,
+    /// The PC clock's pictures (`MNUM*.IMG`, loaded by `0x41b1c0`), once
+    /// a clock is up.
+    clock_digits: Vec<Option<Arc<Sprite>>>,
+    /// The oden-stall scene's own buffer, while it runs and after it
+    /// stops, until the background changes.
+    sanm: Option<SanmPlayer>,
 }
 
 /// A running game.
@@ -127,6 +143,9 @@ pub struct Play {
     game: Game,
     settings: Settings,
     font: Font,
+    /// ＭＳ Ｐ明朝, for the labels that ask for it, when the player keeps
+    /// the game's own fonts; otherwise [`Self::font`] draws them too.
+    mincho: Option<Font>,
     font_choice: Option<FontChoice>,
     player: PlayerSettings,
     mixer: Option<Mixer>,
@@ -176,6 +195,7 @@ impl Play {
                 (choice.load(FontFamily::Gothic)?, Some(choice))
             }
         };
+        let mincho = font_choice.and_then(mincho_for);
         Ok(Self {
             title,
             root: root.to_path_buf(),
@@ -187,6 +207,7 @@ impl Play {
             },
             settings,
             font,
+            mincho,
             font_choice,
             player: PlayerSettings::default(),
             mixer: None,
@@ -428,6 +449,22 @@ impl Play {
                 self.shown.popups.push((frames, self.frame));
             }
         }
+        if scene.clock.is_some() && self.shown.clock_digits.is_empty() {
+            let assets = self.game.engine.assets();
+            self.shown.clock_digits = (pc::CLOCK_DIGITS.iter())
+                .map(|name| assets.picture(name, &["img"]))
+                .collect();
+        }
+        // Stopped, the scene's last picture stays until another
+        // background or fill replaces it.
+        if scene.sanm.is_none() {
+            if scene.background != self.shown.scene.background || scene.fill.is_some() {
+                self.shown.sanm = None;
+            }
+        } else if self.shown.scene.sanm.is_none() {
+            // Started (again): `LoadSanmScene` resets every track.
+            self.shown.sanm = SanmPlayer::new(self.game.engine.assets());
+        }
         self.shown.scene = scene;
         self.draw_scene();
         true
@@ -436,10 +473,23 @@ impl Play {
     fn draw_scene(&mut self) {
         let [r, g, b] = self.shown.scene.fill.unwrap_or([0; 3]);
         self.canvas.clear(Color::rgb(r, g, b));
-        if let Some(background) = &self.shown.background {
+        if let Some(sanm) = &self.shown.sanm {
+            self.canvas
+                .copy_rgba(0, 0, WIDTH, HEIGHT, sanm.buffer().rgba());
+        } else if let Some(background) = &self.shown.background {
             self.canvas.draw(background, 0, 0, 255);
         }
         self.shown.cast.draw(&mut self.canvas);
+        for label in &self.shown.scene.labels {
+            let font = match &mut self.mincho {
+                Some(mincho) if label.has(Label::MINCHO_BOLD) => mincho,
+                _ => &mut self.font,
+            };
+            draw_label(&mut self.canvas, font, label);
+        }
+        if let Some(clock) = &self.shown.scene.clock {
+            pc::draw_clock(&mut self.canvas, &self.shown.clock_digits, clock);
+        }
         for (popup, (frames, start)) in self.shown.scene.popups.iter().zip(&self.shown.popups) {
             if let Some(frames) = frames {
                 draw_popup(
@@ -449,6 +499,14 @@ impl Play {
                     self.frame.saturating_sub(*start),
                 );
             }
+        }
+    }
+
+    /// Moves the oden-stall scene on a tick; whether it changed.
+    fn sanm_moves(&mut self) -> bool {
+        match (&mut self.shown.sanm, &self.shown.scene.sanm) {
+            (Some(player), Some(sanm)) => player.tick(sanm),
+            _ => false,
         }
     }
 
@@ -988,6 +1046,50 @@ fn popup_moves(popup: &Popup, count: u64, elapsed: u64) -> bool {
     }
 }
 
+/// ＭＳ Ｐ明朝 when the player keeps the game's own fonts.
+fn mincho_for(choice: FontChoice) -> Option<Font> {
+    (choice == FontChoice::Original)
+        .then(|| choice.load(FontFamily::Mincho).ok())
+        .flatten()
+}
+
+/// Draws a `sys 34` label as `0x43e5d0` lays it out: rows wrapped at its
+/// width, the last of each paragraph not justified, moved to the centre
+/// as its flags ask.
+fn draw_label(canvas: &mut Canvas, font: &mut Font, label: &Label) {
+    let (x, y, w, h) = label.rect();
+    let (size, gap) = label.size_gap();
+    let rows = pc::justified_rows(font, &label.text, size, w as f32);
+    let rows = &rows[..rows.len().min(LABEL_ROWS)];
+    let left = if label.has(Label::CENTRE_X) {
+        let widest = (rows.iter())
+            .map(|(row, justify)| {
+                if *justify {
+                    w as f32
+                } else {
+                    font.measure(row, size)
+                }
+            })
+            .fold(0.0, f32::max);
+        ((w as f32 - widest) / 2.0).floor()
+    } else {
+        0.0
+    };
+    let top = if label.has(Label::CENTRE_Y) {
+        ((h as f32 - (size + gap) * rows.len() as f32) / 2.0).floor()
+    } else {
+        0.0
+    };
+    let style = TextStyle {
+        bold: label.has(Label::MINCHO_BOLD),
+        ..TextStyle::plain(size, Color::BLACK)
+    };
+    for (i, (row, justify)) in rows.iter().enumerate() {
+        let at = (x as f32 + left, y as f32 + top + i as f32 * (size + gap));
+        pc::draw_row(canvas, font, at, row, justify.then_some(w as f32), style);
+    }
+}
+
 /// Draws `popup` as it is `elapsed` frames after it started.
 fn draw_popup(canvas: &mut Canvas, popup: &Popup, frames: &[Sprite], elapsed: u64) {
     let count = frames.len() as u64;
@@ -1072,7 +1174,7 @@ impl Session for Play {
         }
         self.input(frame);
         self.run();
-        if self.popups_move() {
+        if self.sanm_moves() || self.popups_move() {
             self.draw_scene();
         }
         self.move_mouths();
@@ -1129,6 +1231,7 @@ impl Session for Play {
             match settings.game_font.load(FontFamily::Gothic) {
                 Ok(font) => {
                     self.font = font;
+                    self.mincho = mincho_for(settings.game_font);
                     self.font_choice = Some(settings.game_font);
                 }
                 Err(e) => eprintln!("{e}"),
@@ -1399,6 +1502,105 @@ mod tests {
         play.update(&mut frame);
         shoot(&play.canvas, "popup-vs");
         assert_ne!(shot(&play), before, "the pop-up did not move");
+    }
+
+    /// The PC episodes' narration cards (script function 85): a label
+    /// centred across the screen on white, in ＭＳ Ｐ明朝 with the game's
+    /// own fonts (needs `PBOX_GAME_DIR`).
+    #[test]
+    fn narration_cards_are_centred() {
+        let Some(dir) = std::env::var_os("PBOX_GAME_DIR") else {
+            eprintln!("PBOX_GAME_DIR not set, skipping");
+            return;
+        };
+        let Ok(mut play) = Play::new(Path::new(&dir), String::new(), Some("pc1_epi"), None) else {
+            eprintln!("no font, skipping");
+            return;
+        };
+        play.apply(&PlayerSettings {
+            game_font: FontChoice::Original,
+            ..PlayerSettings::default()
+        });
+        play.start(Start::NewGame).unwrap();
+        let mixer = Mixer::new(CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        let card = |p: &Play| {
+            p.transition.is_none()
+                && (p.shown.scene.labels.iter()).any(|l| l.text == "終業式の日。")
+        };
+        play_until(&mut play, &mixer, &mut canvas, 0, 3000, (0, 0), card);
+        shoot(&play.canvas, "narration-card");
+        // Its row 1 (rows at y = 249, 283, 317), 24 pixels high.
+        let ink: Vec<u32> = (283..307)
+            .flat_map(|y| (0..WIDTH).map(move |x| (x, y)))
+            .filter(|&(x, y)| play.canvas.pixel(x, y).r < 128)
+            .map(|(x, _)| x)
+            .collect();
+        let (left, right) = (ink.iter().min().unwrap(), ink.iter().max().unwrap());
+        assert!(
+            (left + right).abs_diff(WIDTH) < 16,
+            "ink from {left} to {right}"
+        );
+        assert_eq!(play.canvas.pixel(20, 20).r, 255, "not on white");
+    }
+
+    /// The oden-stall scene runs its own animation: patches change while
+    /// the script waits for a click (needs `PBOX_GAME_DIR`).
+    #[test]
+    fn the_oden_stall_moves() {
+        let Some(dir) = std::env::var_os("PBOX_GAME_DIR") else {
+            eprintln!("PBOX_GAME_DIR not set, skipping");
+            return;
+        };
+        let Ok(mut play) = Play::new(Path::new(&dir), String::new(), Some("afterpm1"), None) else {
+            eprintln!("no font, skipping");
+            return;
+        };
+        play.start(Start::NewGame).unwrap();
+        let mixer = Mixer::new(CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        // Past the first message, once the man at the counter was set
+        // going (`sys 79 2 1`).
+        let going = |p: &Play| {
+            p.transition.is_none()
+                && matches!(p.mode, Mode::Message { .. })
+                && p.shown.scene.sanm.as_ref().is_some_and(|s| s.writes[1] > 0)
+        };
+        let n = play_until(&mut play, &mixer, &mut canvas, 0, 5000, (400, 300), going);
+        assert!(play.shown.sanm.is_some(), "no scene buffer");
+        let before = play.canvas.rgba().to_vec();
+        let mut changes = 0;
+        for number in n..n + 60 {
+            let mut frame = Frame {
+                number,
+                input: &[],
+                canvas: &mut canvas,
+                mixer: &mixer,
+            };
+            let last = play.canvas.rgba().to_vec();
+            play.update(&mut frame);
+            changes += usize::from(play.canvas.rgba() != last.as_slice());
+        }
+        shoot(&play.canvas, "oden-stall");
+        assert!(matches!(play.mode, Mode::Message { .. }), "{:?}", play.mode);
+        assert_ne!(play.canvas.rgba(), before.as_slice());
+        // The steam steps every 6 ticks.
+        assert!(changes >= 8, "only {changes} changes in 60 frames");
+        // A panel's picture, switched on by the script.
+        let panel = |p: &Play| {
+            (p.shown.scene.sanm.as_ref())
+                .is_some_and(|s| s.tracks.iter().any(|&(t, v)| t >= 0x14 && v != 0))
+        };
+        play_until(
+            &mut play,
+            &mixer,
+            &mut canvas,
+            n + 60,
+            5000,
+            (400, 300),
+            panel,
+        );
+        shoot(&play.canvas, "oden-stall-panel");
     }
 
     /// The side story starts from its title through transitions, with

@@ -9,6 +9,7 @@
 
 pub mod game;
 pub mod names;
+pub mod sanm;
 pub mod session;
 pub mod stage;
 

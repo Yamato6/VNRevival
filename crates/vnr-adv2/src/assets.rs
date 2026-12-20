@@ -189,6 +189,19 @@ impl Assets {
         sprite
     }
 
+    /// A picture that places itself on screen (build 201's `.sanm`
+    /// patches), with that place; not cached.
+    pub fn placed_picture(&mut self, file: &str) -> Option<(Sprite, (i32, i32))> {
+        let entry = self.graphic.find(file)?.clone();
+        let data = self.graphic.read(&entry).ok()?;
+        let picture = graphic::decode(&entry.name, &data)
+            .ok()?
+            .into_iter()
+            .next()?;
+        let (x, y) = picture.position?;
+        Some((to_sprite(picture.image), (x as i32, y as i32)))
+    }
+
     /// The frames of a small sequence animation (`stem.anim`), cut to
     /// `width` × `height`. `None` if missing or undecodable.
     pub fn animation(&mut self, stem: &str, width: u32, height: u32) -> Option<Arc<Vec<Sprite>>> {

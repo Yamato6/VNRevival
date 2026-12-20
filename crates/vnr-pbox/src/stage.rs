@@ -316,12 +316,40 @@ pub const SANM_TRANSITION: (i32, i32, i32) = (10, 0, 2);
 /// Tracks switched on when the scene starts.
 const SANM_START_TRACKS: [i32; 5] = [0, 4, 5, 6, 7];
 
-/// Text placed with `sys 34`: the text and seven numbers, the first six
-/// as in Pure Mail (`x, y, w, h`, size, gap); the seventh is new.
+/// Text placed with `sys 34` (`SysLabel` `0x433100`, laid out by
+/// `0x43e5d0`): the text and seven numbers, the first six as in Pure Mail
+/// (`x, y, w, h`, size, gap); the seventh is a set of [`Label`] flags.
+/// Rows wrap at `w`, at most 10, each `size + gap` below the last.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Label {
     pub text: String,
     pub values: [i32; 7],
+}
+
+impl Label {
+    /// Flag: the rows move right by half of what the widest leaves of `w`.
+    pub const CENTRE_X: i32 = 1;
+    /// Flag: the rows move down by half of what they leave of `h`.
+    pub const CENTRE_Y: i32 = 2;
+    /// Flag: font slot 47, ＭＳ Ｐ明朝 in bold, in place of slot 50,
+    /// ＭＳ Ｐゴシック (both black, no shadow; `0x43e890`, `0x41be60`). The
+    /// narration cards of the PC episodes (script function 85) use it.
+    pub const MINCHO_BOLD: i32 = 4;
+
+    /// `x, y, w, h`.
+    pub fn rect(&self) -> (i32, i32, i32, i32) {
+        let v = &self.values;
+        (v[0], v[1], v[2], v[3])
+    }
+
+    /// Character size and the gap between rows.
+    pub fn size_gap(&self) -> (f32, f32) {
+        (self.values[4].max(1) as f32, self.values[5] as f32)
+    }
+
+    pub fn has(&self, flag: i32) -> bool {
+        self.values[6] & flag != 0
+    }
 }
 
 /// A pop-up animation (`sys 33`, see [`POPUPS`]).
@@ -348,21 +376,35 @@ impl Popup {
 }
 
 /// The oden-stall scene (`sys 79`, `SanmSceneCommand` `0x401850`): its
-/// tracks of `.sanm` patches, each switched by a value.
+/// switches. Tracks 0–9 run the animations of `.sanm` patches
+/// ([`crate::sanm`]); `0x14..=0x21` and `0x28..=0x35` show the two
+/// panels' pictures.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Sanm {
     /// Track number and value, for every track set so far.
     pub tracks: Vec<(i32, i32)>,
+    /// How often each animation track was set: an animation that played
+    /// to its end switches itself off, and setting it again (even to the
+    /// same value) starts it over.
+    pub writes: [u32; 10],
 }
 
 impl Sanm {
     fn started() -> Self {
-        Self {
-            tracks: SANM_START_TRACKS.iter().map(|&t| (t, 1)).collect(),
+        let mut sanm = Self::default();
+        for track in SANM_START_TRACKS {
+            sanm.set(track, 1);
         }
+        sanm
     }
 
     fn set(&mut self, track: i32, value: i32) {
+        if let Some(writes) = usize::try_from(track)
+            .ok()
+            .and_then(|t| self.writes.get_mut(t))
+        {
+            *writes += 1;
+        }
         match self.tracks.iter_mut().find(|(t, _)| *t == track) {
             Some(entry) => entry.1 = value,
             None => self.tracks.push((track, value)),
@@ -462,8 +504,18 @@ impl Scene {
                 self.background = Some(SANM_BACKGROUND.to_string());
                 return Some(SANM_TRANSITION);
             }
-            1..=10 => self.sanm.get_or_insert_default().set(command - 1, value),
-            0x14..=0x21 | 0x28..=0x35 => self.sanm.get_or_insert_default().set(command, value),
+            // Written while the scene is off, they are lost when it
+            // starts (`LoadSanmScene` resets them).
+            1..=10 => {
+                if let Some(sanm) = &mut self.sanm {
+                    sanm.set(command - 1, value);
+                }
+            }
+            0x14..=0x21 | 0x28..=0x35 => {
+                if let Some(sanm) = &mut self.sanm {
+                    sanm.set(command, value);
+                }
+            }
             0xff => self.sanm = None,
             _ => {}
         }
@@ -569,8 +621,10 @@ mod tests {
         assert_eq!((sanm.track(0), sanm.track(4), sanm.track(1)), (1, 1, 0));
         scene.sanm_command(2, 1);
         scene.sanm_command(0x15, 1);
+        scene.sanm_command(2, 1);
         let sanm = scene.sanm.as_ref().unwrap();
         assert_eq!((sanm.track(1), sanm.track(0x15)), (1, 1));
+        assert_eq!((sanm.writes[0], sanm.writes[1], sanm.writes[2]), (1, 2, 0));
         scene.clear();
         assert!(
             scene.sanm.is_some(),

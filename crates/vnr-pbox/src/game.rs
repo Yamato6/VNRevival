@@ -34,7 +34,7 @@
 //! | `9d` | `0x4314e0` | auto advance of the minigames (kept) |
 //! | `15` | `0x432710` | note from the script, printed on stderr |
 //! | `30`, `31`, `42`, `45` | `0x432f30`, `0x433280`, `0x433900`, `0x4339a0` | the staged [`Scene`]: background (`dummy` when missing), characters, cleared to black, plain colour |
-//! | `33`, `34`, `36` | `0x4334a0`, `0x433100`, `0x433080` | pop-ups ([`stage::POPUPS`]; kinds 0–18 wait with [`Pause::Popup`]), labels (one more number than Pure Mail), the PC clock |
+//! | `33`, `34`, `36` | `0x4334a0`, `0x433100`, `0x433080` | pop-ups ([`stage::POPUPS`]; kinds 0–18 wait with [`Pause::Popup`]), labels (the seventh number centres them or picks ＭＳ Ｐ明朝 bold, [`stage::Label`]), the PC clock |
 //! | `40`, `41`, `79` | `0x433910`, `0x4338e0`, `0x430ee0` | the staged scene goes on screen, with a transition ([`Pause::Transition`]) or at once; `79` drives the oden-stall scene ([`stage::Sanm`]) |
 //! | `60`, `63`, `64`, `70`, `73`, `74`, `80`, `83`, `89` | `0x433a20` … `0x433d50` | [`Audio`] cues ([`Engine::take_audio`]); skipping stops the effect or voice instead |
 //! | `03`, `04`, `05`, `12`, `18`, `19` | | window off, history line, speaker, date, clear the history, chapter |
@@ -878,7 +878,13 @@ impl Host for Engine {
             // The work buffer is copied to the screen (`0x4338e0`).
             0x41 => self.show_staged(),
             0x79 => {
-                let started = self.staged.sanm_command(args.number(0), args.number(1));
+                let (command, value) = (args.number(0), args.number(1));
+                let started = self.staged.sanm_command(command, value);
+                // The switches are the engine's, not the work buffer's:
+                // `UpdateSanmScene` reads them on its next tick.
+                if command != 0 {
+                    self.shown.sanm_command(command, value);
+                }
                 if let Some((kind, mode, speed)) = started {
                     self.require_graphic(&format!("{}.crgb", stage::SANM_BACKGROUND));
                     return self.transition(kind, mode, speed);

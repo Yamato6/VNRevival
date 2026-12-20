@@ -217,7 +217,7 @@ pub fn tail_rows(
 /// The rows of `text` wrapped at `width`, each with whether it is
 /// justified: rows broken by the width are, the last of a paragraph is
 /// not.
-fn justified_rows(font: &mut Font, text: &str, size: f32, width: f32) -> Vec<(String, bool)> {
+pub fn justified_rows(font: &mut Font, text: &str, size: f32, width: f32) -> Vec<(String, bool)> {
     let mut rows = Vec::new();
     for paragraph in text.split('\n') {
         let wrapped = font.wrap(paragraph, size, width);
@@ -235,7 +235,7 @@ fn justified_rows(font: &mut Font, text: &str, size: f32, width: f32) -> Vec<(St
 /// Draws a row; a justified one spreads what is left of `width` between
 /// its characters, the `k`-th of `n` moving by `k × left / n` pixels
 /// (`0x41afc0`).
-fn draw_row(
+pub fn draw_row(
     canvas: &mut Canvas,
     font: &mut Font,
     (x, y): (f32, f32),
@@ -388,21 +388,26 @@ impl PcView {
         }
     }
 
-    /// The first six characters of `clock` as pictures.
     fn draw_clock(&self, canvas: &mut Canvas, clock: &str) {
-        for (x, c) in CLOCK_X.into_iter().zip(clock.chars()) {
-            let Some((index, width)) = clock_piece(c) else {
-                continue;
-            };
-            if let Some(Some(digit)) = self.digits.get(index) {
-                let (w, h) = (width.min(digit.width), 10.min(digit.height));
-                let mut part = Vec::with_capacity((w * h * 4) as usize);
-                for row in 0..h as usize {
-                    let start = row * digit.width as usize * 4;
-                    part.extend_from_slice(&digit.pixels[start..start + w as usize * 4]);
-                }
-                canvas.copy_rgba(x, CLOCK_Y, w, h, &part);
+        draw_clock(canvas, &self.digits, clock);
+    }
+}
+
+/// The first six characters of `clock` as pictures, from `digits` (the
+/// pictures of [`CLOCK_DIGITS`]).
+pub fn draw_clock(canvas: &mut Canvas, digits: &[Option<Arc<Sprite>>], clock: &str) {
+    for (x, c) in CLOCK_X.into_iter().zip(clock.chars()) {
+        let Some((index, width)) = clock_piece(c) else {
+            continue;
+        };
+        if let Some(Some(digit)) = digits.get(index) {
+            let (w, h) = (width.min(digit.width), 10.min(digit.height));
+            let mut part = Vec::with_capacity((w * h * 4) as usize);
+            for row in 0..h as usize {
+                let start = row * digit.width as usize * 4;
+                part.extend_from_slice(&digit.pixels[start..start + w as usize * 4]);
             }
+            canvas.copy_rgba(x, CLOCK_Y, w, h, &part);
         }
     }
 }
