@@ -7,6 +7,8 @@
 //! through the `overflow-adv2` crate from VNTools-rs, whose `FORMATS.md`
 //! documents the build 201 layout.
 
+pub mod game;
+
 use std::path::Path;
 
 use overflow_adv2::Pack;

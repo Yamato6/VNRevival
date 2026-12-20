@@ -12,6 +12,7 @@ repository.workspace = true
 vnr-core.workspace = true
 vnr-adv2.workspace = true
 overflow-adv2.workspace = true
+chrono.workspace = true
 
 [lints]
 workspace = true

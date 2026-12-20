@@ -66,3 +66,11 @@ bytecode as Pure Mail, but another function table and screens of its own.
 `vnr-pbox` depends on `vnr-adv2` as a library (script machine,
 transitions, characters, movies), as `vnr-adv3` does, instead of adding a
 variant to Pure Mail's backend.
+
+**D14. The build 201 engine stops with a request; its caller answers.**
+`vnr_pbox::game::Engine` runs the scripts and keeps their state (variables,
+flags, the quiz and typing tables). Wherever `pleasure.exe` waits for the
+player or for time (a message, a choice, one of its own screens, a pause),
+it stops with a `Request`, and `Game::answer` writes the answer into the
+handler's variables. The interface and the headless walk tests drive the
+same engine.

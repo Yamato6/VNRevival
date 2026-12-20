@@ -48,7 +48,7 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
 
 ### ぷれじゃ〜ボックス — OverflowADV2 build 201 (`vnr-pbox`)
 - [x] Crate and detection; Pure Mail's backend leaves the folder to this one
-- [ ] Script machine with the build's own function table
+- [x] Script machine with the build's own function table
 - [ ] Scene, sound (22 050 Hz, MIDI or PCM music) and text
 - [ ] The seven message window styles and the effects
 - [ ] Quiz, typing game, menus and the other screens of the game
