@@ -81,3 +81,9 @@ sound leaves the engine as a queue of cues (`Engine::take_audio`); the
 interface decodes, draws and plays them. The engine checks every name
 against the packs when the script gives it, so a walk test finds a
 missing file without drawing anything.
+
+**D16. Until a game's own screens are done, the session stands in for
+them.** ぷれじゃ〜ボックス's start menus and the minigames' title and
+continue screens are shown as plain lists, and the rounds of the quiz and
+the typing game are won at once, so the stories can be played before
+the screens are ported. Each screen drops its stand-in when it is done.

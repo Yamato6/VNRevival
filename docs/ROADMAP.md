@@ -50,7 +50,9 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
 - [x] Crate and detection; Pure Mail's backend leaves the folder to this one
 - [x] Script machine with the build's own function table
 - [x] Scene, sound and text kept by the engine; every file the scripts ask for is found
-- [ ] The game plays: scene drawn, sound at 22 050 Hz, MIDI or PCM music, messages and choices
+- [x] The game opens and plays: scene drawn, sound at 22 050 Hz, MIDI or PCM music, messages, choices,
+  the build's own names; the start menus as lists until the game's screens are done
+- [ ] Skip, auto and read marks; pop-ups, labels, the clock and the oden-stall scene drawn; staff roll
 - [ ] The seven message window styles and the effects
 - [ ] Quiz, typing game, menus and the other screens of the game
 - [ ] Flag and record files, translations

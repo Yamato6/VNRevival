@@ -46,10 +46,11 @@
 //! are never called by the game's scripts; a call is reported once on
 //! stderr, as is a number outside the table.
 //!
-//! Messages, choices, labels and the history expand the hero's names
-//! (`$M0`…). The scripts name 114 voices that `VOICE.DAT` does not hold;
-//! those lines play no voice, as in the original. Any other file the
-//! scripts ask for and the packs lack is kept in [`Engine::missing`].
+//! Messages, choices, labels and the history expand the names (`$S0`,
+//! `$M0`…, see [`crate::names`]). The scripts name 114 voices that
+//! `VOICE.DAT` does not hold; those lines play no voice, as in the
+//! original. Any other file the scripts ask for and the packs lack is
+//! kept in [`Engine::missing`].
 //!
 //! Engine variables (`0x5000`–`0x5FFF`) are `GetFlag` (`0x4171a0`) and
 //! `SetFlag` (`0x417180`): 4096 flags, except that reading ids `0x00`–
@@ -61,10 +62,10 @@ use std::path::Path;
 use chrono::Timelike;
 use vnr_adv2::assets::Assets;
 use vnr_adv2::character::CharacterState;
-use vnr_adv2::names::Names;
 use vnr_adv2::vm::{Control, Host, Kind, Machine, Status, Value};
 use vnr_core::BackendError;
 
+use crate::names::Names;
 use crate::stage::{self, Audio, Label, Popup, Scene};
 
 /// Scripts loaded for their functions, in the order `pleasure.exe` loads
@@ -536,6 +537,16 @@ impl Engine {
         }
     }
 
+    /// The speaker of the messages (`sys 05`): style and name.
+    pub fn speaker(&self) -> &(i32, String) {
+        &self.speaker
+    }
+
+    /// The packs, for the interface to decode what the scene names.
+    pub fn assets(&mut self) -> &mut Assets {
+        &mut self.assets
+    }
+
     /// The scene on screen.
     pub fn scene(&self) -> &Scene {
         &self.shown
@@ -994,6 +1005,19 @@ impl Game {
         let mut engine = Engine::new(assets);
         engine.visited.push(START.to_string());
         Ok(Self { vm, engine })
+    }
+
+    /// Runs script `name` (with or without `.obj`) instead of the one
+    /// running, as `sys 10` does.
+    pub fn goto(&mut self, name: &str) -> Result<(), BackendError> {
+        let script = self.engine.assets.script(name)?;
+        let mut name = name.to_ascii_lowercase();
+        if !name.ends_with(".obj") {
+            name.push_str(".obj");
+        }
+        self.engine.visited.push(name);
+        self.vm.start(script);
+        Ok(())
     }
 
     /// Runs until the engine waits for something.

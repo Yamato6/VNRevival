@@ -1,0 +1,1232 @@
+//! ぷれじゃ〜ボックス on screen: a [`Session`] that drives
+//! [`Game`](crate::game::Game).
+//!
+//! The engine stops with a [`Request`]; this side shows it and answers.
+//! It draws the [`Scene`](crate::stage::Scene) the engine keeps on
+//! screen, plays its [`Audio`] cues and takes the player's input.
+//!
+//! What `pleasure.exe` does that is shown here:
+//!
+//! * **Drawing mode** (`0x156e7fa`, set by `0x41be60`): 3 when the CPU has
+//!   MMX and the INI's `MmxCpuCode` and `GrpMix` are on, as they are by
+//!   default. Transitions (`0x413c00`) draw their own effects only in
+//!   mode 3; the others fade. This player always draws as mode 3.
+//! * **Transitions**: kind 0 cuts (`0x413d10`), kind 1 fades (`0x413d80`,
+//!   Pure Mail's steps), kind 4 wipes with a rule of light rays
+//!   (`0x414ac0`). The other kinds fade until their own effects are done.
+//! * **Characters** (`0x408960`): a missing `.char` shows `dummy.char` and
+//!   `dummy2.char` in turn.
+//! * **Music** (`PlayBgm`, `0x4067e0`): the `.ADPS` recording, or with the
+//!   INI's `BgmType` at 1 the track's `.MIDD`, synthesized.
+//! * **Message window**, style 0 (`0x4243d0`): 800 × 160 at the bottom of
+//!   the screen, text 56 pixels from the left edge and 16 from the top.
+//!   Every style is drawn so for now.
+//!
+//! The game's own screens (start menus, the minigames) come later; until
+//! then the menus are lists, and the minigame rounds are won at once.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use vnr_adv2::character::{self, Cast, Character, MOUTH_PERIOD, MOUTH_WINDOW, Mouth, NO_TINT};
+use vnr_adv2::game::{DUCK_HOLD_FRAMES, fade_base, fade_frames};
+use vnr_adv2::ini::Settings;
+use vnr_adv2::movie::Movie;
+use vnr_adv2::transition::{self, Effect, Transition};
+use vnr_core::midi::Song;
+use vnr_core::ui::Surface;
+use vnr_core::{
+    BackendError, Canvas, Color, Ducking, Font, FontChoice, FontFamily, Frame, HistoryEntry,
+    InputEvent, Key, Mixer, MouseButton, Outline, SaveData, Session, SessionEvent,
+    Settings as PlayerSettings, Sprite, Start, TextStyle,
+};
+
+use crate::game::{Game, Pause, Request, Screen};
+use crate::stage::{Audio, Scene};
+
+pub const WIDTH: u32 = 800;
+pub const HEIGHT: u32 = 600;
+
+/// Mixer channels.
+pub const CHANNEL_MUSIC: usize = 0;
+pub const CHANNEL_SOUND: usize = 1;
+pub const CHANNEL_VOICE: usize = 2;
+pub const CHANNEL_MOVIE: usize = 3;
+pub const CHANNELS: usize = 4;
+
+/// Message window of style 0 (`0x4243d0`): the rectangle, and the text's
+/// distance from its left, right and top edges.
+const WINDOW: (i32, i32, u32, u32) = (0, 440, 800, 160);
+const WINDOW_MARGIN: (f32, f32, f32) = (56.0, 84.0, 16.0);
+/// Highest the window grows when the text needs more room.
+const WINDOW_TOP: i32 = 200;
+/// Frames before a message's text starts to appear (the original's
+/// 100 ms, as in Pure Mail).
+const MESSAGE_PAUSE: u64 = 6;
+/// Requests answered in one frame at most (the menus answered at once
+/// could otherwise keep a frame busy).
+const REQUESTS_PER_FRAME: usize = 64;
+/// Shown in place of a missing character (`0x408960`), in turn.
+const MISSING_CHARACTERS: [&str; 2] = ["dummy", "dummy2"];
+
+/// What the game waits for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Mode {
+    /// Running the script.
+    Running,
+    Message {
+        text: String,
+        speaker: Option<String>,
+        style: usize,
+        shown: usize,
+        pause: u64,
+    },
+    /// A choice or one of the menus; the answer is the picked entry's
+    /// values.
+    Menu {
+        entries: Vec<(String, Vec<i32>)>,
+        hover: Option<usize>,
+    },
+    /// Until a frame number; input ends it.
+    Wait(u64),
+    Click,
+    Transition,
+    /// Until a mixer channel is silent; input ends it.
+    Channel(usize),
+    Movie,
+    Ended(String),
+}
+
+/// The screen as the engine last showed it.
+#[derive(Default)]
+struct Shown {
+    scene: Scene,
+    background: Option<Arc<Sprite>>,
+    cast: Cast,
+}
+
+/// A running game.
+pub struct Play {
+    title: String,
+    root: PathBuf,
+    /// Script to start instead of `start.obj` (for testing).
+    entry: Option<String>,
+    game: Game,
+    settings: Settings,
+    font: Font,
+    font_choice: Option<FontChoice>,
+    player: PlayerSettings,
+    mixer: Option<Mixer>,
+    frame: u64,
+    mode: Mode,
+    shown: Shown,
+    canvas: Canvas,
+    transition: Option<Transition>,
+    /// `GrpWipeWait` (ms per transition step).
+    wipe_wait: u32,
+    /// The original's `BgmType`: music as MIDI.
+    midi_music: bool,
+    movie: Option<Movie>,
+    /// Which of [`MISSING_CHARACTERS`] comes next.
+    next_dummy: usize,
+    mouth_step: usize,
+    /// Fraction of a character of text still to reveal.
+    reveal: f32,
+    hidden: bool,
+    overlay: bool,
+    auto: bool,
+    message_done: Option<u64>,
+    event: Option<SessionEvent>,
+}
+
+impl Play {
+    /// Opens the game; [`Session::start`] boots it. With `entry`, the game
+    /// starts that script instead of `start.obj`.
+    pub fn new(
+        root: &Path,
+        title: String,
+        entry: Option<&str>,
+        font: Option<PathBuf>,
+    ) -> Result<Self, BackendError> {
+        let settings = Settings::load(vnr_core::find_ci(root, "OF_ADV21.INI").as_deref());
+        let wipe_wait = settings
+            .int("GrpWipeWait")
+            .map_or(transition::DEFAULT_WAIT_MS, |v| v.clamp(1, 1000) as u32);
+        let midi_music = settings.int("BgmType") == Some(1);
+        let (font, font_choice) = match font {
+            Some(path) => (Font::load(&path, 0)?, None),
+            None => {
+                let choice = FontChoice::default();
+                (choice.load(FontFamily::Gothic)?, Some(choice))
+            }
+        };
+        Ok(Self {
+            title,
+            root: root.to_path_buf(),
+            entry: entry.map(str::to_string),
+            game: Game::new(root)?,
+            settings,
+            font,
+            font_choice,
+            player: PlayerSettings::default(),
+            mixer: None,
+            frame: 0,
+            mode: Mode::Running,
+            shown: Shown::default(),
+            canvas: Canvas::new(WIDTH, HEIGHT),
+            transition: None,
+            wipe_wait,
+            midi_music,
+            movie: None,
+            next_dummy: 0,
+            mouth_step: 0,
+            reveal: 0.0,
+            hidden: false,
+            overlay: false,
+            auto: false,
+            message_done: None,
+            event: None,
+        })
+    }
+
+    /// Whether music plays from the `.MIDD` files.
+    pub fn set_midi_music(&mut self, on: bool) {
+        self.midi_music = on;
+    }
+
+    /// The engine, for tests.
+    pub fn game(&mut self) -> &mut Game {
+        &mut self.game
+    }
+
+    fn boot(&mut self, script: Option<&str>) -> Result<(), String> {
+        self.stop_all();
+        self.game = Game::new(&self.root).map_err(|e| e.to_string())?;
+        if let Some(script) = script {
+            self.game.goto(script).map_err(|e| e.to_string())?;
+        }
+        self.mode = Mode::Running;
+        self.shown = Shown::default();
+        self.canvas.clear(Color::BLACK);
+        self.transition = None;
+        Ok(())
+    }
+
+    fn channel_volume(&self, channel: usize) -> u16 {
+        PlayerSettings::volume(match channel {
+            CHANNEL_MUSIC | CHANNEL_MOVIE => self.player.music,
+            CHANNEL_SOUND => self.player.sound,
+            _ => self.player.voice,
+        })
+    }
+
+    fn apply_volumes(&self) {
+        if let Some(mixer) = &self.mixer {
+            for channel in 0..CHANNELS {
+                mixer.set_volume(channel, self.channel_volume(channel));
+            }
+        }
+    }
+
+    fn play(&self, channel: usize, clip: Option<Arc<vnr_core::Clip>>) {
+        if let (Some(mixer), Some(clip)) = (&self.mixer, clip) {
+            mixer.play(channel, clip, self.channel_volume(channel));
+        }
+    }
+
+    fn stop(&self, channel: usize) {
+        if let Some(mixer) = &self.mixer {
+            mixer.stop(channel);
+        }
+    }
+
+    fn stop_all(&self) {
+        for channel in 0..CHANNELS {
+            self.stop(channel);
+        }
+    }
+
+    fn playing(&self, channel: usize) -> bool {
+        self.mixer.as_ref().is_some_and(|m| m.is_playing(channel))
+    }
+
+    fn fade(&self, channel: usize, code: i32) {
+        if let Some(mixer) = &self.mixer {
+            let frames = if self.game.engine.skipping {
+                0
+            } else {
+                fade_frames(code, fade_base(self.wipe_wait))
+            };
+            mixer.fade_out(channel, frames);
+        }
+    }
+
+    /// Plays the engine's sound cues.
+    fn play_cues(&mut self) {
+        for cue in self.game.engine.take_audio() {
+            match cue {
+                Audio::Music {
+                    name, midi, once, ..
+                } => self.play_music(&name, midi.as_deref(), once),
+                Audio::StopMusic => self.stop(CHANNEL_MUSIC),
+                Audio::FadeMusic(code) => self.fade(CHANNEL_MUSIC, code),
+                Audio::Sound { name, looping } => {
+                    let clip = self.game.engine.assets().sound(&name).map(|clip| {
+                        match (looping, clip.is_looping()) {
+                            (true, false) => Arc::new((*clip).clone().looping_from(0)),
+                            (false, true) => Arc::new((*clip).clone().without_loop()),
+                            _ => clip,
+                        }
+                    });
+                    self.play(CHANNEL_SOUND, clip);
+                }
+                Audio::StopSound => self.stop(CHANNEL_SOUND),
+                Audio::FadeSound(code) => self.fade(CHANNEL_SOUND, code),
+                Audio::Voice(name) => {
+                    let clip = self.game.engine.assets().voice(&name);
+                    self.play(CHANNEL_VOICE, clip);
+                }
+                Audio::StopVoice => self.stop(CHANNEL_VOICE),
+            }
+        }
+    }
+
+    /// `PlayBgm` (`0x4067e0`): the MIDI version when MIDI music is chosen
+    /// and the track has one, the recording otherwise.
+    fn play_music(&mut self, name: &str, midi: Option<&str>, once: bool) {
+        let Some(mixer) = self.mixer.clone() else {
+            return;
+        };
+        if self.midi_music
+            && let Some(file) = midi
+        {
+            let song = (self.game.engine.assets().sound_data(file)).and_then(|data| {
+                Song::from_smf(&data)
+                    .map_err(|e| eprintln!("{file}: {e}"))
+                    .ok()
+            });
+            if let Some(stream) = song.and_then(|s| vnr_core::midi::stream(Arc::new(s), !once)) {
+                mixer.play_stream(CHANNEL_MUSIC, stream, self.channel_volume(CHANNEL_MUSIC));
+                return;
+            }
+        }
+        let clip = self.game.engine.assets().sound(name);
+        let clip = clip.map(|c| {
+            if once {
+                Arc::new((*c).clone().without_loop())
+            } else {
+                c
+            }
+        });
+        self.play(CHANNEL_MUSIC, clip);
+    }
+
+    /// A character with its picture, tint and mouth.
+    fn character(&mut self, state: &vnr_adv2::character::CharacterState) -> Option<Character> {
+        let assets = self.game.engine.assets();
+        let sprite = match assets.picture(&state.name, &["char"]) {
+            Some(sprite) => sprite,
+            None => {
+                let dummy = MISSING_CHARACTERS[self.next_dummy];
+                self.next_dummy = (self.next_dummy + 1) % MISSING_CHARACTERS.len();
+                assets.picture(dummy, &["char"])?
+            }
+        };
+        let tinted = |sprite: &Sprite| character::tinted(sprite, state.tint);
+        let mouth = assets.mouth(&state.name).map(|mouth| {
+            if state.tint == NO_TINT {
+                mouth
+            } else {
+                Arc::new(Mouth {
+                    speaker: mouth.speaker,
+                    frames: mouth.frames.iter().map(tinted).collect(),
+                })
+            }
+        });
+        let sprite = if state.tint == NO_TINT {
+            sprite
+        } else {
+            Arc::new(tinted(&sprite))
+        };
+        Some(Character {
+            id: state.id,
+            name: state.name.clone(),
+            x: state.x,
+            y: state.y,
+            tint: state.tint,
+            sprite,
+            mouth,
+            mouth_frame: 0,
+        })
+    }
+
+    /// Decodes the scene the engine shows, if it changed since the last
+    /// call, and draws it. Whether it changed.
+    fn sync_scene(&mut self) -> bool {
+        let scene = self.game.engine.scene().clone();
+        if scene == self.shown.scene {
+            return false;
+        }
+        if scene.background != self.shown.scene.background {
+            self.shown.background = (scene.background.as_deref())
+                .and_then(|name| self.game.engine.assets().picture(name, &["crgb"]));
+        }
+        if scene.characters != self.shown.scene.characters {
+            let mut cast = Cast::default();
+            for state in &scene.characters {
+                if let Some(character) = self.character(state) {
+                    cast.show(character);
+                }
+            }
+            self.shown.cast = cast;
+        }
+        self.shown.scene = scene;
+        self.draw_scene();
+        true
+    }
+
+    fn draw_scene(&mut self) {
+        let [r, g, b] = self.shown.scene.fill.unwrap_or([0; 3]);
+        self.canvas.clear(Color::rgb(r, g, b));
+        if let Some(background) = &self.shown.background {
+            self.canvas.draw(background, 0, 0, 255);
+        }
+        self.shown.cast.draw(&mut self.canvas);
+    }
+
+    /// Every [`MOUTH_PERIOD`] frames, moves the mouths of the characters
+    /// whose speaker's voice plays.
+    fn move_mouths(&mut self) {
+        if !self.frame.is_multiple_of(MOUTH_PERIOD) || self.shown.cast.is_empty() {
+            return;
+        }
+        let peak = (self.mixer.as_ref())
+            .filter(|_| !self.game.engine.skipping)
+            .and_then(|m| m.peak(CHANNEL_VOICE, MOUTH_WINDOW));
+        let frame = character::mouth_frame(peak, &mut self.mouth_step);
+        let speaker = self.game.engine.speaker().0.max(0) as usize;
+        if self.shown.cast.set_mouths(speaker, frame) {
+            self.draw_scene();
+        }
+    }
+
+    /// `sys 40`: the scene, already on the canvas, comes in through the
+    /// effect of `kind`.
+    fn start_transition(&mut self, old: Canvas, kind: i32, mode: i32, speed: i32) {
+        let effect = match kind {
+            0 => Effect::Cut,
+            4 => (self.game.engine.assets().gray("OVERFLOW.ALPM"))
+                .and_then(|(w, h, rule)| Effect::rule(mode, rule, w, h))
+                .unwrap_or(Effect::Fade),
+            _ => Effect::Fade,
+        };
+        self.transition = match effect {
+            Effect::Cut => None,
+            _ if self.game.engine.skipping => None,
+            effect => Some(Transition::new(
+                effect,
+                old,
+                self.frame,
+                transition::step(speed),
+                self.wipe_wait,
+            )),
+        };
+    }
+
+    /// Runs the script until it waits for something, and starts waiting.
+    fn run(&mut self) {
+        for _ in 0..REQUESTS_PER_FRAME {
+            if self.mode != Mode::Running {
+                return;
+            }
+            let old = self.canvas.clone();
+            let request = self.game.run().clone();
+            self.play_cues();
+            self.sync_scene();
+            self.mode = self.wait_for(request, old);
+        }
+    }
+
+    /// What to wait for after `request`; menus answered at once leave the
+    /// game running.
+    fn wait_for(&mut self, request: Request, old: Canvas) -> Mode {
+        let skipping = self.game.engine.skipping;
+        match request {
+            Request::Message(message) => {
+                if let Some(voice) = &message.voice {
+                    let clip = self.game.engine.assets().voice(voice);
+                    self.play(CHANNEL_VOICE, clip);
+                }
+                self.message_done = None;
+                let speaker = message.speaker.1;
+                Mode::Message {
+                    text: message.text,
+                    speaker: (!speaker.is_empty()).then_some(speaker),
+                    style: message.speaker.0.max(0) as usize,
+                    shown: 0,
+                    pause: if skipping { 0 } else { MESSAGE_PAUSE },
+                }
+            }
+            Request::Choice { options, .. } => Mode::Menu {
+                entries: (options.into_iter().enumerate())
+                    .map(|(i, option)| (option, vec![i as i32 + 1]))
+                    .collect(),
+                hover: None,
+            },
+            Request::Pause(Pause::Click) => {
+                self.message_done = None;
+                Mode::Click
+            }
+            Request::Pause(Pause::Time(ms)) => {
+                Mode::Wait(self.frame + u64::from(ms) * u64::from(vnr_core::FPS) / 1000)
+            }
+            Request::Pause(Pause::Transition { kind, mode, speed }) => {
+                self.start_transition(old, kind, mode, speed);
+                if self.transition.is_some() {
+                    Mode::Transition
+                } else {
+                    Mode::Running
+                }
+            }
+            Request::Pause(pause) => {
+                let channel = match pause {
+                    Pause::Sound => CHANNEL_SOUND,
+                    Pause::Music => CHANNEL_MUSIC,
+                    _ => CHANNEL_VOICE,
+                };
+                if self.playing(channel) && !skipping {
+                    Mode::Channel(channel)
+                } else {
+                    Mode::Running
+                }
+            }
+            Request::Screen { screen, .. } => match menu(&screen) {
+                Menu::Ask(entries) => Mode::Menu {
+                    entries,
+                    hover: None,
+                },
+                Menu::Answer(values) => {
+                    self.game.answer(&values);
+                    Mode::Running
+                }
+            },
+            Request::Movie(name) => self.play_movie(&name),
+            Request::StaffRoll { .. } | Request::LoadScreen | Request::DisplaySettings => {
+                Mode::Running
+            }
+            Request::Names => Mode::Running,
+            Request::Quit => {
+                self.stop_all();
+                self.event = Some(SessionEvent::Exit);
+                Mode::Ended(String::new())
+            }
+            Request::Ended(reason) => {
+                eprintln!("the game stopped: {reason}");
+                Mode::Ended(reason)
+            }
+        }
+    }
+
+    /// `sys 35`: plays a movie and waits for it.
+    fn play_movie(&mut self, name: &str) -> Mode {
+        if self.game.engine.skipping {
+            return Mode::Running;
+        }
+        let small = self.settings.int("MovieType") == Some(1);
+        match Movie::open(&self.root, name, small) {
+            Ok(mut movie) => {
+                movie.set_clean(self.player.clean_movies);
+                self.stop(CHANNEL_MUSIC);
+                let volume = self.channel_volume(CHANNEL_MOVIE);
+                movie.start(self.mixer.as_ref(), CHANNEL_MOVIE, volume, self.frame);
+                self.movie = Some(movie);
+                Mode::Movie
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                Mode::Running
+            }
+        }
+    }
+
+    /// Characters to reveal this frame (everything when text is instant).
+    fn reveal_step(&mut self) -> usize {
+        match self.player.chars_per_second() {
+            Some(cps) => {
+                self.reveal += cps / vnr_core::FPS as f32;
+                let n = self.reveal.floor();
+                self.reveal -= n;
+                n as usize
+            }
+            None => usize::MAX / 2,
+        }
+    }
+
+    fn line(&self) -> f32 {
+        self.player.line_height(self.player.text_px())
+    }
+
+    fn input(&mut self, frame: &Frame<'_>) {
+        let mut advance = false;
+        let mut pointer = None;
+        let mut click = None;
+        let mut moved: i32 = 0;
+        for event in frame.input {
+            match *event {
+                InputEvent::MouseMove { x, y } => pointer = Some((x, y)),
+                InputEvent::MouseDown {
+                    button: MouseButton::Left,
+                    x,
+                    y,
+                } => {
+                    pointer = Some((x, y));
+                    click = Some((x, y));
+                    if self.hidden {
+                        self.hidden = false;
+                    } else {
+                        advance = true;
+                    }
+                }
+                InputEvent::MouseDown {
+                    button: MouseButton::Middle,
+                    ..
+                } => self.hidden = !self.hidden,
+                InputEvent::KeyDown(Key::Enter | Key::Space) => advance = true,
+                InputEvent::KeyDown(Key::Control) => self.game.engine.skipping = true,
+                InputEvent::KeyUp(Key::Control) => self.game.engine.skipping = false,
+                InputEvent::KeyDown(Key::Up) => moved -= 1,
+                InputEvent::KeyDown(Key::Down) => moved += 1,
+                _ => {}
+            }
+        }
+        let skip = self.game.engine.skipping;
+        let step = self.reveal_step();
+        let voice_busy = self.player.wait_voice && self.playing(CHANNEL_VOICE);
+        let line = self.line();
+        let mut answer = None;
+        match &mut self.mode {
+            Mode::Message {
+                text, shown, pause, ..
+            } => {
+                let total = text.chars().count();
+                if *pause > 0 && !(advance || skip) {
+                    *pause -= 1;
+                } else if *shown < total && !(advance || skip) {
+                    *shown = (*shown + step).min(total);
+                } else if *shown < total {
+                    *shown = total;
+                    if skip {
+                        self.mode = Mode::Running;
+                    }
+                } else {
+                    let done = *self.message_done.get_or_insert(frame.number);
+                    let auto = self.auto
+                        && !voice_busy
+                        && frame.number >= done + self.player.auto_wait(total);
+                    if advance || skip || auto {
+                        self.mode = Mode::Running;
+                    }
+                }
+            }
+            Mode::Menu { entries, hover } => {
+                let count = entries.len();
+                let at = |x, y| (0..count).find(|&i| hit(entry_rect(i, count, line), x, y));
+                if let Some((x, y)) = pointer {
+                    *hover = at(x, y);
+                }
+                if moved != 0 && count > 0 {
+                    let from = hover.map_or(if moved > 0 { -1 } else { 0 }, |h| h as i32);
+                    *hover = Some((from + moved).rem_euclid(count as i32) as usize);
+                }
+                let picked = match click {
+                    Some((x, y)) => at(x, y),
+                    None if advance => *hover,
+                    None => None,
+                };
+                if let Some(i) = picked {
+                    answer = Some(entries[i].1.clone());
+                }
+            }
+            Mode::Wait(until) => {
+                if frame.number >= *until || advance || skip {
+                    self.mode = Mode::Running;
+                }
+            }
+            Mode::Click => {
+                let done = *self.message_done.get_or_insert(frame.number);
+                let auto =
+                    self.auto && !voice_busy && frame.number >= done + self.player.auto_wait(0);
+                if advance || skip || auto {
+                    self.mode = Mode::Running;
+                }
+            }
+            Mode::Transition => {
+                if skip {
+                    self.transition = None;
+                }
+                if self
+                    .transition
+                    .as_ref()
+                    .is_none_or(|t| t.done(frame.number))
+                {
+                    self.transition = None;
+                    self.mode = Mode::Running;
+                }
+            }
+            Mode::Channel(channel) => {
+                let channel = *channel;
+                if !self.playing(channel) || advance || skip {
+                    self.mode = Mode::Running;
+                }
+            }
+            Mode::Movie => {
+                let playing = match self.movie.as_mut() {
+                    Some(movie) => movie.advance(self.mixer.as_ref(), CHANNEL_MOVIE, frame.number),
+                    None => false,
+                };
+                if !playing || advance || skip {
+                    self.movie = None;
+                    self.stop(CHANNEL_MOVIE);
+                    self.mode = Mode::Running;
+                }
+            }
+            Mode::Running | Mode::Ended(_) => {}
+        }
+        if let Some(values) = answer {
+            self.game.answer(&values);
+            self.game.engine.window_visible = false;
+            self.mode = Mode::Running;
+        }
+    }
+
+    /// The message window and the menus.
+    fn draw_text(&mut self, canvas: &mut Surface) {
+        if self.hidden {
+            return;
+        }
+        let size = self.player.text_px();
+        let line = self.line();
+        let contrast = self.player.high_contrast;
+        let window = if contrast {
+            Color::BLACK
+        } else {
+            (self.settings.message_window()).with_opacity(self.player.window_alpha())
+        };
+        let outline = self.player.outline;
+        let style = |color, shadow, bold| text_style(size, contrast, outline, color, shadow, bold);
+        match &self.mode {
+            Mode::Message {
+                text,
+                speaker,
+                style: n,
+                shown,
+                ..
+            } => {
+                if !self.game.engine.window_visible {
+                    return;
+                }
+                let cs = self.settings.char_style(*n);
+                let ts = style(cs.color, cs.shadow, cs.bold);
+                let width = WINDOW.2 as f32 - WINDOW_MARGIN.0 - WINDOW_MARGIN.1;
+                let lines =
+                    self.font.wrap(text, size, width).len() + usize::from(speaker.is_some());
+                let (x, y, w, h) = window_rect(lines as f32 * line);
+                canvas.fill_rect(x, y, w, h, window);
+                let left = x as f32 + WINDOW_MARGIN.0;
+                let mut top = y as f32 + WINDOW_MARGIN.2;
+                if let Some(speaker) = speaker {
+                    canvas.text(&mut self.font, left, top, speaker, ts);
+                    top += line;
+                }
+                // Wrap the whole text and show its beginning, so a word
+                // does not move to the next line while it appears.
+                let mut left_chars = *shown;
+                'lines: for (n, paragraph) in text.split('\n').enumerate() {
+                    if n > 0 {
+                        left_chars = left_chars.saturating_sub(1);
+                    }
+                    for text_line in self.font.wrap(paragraph, size, width) {
+                        if left_chars == 0 {
+                            break 'lines;
+                        }
+                        let part: String = text_line.chars().take(left_chars).collect();
+                        left_chars -= part.chars().count();
+                        canvas.text(&mut self.font, left, top, &part, ts);
+                        top += line;
+                    }
+                }
+            }
+            Mode::Menu { entries, hover } => {
+                let count = entries.len();
+                let (x, y, w, h) = window_rect(count as f32 * line);
+                canvas.fill_rect(x, y, w, h, window);
+                let cs = self.settings.char_style(0);
+                let ts = style(cs.color, true, false);
+                for (i, (label, _)) in entries.iter().enumerate() {
+                    let rect = entry_rect(i, count, line);
+                    if *hover == Some(i) {
+                        let light = Color::rgba(255, 255, 255, 60);
+                        canvas.fill_rect(rect.0, rect.1, rect.2, rect.3, light);
+                    }
+                    let text = format!("{}. {label}", i + 1);
+                    let y = rect.1 as f32 + (line - size) / 2.0;
+                    canvas.text(&mut self.font, rect.0 as f32 + 10.0, y, &text, ts);
+                }
+            }
+            Mode::Ended(reason) if !reason.is_empty() => {
+                let ts = style(Color::WHITE, true, false);
+                canvas.text(&mut self.font, 20.0, 20.0, reason, ts);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// How the interface answers one of the game's screens until it has
+/// them.
+enum Menu {
+    /// Entries for the player: a label and the values it answers.
+    Ask(Vec<(String, Vec<i32>)>),
+    /// Answered at once.
+    Answer(Vec<i32>),
+}
+
+/// The entries of a screen, or its answer. The start menus and the
+/// minigames' title and continue screens are lists; the rounds are won;
+/// the screens without an answer go by.
+fn menu(screen: &Screen) -> Menu {
+    let ask = |entries: &[(&str, i32)]| {
+        Menu::Ask(
+            (entries.iter())
+                .map(|&(label, value)| (label.to_string(), vec![value]))
+                .collect(),
+        )
+    };
+    match screen {
+        // After the greeting (start.obj 0339).
+        Screen::StartMenu { current } if *current != 0 => {
+            ask(&[("説明を聞く", 1), ("メニューを選ぶ", 2)])
+        }
+        Screen::StartMenu { .. } => ask(&[
+            ("Pure Chat", 1),
+            ("Quiz", 2),
+            ("Side story", 3),
+            ("After story", 4),
+            ("Movie", 5),
+            ("Extras", 6),
+            ("Staff", 7),
+            ("Quit", 8),
+        ]),
+        Screen::Title { .. } => ask(&[("Start", 1), ("Back", 3)]),
+        Screen::QuizTitle { .. } => ask(&[("Start", 1), ("Leave", 3)]),
+        Screen::QuizOpponents { mask, .. } => Menu::Ask(
+            (1..=9)
+                .filter(|n| mask & (1 << (n - 1)) == 0)
+                .map(|n| (format!("Opponent {n}"), vec![n]))
+                .chain([("Leave".to_string(), vec![10])])
+                .collect(),
+        ),
+        Screen::QuizContinue { .. } | Screen::TypingContinue { .. } => {
+            ask(&[("Yes", 1), ("No", 2)])
+        }
+        Screen::PcMenu { screen: 0, .. } => ask(&[("Start", 1), ("Leave", 4)]),
+        Screen::QuizRound { .. } | Screen::PcMenu { .. } | Screen::PcSubmenu { .. } => {
+            Menu::Answer(vec![1])
+        }
+        Screen::TypingRound { gauges, .. } => Menu::Answer(vec![1, gauges.0, gauges.1]),
+        Screen::CategoryMenu { .. } => Menu::Answer(vec![0]),
+        Screen::ToggleMenu { mask } => Menu::Answer(vec![*mask]),
+        _ => Menu::Answer(Vec::new()),
+    }
+}
+
+/// The message window, grown upwards when the text needs more than its
+/// height.
+fn window_rect(text_height: f32) -> (i32, i32, u32, u32) {
+    let (x, y, w, h) = WINDOW;
+    let bottom = y + h as i32;
+    let needed = ((text_height + 2.0 * WINDOW_MARGIN.2).ceil() as i32)
+        .max(h as i32)
+        .min(bottom - WINDOW_TOP);
+    (x, bottom - needed, w, needed as u32)
+}
+
+/// Entry `i` of a menu of `count`, with lines `line` pixels tall.
+fn entry_rect(i: usize, count: usize, line: f32) -> (i32, i32, u32, u32) {
+    let (x, y, w, _) = window_rect(count as f32 * line);
+    let left = x + WINDOW_MARGIN.0 as i32 - 20;
+    (
+        left,
+        y + WINDOW_MARGIN.2 as i32 + (i as f32 * line) as i32,
+        w - 2 * left as u32,
+        line as u32,
+    )
+}
+
+fn hit(rect: (i32, i32, u32, u32), x: i32, y: i32) -> bool {
+    x >= rect.0 && y >= rect.1 && x < rect.0 + rect.2 as i32 && y < rect.1 + rect.3 as i32
+}
+
+/// The game's colour and shadow, then the player's text settings.
+fn text_style(
+    size: f32,
+    contrast: bool,
+    outline: Outline,
+    color: Color,
+    shadow: bool,
+    bold: bool,
+) -> TextStyle {
+    TextStyle {
+        size,
+        color: if contrast { Color::WHITE } else { color },
+        shadow: match outline {
+            Outline::Off => None,
+            Outline::Shadow => shadow.then_some(Color::BLACK),
+            Outline::Outline => Some(Color::BLACK),
+        },
+        outline: outline == Outline::Outline,
+        bold,
+    }
+}
+
+impl Session for Play {
+    fn title(&self) -> String {
+        self.title.clone()
+    }
+
+    /// The chapter (`sys 19`), shown in the original's window title.
+    fn caption(&self) -> Option<String> {
+        let chapter = &self.game.engine.chapter;
+        (!chapter.is_empty()).then(|| chapter.clone())
+    }
+
+    fn resolution(&self) -> (u32, u32) {
+        (WIDTH, HEIGHT)
+    }
+
+    fn start(&mut self, start: Start) -> Result<(), String> {
+        let entry = self.entry.clone();
+        match start {
+            Start::Scene(id) => Err(format!("{id}: this game has no scene replay")),
+            Start::NewGame | Start::OriginalTitle => self.boot(entry.as_deref()),
+        }
+    }
+
+    fn update(&mut self, frame: &mut Frame<'_>) -> SessionEvent {
+        self.frame = frame.number;
+        if self.mixer.is_none() {
+            self.mixer = Some(frame.mixer.clone());
+            self.apply_volumes();
+            let ducking = self.settings.int("BgmWithVoiceVol50p") != Some(0);
+            frame.mixer.set_ducking(ducking.then_some(Ducking {
+                channel: CHANNEL_VOICE,
+                hold: DUCK_HOLD_FRAMES,
+            }));
+        }
+        self.input(frame);
+        self.run();
+        self.move_mouths();
+        let event = self.event.take().unwrap_or(SessionEvent::Continue);
+        if let Some(movie) = &self.movie {
+            movie.draw(frame.canvas);
+            return event;
+        }
+        match &self.transition {
+            Some(t) if !t.done(frame.number) => t.draw(&self.canvas, frame.canvas, frame.number),
+            _ => frame.canvas.blend_from(&self.canvas, 255),
+        }
+        if !self.overlay {
+            self.draw_text(&mut Surface::unscaled(frame.canvas));
+        }
+        event
+    }
+
+    fn can_save(&self) -> bool {
+        false
+    }
+
+    fn save(&self) -> Result<SaveData, String> {
+        Err("this game keeps its own state; saving comes later".into())
+    }
+
+    fn load(&mut self, _data: &SaveData) -> Result<(), String> {
+        Err("this game keeps its own state; loading comes later".into())
+    }
+
+    fn history(&self) -> Vec<HistoryEntry> {
+        (self.game.engine.history.iter())
+            .map(|line| HistoryEntry {
+                speaker: line.speaker.clone(),
+                text: line.text.clone(),
+                voice: line.voice.clone(),
+            })
+            .collect()
+    }
+
+    fn play_voice(&mut self, voice: &str) {
+        let clip = self.game.engine.assets().voice(voice);
+        self.play(CHANNEL_VOICE, clip);
+    }
+
+    fn apply(&mut self, settings: &PlayerSettings) {
+        self.player = settings.clone();
+        self.apply_volumes();
+        if let Some(movie) = &mut self.movie {
+            movie.set_clean(settings.clean_movies);
+        }
+        if self.font_choice.is_some_and(|c| c != settings.game_font) {
+            match settings.game_font.load(FontFamily::Gothic) {
+                Ok(font) => {
+                    self.font = font;
+                    self.font_choice = Some(settings.game_font);
+                }
+                Err(e) => eprintln!("{e}"),
+            }
+        }
+    }
+
+    fn silence(&mut self) {
+        self.stop_all();
+    }
+
+    fn set_auto(&mut self, auto: bool) {
+        self.auto = auto;
+    }
+
+    fn set_overlay(&mut self, on: bool) {
+        self.overlay = on;
+    }
+
+    fn draw_overlay(&mut self, surface: &mut Surface) {
+        if self.overlay && self.movie.is_none() {
+            self.draw_text(surface);
+        }
+    }
+
+    fn freeze(&mut self, frozen: bool) {
+        if let Some(mixer) = &self.mixer {
+            mixer.set_paused(CHANNEL_MOVIE, frozen);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vnr_core::Mixer;
+
+    fn open() -> Option<Play> {
+        let dir = std::env::var_os("PBOX_GAME_DIR")?;
+        match Play::new(Path::new(&dir), "ぷれじゃ〜ボックス".into(), None, None) {
+            Ok(play) => Some(play),
+            Err(e) if e.to_string().contains("no Japanese font") => None,
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    fn click_at(x: i32, y: i32) -> InputEvent {
+        InputEvent::MouseDown {
+            button: MouseButton::Left,
+            x,
+            y,
+        }
+    }
+
+    fn shoot(canvas: &Canvas, name: &str) {
+        if let Some(out) = std::env::var_os("VNR_SHOT_DIR") {
+            canvas
+                .save_png(&Path::new(&out).join(format!("pbox-{name}.png")))
+                .unwrap();
+        }
+    }
+
+    /// Plays frames from `first`, clicking `click` every 20th, until
+    /// `done` holds; panics after `limit` frames.
+    fn play_until(
+        play: &mut Play,
+        mixer: &Mixer,
+        canvas: &mut Canvas,
+        first: u64,
+        limit: u64,
+        click: (i32, i32),
+        done: impl Fn(&Play) -> bool,
+    ) -> u64 {
+        let input = [click_at(click.0, click.1)];
+        for number in first..first + limit {
+            let input: &[InputEvent] = if number % 20 == 19 { &input } else { &[] };
+            let mut frame = Frame {
+                number,
+                input,
+                canvas,
+                mixer,
+            };
+            play.update(&mut frame);
+            assert!(!matches!(play.mode, Mode::Ended(_)), "{:?}", play.mode);
+            if done(play) {
+                return number + 1;
+            }
+        }
+        panic!("not reached in {limit} frames: {:?}", play.mode);
+    }
+
+    fn lit(canvas: &Canvas) -> usize {
+        let pixels = canvas.rgba().chunks_exact(4);
+        pixels
+            .filter(|p| p[0] > 100 || p[1] > 100 || p[2] > 100)
+            .count()
+    }
+
+    /// The greeting shows its pictures and characters with the messages
+    /// in the window, then the menu after it, whose second entry leads to
+    /// the start menu (needs `PBOX_GAME_DIR`).
+    #[test]
+    fn plays_the_greeting() {
+        let Some(mut play) = open() else {
+            eprintln!("PBOX_GAME_DIR not set or no font, skipping");
+            return;
+        };
+        play.game.engine.hour = Some(12);
+        play.start(Start::OriginalTitle).unwrap();
+        let mixer = Mixer::new(CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        // A message with a character on screen, all shown.
+        let shown = |p: &Play| {
+            matches!(&p.mode, Mode::Message { text, shown, .. } if *shown >= text.chars().count())
+                && !p.shown.cast.is_empty()
+        };
+        let mut n = play_until(&mut play, &mixer, &mut canvas, 0, 3000, (400, 300), shown);
+        shoot(&canvas, "greeting");
+        assert!(lit(&canvas) > 20_000, "only {} lit pixels", lit(&canvas));
+        // The window's colour (MesWin_B=150) under the text.
+        let window = canvas.pixel(4, 596);
+        assert!(window.b > window.r + 40, "{window:?}");
+
+        let menu = |p: &Play| matches!(p.mode, Mode::Menu { .. });
+        n = play_until(&mut play, &mixer, &mut canvas, n, 20_000, (400, 300), menu);
+        shoot(&canvas, "greeting-menu");
+        let Mode::Menu { entries, .. } = &play.mode else {
+            unreachable!()
+        };
+        assert_eq!(entries[1].1, [2]);
+        // The second entry: the start menu, with its eight entries.
+        let line = play.line();
+        let (x, y, ..) = entry_rect(1, 2, line);
+        let at = (x + 20, y + 5);
+        let start_menu =
+            |p: &Play| matches!(&p.mode, Mode::Menu { entries, .. } if entries.len() == 8);
+        play_until(&mut play, &mixer, &mut canvas, n, 2000, at, start_menu);
+        shoot(&canvas, "start-menu");
+        assert!(
+            play.game.engine.missing().is_empty(),
+            "{:?}",
+            play.game.engine.missing()
+        );
+    }
+
+    /// The side story starts from its title through transitions, with
+    /// music playing (needs `PBOX_GAME_DIR`).
+    #[test]
+    fn plays_the_side_story() {
+        let Some(dir) = std::env::var_os("PBOX_GAME_DIR") else {
+            eprintln!("PBOX_GAME_DIR not set, skipping");
+            return;
+        };
+        let title = "ぷれじゃ〜ボックス".to_string();
+        let mut play = match Play::new(Path::new(&dir), title, Some("gaiden"), None) {
+            Ok(play) => play,
+            Err(e) if e.to_string().contains("no Japanese font") => return,
+            Err(e) => panic!("{e}"),
+        };
+        play.start(Start::NewGame).unwrap();
+        let mixer = Mixer::new(CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        let title =
+            |p: &Play| matches!(&p.mode, Mode::Menu { entries, .. } if entries[0].0 == "Start");
+        let mut n = play_until(&mut play, &mixer, &mut canvas, 0, 3000, (0, 0), title);
+        shoot(&canvas, "side-story-title");
+        let (x, y, ..) = entry_rect(0, 2, play.line());
+        let fading = |p: &Play| p.transition.is_some();
+        n = play_until(
+            &mut play,
+            &mixer,
+            &mut canvas,
+            n,
+            3000,
+            (x + 20, y + 5),
+            fading,
+        );
+        let message = |p: &Play| matches!(&p.mode, Mode::Message { text, shown, .. } if *shown >= text.chars().count());
+        play_until(&mut play, &mixer, &mut canvas, n, 3000, (0, 0), message);
+        shoot(&canvas, "side-story");
+        let Mode::Message { speaker, .. } = &play.mode else {
+            unreachable!()
+        };
+        assert_eq!(speaker.as_deref(), Some("【奨】"));
+        assert!(mixer.is_playing(CHANNEL_MUSIC));
+        assert!(lit(&canvas) > 20_000, "only {} lit pixels", lit(&canvas));
+    }
+
+    /// Build 201's sounds are made for 22 050 Hz: the mixer gets two
+    /// frames for each (needs `PBOX_GAME_DIR`).
+    #[test]
+    fn sounds_play_at_the_engine_rate() {
+        let Some(mut play) = open() else {
+            eprintln!("PBOX_GAME_DIR not set or no font, skipping");
+            return;
+        };
+        let assets = play.game.engine.assets();
+        assert_eq!(assets.sample_rate(), 22_050);
+        let data = assets.sound_data("mm001.ADPS").expect("mm001.ADPS");
+        let music = overflow_adv2::audio::decode_adps(&data).unwrap();
+        let source = (music.intro.len() + music.looped.len()) / 2;
+        let clip = assets.sound("mm001").expect("mm001");
+        assert!(clip.is_looping());
+        assert!(
+            clip.frames().abs_diff(2 * source) <= 2,
+            "{} vs {source}",
+            clip.frames()
+        );
+    }
+
+    /// Every `.MIDD` track reads as a song (needs `PBOX_GAME_DIR`).
+    #[test]
+    fn midi_tracks_read() {
+        let Some(mut play) = open() else {
+            eprintln!("PBOX_GAME_DIR not set or no font, skipping");
+            return;
+        };
+        let mut read = 0;
+        for &(name, flags) in &crate::stage::TRACKS {
+            if flags & 2 == 0 {
+                continue;
+            }
+            let file = format!("{name}.MIDD");
+            let data = play.game.engine.assets().sound_data(&file).expect(&file);
+            let song = Song::from_smf(&data).unwrap_or_else(|e| panic!("{file}: {e}"));
+            assert_eq!(song.division, 480, "{file}");
+            assert!(song.events.len() > 100, "{file}");
+            read += 1;
+        }
+        assert_eq!(read, 34);
+    }
+
+    #[test]
+    fn menus_answer_the_screens() {
+        let Menu::Ask(entries) = menu(&Screen::QuizOpponents {
+            fade: 0,
+            mask: 0b11,
+        }) else {
+            panic!()
+        };
+        assert_eq!(entries.len(), 8);
+        assert_eq!(entries[0].1, [3]);
+        assert_eq!(entries[7].1, [10]);
+        let Menu::Answer(values) = menu(&Screen::TypingRound {
+            values: [0; 4],
+            gauges: (5, 6),
+        }) else {
+            panic!()
+        };
+        assert_eq!(values, [1, 5, 6]);
+    }
+}

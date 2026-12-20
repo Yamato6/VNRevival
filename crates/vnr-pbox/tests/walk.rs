@@ -63,6 +63,13 @@ fn walk(
                 out.screens.push((screen, values.clone()));
                 game.answer(&values);
             }
+            Request::Message(message) => {
+                let (speaker, text) = (&message.speaker.1, &message.text);
+                assert!(
+                    !text.contains('$') && !speaker.contains('$'),
+                    "{speaker}: {text}"
+                );
+            }
             Request::Choice { .. } => game.answer(&[1]),
             Request::StaffRoll { .. } => out.staff_rolls += 1,
             Request::Quit => {

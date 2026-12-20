@@ -8,6 +8,8 @@
 //! documents the build 201 layout.
 
 pub mod game;
+pub mod names;
+pub mod session;
 pub mod stage;
 
 use std::path::Path;
@@ -86,9 +88,15 @@ impl Backend for Pbox {
     fn open(
         &self,
         game: &GameInfo,
-        _options: &LaunchOptions,
+        options: &LaunchOptions,
     ) -> Result<Box<dyn Session>, BackendError> {
-        Err(format!("{} is not playable yet", game.title).into())
+        let play = session::Play::new(
+            &game.root,
+            game.title.clone(),
+            options.entry.as_deref(),
+            options.font.clone(),
+        )?;
+        Ok(Box::new(play))
     }
 }
 
@@ -152,10 +160,7 @@ mod tests {
         for (pack, value) in &info.details {
             assert!(value.ends_with(" entries"), "{pack}: {value}");
         }
-        let error = Pbox
-            .open(&info, &LaunchOptions::default())
-            .err()
-            .expect("opened");
-        assert!(error.to_string().contains("not playable yet"), "{error}");
+        let session = Pbox.open(&info, &LaunchOptions::default()).unwrap();
+        assert_eq!(session.resolution(), (800, 600));
     }
 }

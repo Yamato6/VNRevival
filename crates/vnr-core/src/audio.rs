@@ -117,6 +117,12 @@ impl Clip {
         self
     }
 
+    /// Makes the clip play once and end.
+    pub fn without_loop(mut self) -> Self {
+        self.loop_start = None;
+        self
+    }
+
     /// Marks the clip as decoded from a lossy format (ADPCM, for
     /// example), so [`Mixer::set_clean`] filters it.
     pub fn lossy(mut self) -> Self {

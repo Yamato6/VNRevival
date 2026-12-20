@@ -55,6 +55,138 @@ pub struct Song {
     pub end_delta: u32,
 }
 
+impl Song {
+    /// Reads a Standard MIDI File (format 0, or format 1 with its tracks
+    /// merged). Keeps channel messages and tempo changes; other meta
+    /// events and SysEx are skipped. Time code divisions are refused.
+    pub fn from_smf(data: &[u8]) -> Result<Self, String> {
+        let mut at = 0usize;
+        let chunk = |at: &mut usize| -> Option<(&[u8], &[u8])> {
+            let tag = data.get(*at..*at + 4)?;
+            let len = u32::from_be_bytes(data.get(*at + 4..*at + 8)?.try_into().ok()?) as usize;
+            let body = data.get(*at + 8..at.checked_add(8 + len)?)?;
+            *at += 8 + len;
+            Some((tag, body))
+        };
+        let header = match chunk(&mut at) {
+            Some((b"MThd", body)) if body.len() >= 6 => body,
+            _ => return Err("not a MIDI file".into()),
+        };
+        let format = u16::from_be_bytes([header[0], header[1]]);
+        let division = u16::from_be_bytes([header[4], header[5]]);
+        if format > 1 {
+            return Err(format!("MIDI format {format} is not supported"));
+        }
+        if division & 0x8000 != 0 || division == 0 {
+            return Err("MIDI time code divisions are not supported".into());
+        }
+        // Every event at its absolute tick, in track order.
+        let mut events: Vec<(u64, Message)> = Vec::new();
+        let mut end = 0u64;
+        while at < data.len() {
+            let (tag, body) = chunk(&mut at).ok_or("truncated MIDI file")?;
+            if tag == b"MTrk" {
+                end = end.max(read_track(body, &mut events)?);
+            }
+        }
+        // Stable: at the same tick, earlier tracks and events come first.
+        events.sort_by_key(|&(tick, _)| tick);
+        let mut last = 0u64;
+        let events = events
+            .into_iter()
+            .map(|(tick, message)| {
+                let delta = (tick - last) as u32;
+                last = tick;
+                (delta, message)
+            })
+            .collect();
+        Ok(Self {
+            division,
+            events,
+            end_delta: end.saturating_sub(last) as u32,
+        })
+    }
+}
+
+/// Reads one `MTrk` body into `out` with absolute ticks; returns the tick
+/// of its end.
+fn read_track(body: &[u8], out: &mut Vec<(u64, Message)>) -> Result<u64, String> {
+    let bad = || "truncated MIDI track".to_string();
+    let mut i = 0usize;
+    let mut tick = 0u64;
+    let mut running = 0u8;
+    let mut byte = |i: &mut usize| -> Result<u8, String> {
+        let b = *body.get(*i).ok_or_else(bad)?;
+        *i += 1;
+        Ok(b)
+    };
+    let varlen = |i: &mut usize, byte: &mut dyn FnMut(&mut usize) -> Result<u8, String>| {
+        let mut value = 0u64;
+        for _ in 0..4 {
+            let b = byte(i)?;
+            value = (value << 7) | u64::from(b & 0x7f);
+            if b & 0x80 == 0 {
+                return Ok(value);
+            }
+        }
+        Err("bad MIDI length".to_string())
+    };
+    while i < body.len() {
+        tick += varlen(&mut i, &mut byte)?;
+        let mut status = byte(&mut i)?;
+        match status {
+            0xff => {
+                let kind = byte(&mut i)?;
+                let len = varlen(&mut i, &mut byte)? as usize;
+                let data = body.get(i..i + len).ok_or_else(bad)?;
+                i += len;
+                match kind {
+                    0x2f => return Ok(tick),
+                    0x51 if len == 3 => {
+                        let tempo = u32::from_be_bytes([0, data[0], data[1], data[2]]);
+                        out.push((tick, Message::Tempo(tempo)));
+                    }
+                    _ => {}
+                }
+            }
+            0xf0 | 0xf7 => {
+                let len = varlen(&mut i, &mut byte)? as usize;
+                i = i
+                    .checked_add(len)
+                    .filter(|&e| e <= body.len())
+                    .ok_or_else(bad)?;
+            }
+            _ => {
+                let data1 = if status < 0x80 {
+                    // Running status: this byte is the first data byte.
+                    if running == 0 {
+                        return Err("MIDI data without a status".into());
+                    }
+                    let data1 = status;
+                    status = running;
+                    data1
+                } else {
+                    running = status;
+                    byte(&mut i)?
+                };
+                let data2 = match status & 0xf0 {
+                    0xc0 | 0xd0 => 0,
+                    _ => byte(&mut i)?,
+                };
+                out.push((
+                    tick,
+                    Message::Channel {
+                        status,
+                        data1,
+                        data2,
+                    },
+                ));
+            }
+        }
+    }
+    Ok(tick)
+}
+
 /// Plays a [`Song`]'s events against the clock of the output, in frames.
 #[derive(Debug)]
 struct Sequencer {
@@ -320,6 +452,45 @@ mod tests {
         assert_eq!(times, [0, 22_050, 22_050, 33_075]);
         // The end comes 960 ticks at the new tempo after the last event.
         assert_eq!(seq.past_end(), Some(60_000 - 55_125));
+    }
+
+    #[test]
+    fn reads_a_standard_midi_file() {
+        let track: &[u8] = &[
+            0x00, 0xff, 0x03, 0x02, b'h', b'i', // name, skipped
+            0x00, 0xff, 0x51, 0x03, 0x03, 0xd0, 0x90, // tempo 250 000
+            0x00, 0x90, 60, 100, // note on
+            0x83, 0x60, 60, 0, // running status, 480 ticks later
+            0x00, 0xc0, 5, // program change: one data byte
+            0x60, 0xff, 0x2f, 0x00, // end 96 ticks later
+        ];
+        let mut smf = b"MThd\0\0\0\x06\0\0\0\x01\x01\xe0MTrk".to_vec();
+        smf.extend_from_slice(&(track.len() as u32).to_be_bytes());
+        smf.extend_from_slice(track);
+        let song = Song::from_smf(&smf).unwrap();
+        assert_eq!(song.division, 480);
+        let on = |data2| Message::Channel {
+            status: 0x90,
+            data1: 60,
+            data2,
+        };
+        let program = Message::Channel {
+            status: 0xc0,
+            data1: 5,
+            data2: 0,
+        };
+        assert_eq!(
+            song.events,
+            [
+                (0, Message::Tempo(250_000)),
+                (0, on(100)),
+                (480, on(0)),
+                (0, program)
+            ]
+        );
+        assert_eq!(song.end_delta, 96);
+        assert!(Song::from_smf(b"RIFF").is_err());
+        assert!(Song::from_smf(&smf[..smf.len() - 3]).is_err());
     }
 
     #[test]
