@@ -46,6 +46,15 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
 - [ ] Hide the pointer while the opening movie plays, as the original does
 - [ ] Screenshots of the game's own screens in `mainsystem_interface_tour`
 
+### ぷれじゃ〜ボックス — OverflowADV2 build 201 (`vnr-pbox`)
+- [x] Crate and detection; Pure Mail's backend leaves the folder to this one
+- [ ] Script machine with the build's own function table
+- [ ] Scene, sound (22 050 Hz, MIDI or PCM music) and text
+- [ ] The seven message window styles and the effects
+- [ ] Quiz, typing game, menus and the other screens of the game
+- [ ] Flag and record files, translations
+- [ ] Walkthrough and interface tour
+
 ## Player
 
 - [x] Library, menus, saves, history, settings, extras, accessibility, interface languages

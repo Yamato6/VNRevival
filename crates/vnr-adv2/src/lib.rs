@@ -27,6 +27,7 @@ pub mod vm;
 use std::path::Path;
 
 use overflow_adv2::Pack;
+use overflow_adv2::pack::Layout;
 use vnr_core::{Backend, BackendError, GameInfo, LaunchOptions, Session, find_ci, resolve_ci};
 
 /// Packs the engine loads, in the order they are reported.
@@ -52,10 +53,13 @@ impl Backend for Adv2 {
         // OF_ADV2.INI is written by every OverflowADV2 game; SCRIPT.DAT is
         // required to play. Either one marks the folder as ours.
         let has_ini = find_ci(dir, "OF_ADV2.INI").is_some();
-        // ADV3 (Snow Radish Vacation) keeps packs this reader opens too;
-        // its folders go to its own backend.
+        // ADV3 (Snow Radish Vacation) and build 201 (Pleasure Box,
+        // OF_ADV21.INI) keep packs this reader opens too; their folders go
+        // to their own backends.
         if !has_ini
-            && (find_ci(dir, "OF_ADV3.EXE").is_some() || find_ci(dir, "OF_ADV3.INI").is_some())
+            && (find_ci(dir, "OF_ADV3.EXE").is_some()
+                || find_ci(dir, "OF_ADV3.INI").is_some()
+                || find_ci(dir, "OF_ADV21.INI").is_some())
         {
             return Ok(None);
         }
@@ -66,9 +70,10 @@ impl Backend for Adv2 {
             return Ok(None);
         };
         // Other Overflow engines (Large PonPon's MAIN.EXE) also keep a
-        // PACK/SCRIPT.DAT, in another format: without OF_ADV2.INI, one that
-        // is not an ADV2 pack belongs to another backend.
-        if !has_ini && Pack::open(&script).is_err() {
+        // PACK/SCRIPT.DAT, in another format, and the older build 201
+        // (Pleasure Box) has packs this reader opens in their own layout:
+        // without OF_ADV2.INI, only a Pure Mail layout pack is ours.
+        if !has_ini && !Pack::open(&script).is_ok_and(|pack| pack.layout() == Layout::Adv2) {
             return Ok(None);
         }
 
@@ -173,6 +178,22 @@ mod tests {
     fn leaves_large_ponpon_to_its_backend() {
         let Some(dir) = std::env::var_os("LPP_GAME_DIR") else {
             eprintln!("LPP_GAME_DIR not set, skipping");
+            return;
+        };
+        assert!(Adv2.detect(Path::new(&dir)).unwrap().is_none());
+    }
+
+    /// Pleasure Box (build 201) opens with this reader but has its own
+    /// backend.
+    #[test]
+    fn leaves_pleasure_box_to_its_backend() {
+        let dir = scratch_dir("adv21");
+        fs::write(dir.join("OF_ADV21.INI"), "[OverflowADV2]\n").unwrap();
+        assert_eq!(Adv2.detect(&dir).unwrap(), None);
+        fs::remove_dir_all(dir).unwrap();
+
+        let Some(dir) = std::env::var_os("PBOX_GAME_DIR") else {
+            eprintln!("PBOX_GAME_DIR not set, skipping");
             return;
         };
         assert!(Adv2.detect(Path::new(&dir)).unwrap().is_none());

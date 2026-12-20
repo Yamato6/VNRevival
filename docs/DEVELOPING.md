@@ -90,7 +90,8 @@ cargo test
 Tests that need real game data are skipped unless an environment variable
 points at the install: `ADV2_GAME_DIR` for Pure Mail, `LPP_GAME_DIR` for
 Large PonPon, `TCD3_GAME_DIR` for 果てしなく青い, `ADV3_GAME_DIR` for Snow
-Radish Vacation, `MAINSYSTEM_GAME_DIR` for 妹でいこう！ (whose own tests
+Radish Vacation, `PBOX_GAME_DIR` for ぷれじゃ〜ボックス,
+`MAINSYSTEM_GAME_DIR` for 妹でいこう！ (whose own tests
 save screenshots of the prologue, the title and the staff roll to
 `MAINSYSTEM_SHOTS`). With `VNR_SHOT_DIR` set,
 some of them also save screenshots there (`interface_tour`,
@@ -110,7 +111,8 @@ checks that every installed game is recognised by its own backend only.
 ```sh
 ADV2_GAME_DIR="/path/to/PMAILDVD" LPP_GAME_DIR="/path/to/LPONPON" \
 TCD3_GAME_DIR="/path/to/AO_VO" ADV3_GAME_DIR="/path/to/SNOWRADISH" \
-MAINSYSTEM_GAME_DIR="/path/to/PlentyOfPretty" cargo test
+MAINSYSTEM_GAME_DIR="/path/to/PlentyOfPretty" PBOX_GAME_DIR="/path/to/PBOX" \
+cargo test
 ```
 
 CI runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`

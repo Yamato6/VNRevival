@@ -13,6 +13,7 @@ vnr-core.workspace = true
 vnr-adv2.workspace = true
 vnr-adv3.workspace = true
 vnr-mainsystem.workspace = true
+vnr-pbox.workspace = true
 vnr-lpp.workspace = true
 vnr-tcd3.workspace = true
 clap.workspace = true

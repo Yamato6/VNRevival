@@ -5,8 +5,8 @@ Settled choices for VNRevival. New ones get the next number.
 **D1. No game data in the repository.** Packs, scripts, saves, movies and
 codec DLLs stay out (`.gitignore`). VNRevival plays the user's own copy;
 tests find each game through an environment variable (`ADV2_GAME_DIR`,
-`LPP_GAME_DIR`, `TCD3_GAME_DIR`, `ADV3_GAME_DIR`, `MAINSYSTEM_GAME_DIR`) and
-are skipped when it is not set. CI has no game data.
+`LPP_GAME_DIR`, `TCD3_GAME_DIR`, `ADV3_GAME_DIR`, `MAINSYSTEM_GAME_DIR`,
+`PBOX_GAME_DIR`) and are skipped when it is not set. CI has no game data.
 
 **D2. Formats live in VNTools-rs, behaviour lives here.** File formats,
 script parsing and text export are VNTools-rs crates; VNRevival depends on
@@ -59,3 +59,10 @@ after CI is green on `main`: bump the version, commit "Release X.Y.Z",
 annotated tag `vX.Y.Z`, push; the release workflow builds a draft, which is
 published with its notes as Latest. The website's download version is
 updated with each release.
+
+**D13. A build of an engine with its own function table gets its own
+crate.** ぷれじゃ〜ボックス runs on build 201 of OverflowADV2: the same
+bytecode as Pure Mail, but another function table and screens of its own.
+`vnr-pbox` depends on `vnr-adv2` as a library (script machine,
+transitions, characters, movies), as `vnr-adv3` does, instead of adding a
+variant to Pure Mail's backend.

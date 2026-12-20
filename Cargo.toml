@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/vnr-core", "crates/vnr-adv2", "crates/vnr-lpp", "crates/vnr-tcd3", "crates/vnr-adv3", "crates/vnr-mainsystem", "crates/vnrevival"]
+members = ["crates/vnr-core", "crates/vnr-adv2", "crates/vnr-lpp", "crates/vnr-tcd3", "crates/vnr-adv3", "crates/vnr-mainsystem", "crates/vnr-pbox", "crates/vnrevival"]
 
 [workspace.package]
 version = "1.1.0"
@@ -17,6 +17,7 @@ vnr-lpp = { path = "crates/vnr-lpp" }
 vnr-tcd3 = { path = "crates/vnr-tcd3" }
 vnr-adv3 = { path = "crates/vnr-adv3" }
 vnr-mainsystem = { path = "crates/vnr-mainsystem" }
+vnr-pbox = { path = "crates/vnr-pbox" }
 # Format readers live in VNTools-rs. To work on both repos at once, see
 # "Working on VNTools-rs at the same time" in the README.
 overflow-adv2 = { git = "https://github.com/Yamato6/VNTools-rs" }
