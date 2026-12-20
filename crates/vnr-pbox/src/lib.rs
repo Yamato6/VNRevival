@@ -90,12 +90,13 @@ impl Backend for Pbox {
         game: &GameInfo,
         options: &LaunchOptions,
     ) -> Result<Box<dyn Session>, BackendError> {
-        let play = session::Play::new(
+        let mut play = session::Play::new(
             &game.root,
             game.title.clone(),
             options.entry.as_deref(),
             options.font.clone(),
         )?;
+        play.set_data_dir(options.saves.clone().or_else(|| vnr_core::save_dir(game)));
         Ok(Box::new(play))
     }
 }

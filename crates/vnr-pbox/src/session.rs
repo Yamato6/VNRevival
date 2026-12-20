@@ -18,6 +18,9 @@
 //!   `dummy2.char` in turn.
 //! * **Music** (`PlayBgm`, `0x4067e0`): the `.ADPS` recording, or with the
 //!   INI's `BgmType` at 1 the track's `.MIDD`, synthesized.
+//! * **Skipping**: holding Ctrl skips only text read before
+//!   (`CheckReadMessage`, `0x424d80`), unless the player's settings skip
+//!   unread text too; the messages read are kept in `read.json`.
 //! * **Message window**, style 0 (`0x4243d0`): 800 × 160 at the bottom of
 //!   the screen, text 56 pixels from the left edge and 16 from the top.
 //!   Every style is drawn so for now.
@@ -32,6 +35,7 @@ use vnr_adv2::character::{self, Cast, Character, MOUTH_PERIOD, MOUTH_WINDOW, Mou
 use vnr_adv2::game::{DUCK_HOLD_FRAMES, fade_base, fade_frames};
 use vnr_adv2::ini::Settings;
 use vnr_adv2::movie::Movie;
+use vnr_adv2::system::ReadMessages;
 use vnr_adv2::transition::{self, Effect, Transition};
 use vnr_core::midi::Song;
 use vnr_core::ui::Surface;
@@ -42,7 +46,7 @@ use vnr_core::{
 };
 
 use crate::game::{Game, Pause, Request, Screen};
-use crate::stage::{Audio, Scene};
+use crate::stage::{Audio, Popup, PopupPlay, Scene};
 
 pub const WIDTH: u32 = 800;
 pub const HEIGHT: u32 = 600;
@@ -89,6 +93,12 @@ enum Mode {
     },
     /// Until a frame number; input ends it.
     Wait(u64),
+    /// A pop-up playing once, until a frame number; with `cut`, a click
+    /// ends it.
+    Popup {
+        until: u64,
+        cut: bool,
+    },
     Click,
     Transition,
     /// Until a mixer channel is silent; input ends it.
@@ -103,6 +113,9 @@ struct Shown {
     scene: Scene,
     background: Option<Arc<Sprite>>,
     cast: Cast,
+    /// The frames of each of the scene's pop-ups and the frame it
+    /// started at.
+    popups: Vec<(Option<Arc<Vec<Sprite>>>, u64)>,
 }
 
 /// A running game.
@@ -126,6 +139,8 @@ pub struct Play {
     wipe_wait: u32,
     /// The original's `BgmType`: music as MIDI.
     midi_music: bool,
+    /// The folder of the game's own data.
+    data_dir: Option<PathBuf>,
     movie: Option<Movie>,
     /// Which of [`MISSING_CHARACTERS`] comes next.
     next_dummy: usize,
@@ -153,6 +168,7 @@ impl Play {
             .int("GrpWipeWait")
             .map_or(transition::DEFAULT_WAIT_MS, |v| v.clamp(1, 1000) as u32);
         let midi_music = settings.int("BgmType") == Some(1);
+        let effect_anime = settings.int("EffectAnime") != Some(0);
         let (font, font_choice) = match font {
             Some(path) => (Font::load(&path, 0)?, None),
             None => {
@@ -164,7 +180,11 @@ impl Play {
             title,
             root: root.to_path_buf(),
             entry: entry.map(str::to_string),
-            game: Game::new(root)?,
+            game: {
+                let mut game = Game::new(root)?;
+                game.engine.effect_anime = effect_anime;
+                game
+            },
             settings,
             font,
             font_choice,
@@ -177,6 +197,7 @@ impl Play {
             transition: None,
             wipe_wait,
             midi_music,
+            data_dir: None,
             movie: None,
             next_dummy: 0,
             mouth_step: 0,
@@ -187,6 +208,15 @@ impl Play {
             message_done: None,
             event: None,
         })
+    }
+
+    /// Sets the folder of the game's own data: the messages read
+    /// (`read.json`).
+    pub fn set_data_dir(&mut self, dir: Option<PathBuf>) {
+        self.data_dir = dir;
+        if let Some(dir) = &self.data_dir {
+            self.game.engine.read = ReadMessages::open(dir.join("read.json"));
+        }
     }
 
     /// Whether music plays from the `.MIDD` files.
@@ -201,7 +231,11 @@ impl Play {
 
     fn boot(&mut self, script: Option<&str>) -> Result<(), String> {
         self.stop_all();
+        let read = std::mem::take(&mut self.game.engine.read);
         self.game = Game::new(&self.root).map_err(|e| e.to_string())?;
+        self.game.engine.read = read;
+        self.game.engine.effect_anime = self.settings.int("EffectAnime") != Some(0);
+        self.game.engine.skip_unread = self.player.skip_unread;
         if let Some(script) = script {
             self.game.goto(script).map_err(|e| e.to_string())?;
         }
@@ -380,6 +414,20 @@ impl Play {
             }
             self.shown.cast = cast;
         }
+        if scene.popups != self.shown.scene.popups {
+            // Pop-ups already up go on; new ones start now.
+            let old = &self.shown.scene.popups;
+            let kept = (scene.popups.iter().zip(old))
+                .take_while(|(a, b)| a == b)
+                .count();
+            self.shown.popups.truncate(kept);
+            for popup in &scene.popups[kept..] {
+                let info = popup.info();
+                let frames =
+                    (self.game.engine.assets()).animation(info.name, info.width, info.height);
+                self.shown.popups.push((frames, self.frame));
+            }
+        }
         self.shown.scene = scene;
         self.draw_scene();
         true
@@ -392,6 +440,26 @@ impl Play {
             self.canvas.draw(background, 0, 0, 255);
         }
         self.shown.cast.draw(&mut self.canvas);
+        for (popup, (frames, start)) in self.shown.scene.popups.iter().zip(&self.shown.popups) {
+            if let Some(frames) = frames {
+                draw_popup(
+                    &mut self.canvas,
+                    popup,
+                    frames,
+                    self.frame.saturating_sub(*start),
+                );
+            }
+        }
+    }
+
+    /// Whether a pop-up still moves, so the scene is drawn again.
+    fn popups_move(&self) -> bool {
+        (self.shown.scene.popups.iter().zip(&self.shown.popups)).any(|(popup, (frames, start))| {
+            frames.as_ref().is_some_and(|frames| {
+                let elapsed = self.frame.saturating_sub(*start);
+                popup_moves(popup, frames.len() as u64, elapsed)
+            })
+        })
     }
 
     /// Every [`MOUTH_PERIOD`] frames, moves the mouths of the characters
@@ -479,6 +547,20 @@ impl Play {
             }
             Request::Pause(Pause::Time(ms)) => {
                 Mode::Wait(self.frame + u64::from(ms) * u64::from(vnr_core::FPS) / 1000)
+            }
+            Request::Pause(Pause::Popup) => {
+                let last = self.shown.scene.popups.last().zip(self.shown.popups.last());
+                match last {
+                    Some((popup, (Some(frames), start))) => {
+                        let ticks = popup_ticks(popup);
+                        let cut = matches!(popup.info().play, PopupPlay::Once { cut: true, .. });
+                        Mode::Popup {
+                            until: start + ticks * frames.len() as u64,
+                            cut,
+                        }
+                    }
+                    _ => Mode::Running,
+                }
             }
             Request::Pause(Pause::Transition { kind, mode, speed }) => {
                 self.start_transition(old, kind, mode, speed);
@@ -592,8 +674,8 @@ impl Play {
                     ..
                 } => self.hidden = !self.hidden,
                 InputEvent::KeyDown(Key::Enter | Key::Space) => advance = true,
-                InputEvent::KeyDown(Key::Control) => self.game.engine.skipping = true,
-                InputEvent::KeyUp(Key::Control) => self.game.engine.skipping = false,
+                InputEvent::KeyDown(Key::Control) => self.game.engine.hold_skip(true),
+                InputEvent::KeyUp(Key::Control) => self.game.engine.hold_skip(false),
                 InputEvent::KeyDown(Key::Up) => moved -= 1,
                 InputEvent::KeyDown(Key::Down) => moved += 1,
                 _ => {}
@@ -601,6 +683,7 @@ impl Play {
         }
         let skip = self.game.engine.skipping;
         let step = self.reveal_step();
+        let mut cut_popup = false;
         let voice_busy = self.player.wait_voice && self.playing(CHANNEL_VOICE);
         let line = self.line();
         let mut answer = None;
@@ -652,6 +735,13 @@ impl Play {
                     self.mode = Mode::Running;
                 }
             }
+            Mode::Popup { until, cut } => {
+                if frame.number >= *until {
+                    self.mode = Mode::Running;
+                } else if advance && *cut {
+                    cut_popup = true;
+                }
+            }
             Mode::Click => {
                 let done = *self.message_done.get_or_insert(frame.number);
                 let auto =
@@ -691,6 +781,20 @@ impl Play {
                 }
             }
             Mode::Running | Mode::Ended(_) => {}
+        }
+        if cut_popup {
+            // The last frame, faded in (`0x408eb0`).
+            let old = self.canvas.clone();
+            if let Some((_, start)) = self.shown.popups.last_mut() {
+                *start = 0;
+            }
+            self.draw_scene();
+            self.start_transition(old, 1, 0, 0);
+            self.mode = if self.transition.is_some() {
+                Mode::Transition
+            } else {
+                Mode::Running
+            };
         }
         if let Some(values) = answer {
             self.game.answer(&values);
@@ -863,6 +967,49 @@ fn entry_rect(i: usize, count: usize, line: f32) -> (i32, i32, u32, u32) {
     )
 }
 
+/// Frames of the screen per frame of `popup`: `ms` for those that play
+/// once (`0x408eb0` times them), `ms / 17` turns of 17 ms for those
+/// behind the script (`0x4093f0`).
+fn popup_ticks(popup: &Popup) -> u64 {
+    let info = popup.info();
+    let ticks = match info.play {
+        PopupPlay::Once { .. } => u64::from(info.ms) * u64::from(vnr_core::FPS) / 1000,
+        PopupPlay::Behind => u64::from(info.ms / 17),
+    };
+    ticks.max(1)
+}
+
+/// Whether `popup`, with `count` frames, still changes `elapsed` frames
+/// after it started.
+fn popup_moves(popup: &Popup, count: u64, elapsed: u64) -> bool {
+    match popup.info().play {
+        PopupPlay::Once { .. } => elapsed <= popup_ticks(popup) * count,
+        PopupPlay::Behind => count > 1,
+    }
+}
+
+/// Draws `popup` as it is `elapsed` frames after it started.
+fn draw_popup(canvas: &mut Canvas, popup: &Popup, frames: &[Sprite], elapsed: u64) {
+    let count = frames.len() as u64;
+    if count == 0 {
+        return;
+    }
+    let step = elapsed / popup_ticks(popup);
+    let (first, last) = match popup.info().play {
+        PopupPlay::Behind => {
+            let i = step % count;
+            (i, i)
+        }
+        PopupPlay::Once { .. } if step >= count => (count - 1, count - 1),
+        PopupPlay::Once { restore: true, .. } => (step, step),
+        // Drawn over the frames before it.
+        PopupPlay::Once { restore: false, .. } => (0, step),
+    };
+    for frame in &frames[first as usize..=last as usize] {
+        canvas.draw(frame, popup.x, popup.y, 255);
+    }
+}
+
 fn hit(rect: (i32, i32, u32, u32), x: i32, y: i32) -> bool {
     x >= rect.0 && y >= rect.1 && x < rect.0 + rect.2 as i32 && y < rect.1 + rect.3 as i32
 }
@@ -925,6 +1072,9 @@ impl Session for Play {
         }
         self.input(frame);
         self.run();
+        if self.popups_move() {
+            self.draw_scene();
+        }
         self.move_mouths();
         let event = self.event.take().unwrap_or(SessionEvent::Continue);
         if let Some(movie) = &self.movie {
@@ -970,6 +1120,7 @@ impl Session for Play {
 
     fn apply(&mut self, settings: &PlayerSettings) {
         self.player = settings.clone();
+        self.game.engine.skip_unread = settings.skip_unread;
         self.apply_volumes();
         if let Some(movie) = &mut self.movie {
             movie.set_clean(settings.clean_movies);
@@ -1121,6 +1272,133 @@ mod tests {
             "{:?}",
             play.game.engine.missing()
         );
+    }
+
+    /// Holding Ctrl skips the messages read in an earlier playthrough and
+    /// stops at the first new one (needs `PBOX_GAME_DIR`).
+    #[test]
+    fn skipping_stops_at_new_text() {
+        let Some(mut play) = open() else {
+            eprintln!("PBOX_GAME_DIR not set or no font, skipping");
+            return;
+        };
+        let data = std::env::temp_dir().join(format!("vnr-pbox-read-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let mixer = Mixer::new(CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        let messages = |p: &Play| p.game.engine.history.len();
+        let waiting = |p: &Play| matches!(&p.mode, Mode::Message { text, shown, .. } if *shown >= text.chars().count());
+
+        // First playthrough: read four messages by clicking.
+        play.set_data_dir(Some(data.clone()));
+        play.game.engine.hour = Some(12);
+        play.start(Start::OriginalTitle).unwrap();
+        let read = |p: &Play| p.game.engine.history.len() >= 4 && waiting(p);
+        play_until(&mut play, &mixer, &mut canvas, 0, 5000, (400, 300), read);
+        let seen = messages(&play);
+        drop(play);
+
+        // Second: Ctrl held from the start, no clicks.
+        let mut play = open().unwrap();
+        play.set_data_dir(Some(data.clone()));
+        play.game.engine.hour = Some(12);
+        play.start(Start::OriginalTitle).unwrap();
+        let ctrl = [InputEvent::KeyDown(Key::Control)];
+        for number in 0..1500 {
+            let input: &[InputEvent] = if number == 0 { &ctrl } else { &[] };
+            let mut frame = Frame {
+                number,
+                input,
+                canvas: &mut canvas,
+                mixer: &mixer,
+            };
+            play.update(&mut frame);
+        }
+        assert_eq!(messages(&play), seen + 1, "{:?}", play.mode);
+        assert!(
+            waiting(&play) && !play.game.engine.skipping,
+            "{:?}",
+            play.mode
+        );
+        drop(play);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// The pop-ups that play once show a frame every `ms`, over the
+    /// frames before when they keep no background, and stay on the last;
+    /// those behind the script loop at `ms / 17`.
+    #[test]
+    fn popups_keep_the_engine_timing() {
+        let popup = |kind| Popup { kind, x: 0, y: 0 };
+        // osboot: 54 ms (3 frames at 60 per second), cut by a click.
+        assert_eq!(popup_ticks(&popup(0)), 3);
+        assert!(matches!(
+            popup(0).info().play,
+            PopupPlay::Once {
+                cut: true,
+                restore: false
+            }
+        ));
+        // ok: 200 ms; vs: 68 ms → 4 turns of 17 ms.
+        assert_eq!(popup_ticks(&popup(6)), 12);
+        assert_eq!(popup_ticks(&popup(19)), 4);
+        assert!(popup_moves(&popup(6), 5, 60) && !popup_moves(&popup(6), 5, 61));
+        assert!(popup_moves(&popup(19), 5, 10_000));
+
+        // One opaque pixel of `shade`, left for even shades, right for odd.
+        let frame = |shade: u8| {
+            let mut rgba = vec![0; 8];
+            let at = usize::from(shade % 2) * 4;
+            rgba[at..at + 4].copy_from_slice(&[shade, shade, shade, 255]);
+            Sprite::from_rgba(2, 1, rgba)
+        };
+        let frames = [frame(10), frame(21)];
+        let mut canvas = Canvas::new(2, 1);
+        // Without the background kept, the second frame goes over the first.
+        draw_popup(&mut canvas, &popup(0), &frames, 3);
+        assert_eq!(canvas.pixel(0, 0), Color::rgb(10, 10, 10));
+        assert_eq!(canvas.pixel(1, 0), Color::rgb(21, 21, 21));
+        // Done: the last frame alone.
+        let mut canvas = Canvas::new(2, 1);
+        draw_popup(&mut canvas, &popup(0), &frames, 100);
+        assert_eq!(canvas.pixel(0, 0), Color::rgb(0, 0, 0));
+    }
+
+    /// The match screen's "VS" turns behind the script, which goes on
+    /// (needs `PBOX_GAME_DIR`).
+    #[test]
+    fn popups_play_behind_the_script() {
+        let Some(dir) = std::env::var_os("PBOX_GAME_DIR") else {
+            eprintln!("PBOX_GAME_DIR not set, skipping");
+            return;
+        };
+        let Ok(mut play) = Play::new(Path::new(&dir), String::new(), Some("pc1_ai"), None) else {
+            eprintln!("no font, skipping");
+            return;
+        };
+        play.start(Start::NewGame).unwrap();
+        let mixer = Mixer::new(CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        let up = |p: &Play| p.shown.scene.popups.iter().any(|p| p.name() == "vs");
+        let n = play_until(&mut play, &mixer, &mut canvas, 0, 5000, (400, 300), up);
+        assert!(!matches!(play.mode, Mode::Popup { .. }), "{:?}", play.mode);
+        // The pop-up's 180 × 180 at (310, 210).
+        let shot = |play: &Play| {
+            (210..390)
+                .flat_map(|y| (310..490).map(move |x| (x, y)))
+                .map(|(x, y)| play.canvas.pixel(x, y))
+                .collect::<Vec<_>>()
+        };
+        let before = shot(&play);
+        let mut frame = Frame {
+            number: n + 8,
+            input: &[],
+            canvas: &mut canvas,
+            mixer: &mixer,
+        };
+        play.update(&mut frame);
+        shoot(&play.canvas, "popup-vs");
+        assert_ne!(shot(&play), before, "the pop-up did not move");
     }
 
     /// The side story starts from its title through transitions, with

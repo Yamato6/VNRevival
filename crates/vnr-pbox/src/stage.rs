@@ -72,33 +72,237 @@ pub const TRACKS: [(&str, u8); 55] = [
 /// Bit of a [`TRACKS`] entry's flags: a `.midd` version exists.
 const TRACK_MIDI: u8 = 2;
 
-/// Pictures of `sys 33` (`0x4334a0`): name, size, milliseconds per frame,
-/// whether the script waits for it, whether it loops. Kinds 0–18 are
-/// Pure Mail's table; 19–21 are new and go through another routine
-/// (`0x4091b0`, flags 7).
-pub const POPUPS: [(&str, u32, u32, u32, bool, bool); 22] = [
-    ("osboot", 320, 240, 54, true, false),
-    ("ikari", 67, 87, 125, false, true),
-    ("jitoase", 27, 97, 125, false, true),
-    ("ase", 80, 131, 125, false, true),
-    ("aser", 95, 120, 125, false, true),
-    ("mouse", 40, 64, 160, false, true),
-    ("ok", 98, 28, 200, false, true),
-    ("error", 98, 28, 200, false, true),
-    ("pass_o", 98, 28, 200, false, true),
-    ("pass_c", 98, 28, 200, false, true),
-    ("pass0103", 180, 12, 180, false, true),
-    ("pass0104", 180, 12, 180, false, true),
-    ("pass0105", 180, 12, 180, false, true),
-    ("pass0106", 180, 12, 180, false, true),
-    ("pass0107", 180, 12, 180, false, true),
-    ("pass0108", 180, 12, 180, false, true),
-    ("pass0109", 180, 12, 180, false, true),
-    ("pass0110", 180, 12, 180, false, true),
-    ("pass0111", 180, 12, 180, false, true),
-    ("vs", 180, 180, 68, false, true),
-    ("mayo2", 216, 200, 68, false, true),
-    ("mayo300", 264, 300, 68, false, true),
+/// How a pop-up of `sys 33` plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PopupPlay {
+    /// Once, while the script waits (`0x408eb0`): a frame every `ms`
+    /// milliseconds, then the last frame stays. With `cut`, a click ends
+    /// it with a fade (`0x413c00(1, 0, 0)`); skipping does not. With
+    /// `restore`, each frame is drawn on the background alone; without,
+    /// over the frames before it.
+    Once { cut: bool, restore: bool },
+    /// Behind the script, looping (`0x4091b0`, flags 7): `0x4093f0`
+    /// steps it while the engine waits, every `ms / 17` turns of 17 ms.
+    Behind,
+}
+
+/// A picture of `sys 33` (`0x4334a0`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PopupKind {
+    pub name: &'static str,
+    pub width: u32,
+    pub height: u32,
+    pub ms: u32,
+    pub play: PopupPlay,
+}
+
+const fn popup(name: &'static str, width: u32, height: u32, ms: u32, play: PopupPlay) -> PopupKind {
+    PopupKind {
+        name,
+        width,
+        height,
+        ms,
+        play,
+    }
+}
+
+/// The pictures of `sys 33`. Kinds 0–18 are Pure Mail's table; 19–21 are
+/// new and play behind the script. None plays when the INI's
+/// `EffectAnime` is 0.
+pub const POPUPS: [PopupKind; 22] = [
+    popup(
+        "osboot",
+        320,
+        240,
+        54,
+        PopupPlay::Once {
+            cut: true,
+            restore: false,
+        },
+    ),
+    popup(
+        "ikari",
+        67,
+        87,
+        125,
+        PopupPlay::Once {
+            cut: false,
+            restore: true,
+        },
+    ),
+    popup(
+        "jitoase",
+        27,
+        97,
+        125,
+        PopupPlay::Once {
+            cut: false,
+            restore: true,
+        },
+    ),
+    popup(
+        "ase",
+        80,
+        131,
+        125,
+        PopupPlay::Once {
+            cut: false,
+            restore: true,
+        },
+    ),
+    popup(
+        "aser",
+        95,
+        120,
+        125,
+        PopupPlay::Once {
+            cut: false,
+            restore: true,
+        },
+    ),
+    popup(
+        "mouse",
+        40,
+        64,
+        160,
+        PopupPlay::Once {
+            cut: false,
+            restore: true,
+        },
+    ),
+    popup(
+        "ok",
+        98,
+        28,
+        200,
+        PopupPlay::Once {
+            cut: false,
+            restore: true,
+        },
+    ),
+    popup(
+        "error",
+        98,
+        28,
+        200,
+        PopupPlay::Once {
+            cut: false,
+            restore: true,
+        },
+    ),
+    popup(
+        "pass_o",
+        98,
+        28,
+        200,
+        PopupPlay::Once {
+            cut: false,
+            restore: true,
+        },
+    ),
+    popup(
+        "pass_c",
+        98,
+        28,
+        200,
+        PopupPlay::Once {
+            cut: false,
+            restore: true,
+        },
+    ),
+    popup(
+        "pass0103",
+        180,
+        12,
+        180,
+        PopupPlay::Once {
+            cut: false,
+            restore: true,
+        },
+    ),
+    popup(
+        "pass0104",
+        180,
+        12,
+        180,
+        PopupPlay::Once {
+            cut: false,
+            restore: true,
+        },
+    ),
+    popup(
+        "pass0105",
+        180,
+        12,
+        180,
+        PopupPlay::Once {
+            cut: false,
+            restore: true,
+        },
+    ),
+    popup(
+        "pass0106",
+        180,
+        12,
+        180,
+        PopupPlay::Once {
+            cut: false,
+            restore: true,
+        },
+    ),
+    popup(
+        "pass0107",
+        180,
+        12,
+        180,
+        PopupPlay::Once {
+            cut: false,
+            restore: true,
+        },
+    ),
+    popup(
+        "pass0108",
+        180,
+        12,
+        180,
+        PopupPlay::Once {
+            cut: false,
+            restore: true,
+        },
+    ),
+    popup(
+        "pass0109",
+        180,
+        12,
+        180,
+        PopupPlay::Once {
+            cut: false,
+            restore: true,
+        },
+    ),
+    popup(
+        "pass0110",
+        180,
+        12,
+        180,
+        PopupPlay::Once {
+            cut: false,
+            restore: true,
+        },
+    ),
+    popup(
+        "pass0111",
+        180,
+        12,
+        180,
+        PopupPlay::Once {
+            cut: false,
+            restore: true,
+        },
+    ),
+    popup("vs", 180, 180, 68, PopupPlay::Behind),
+    popup("mayo2", 216, 200, 68, PopupPlay::Behind),
+    popup("mayo300", 264, 300, 68, PopupPlay::Behind),
 ];
 
 /// Picture shown in place of a missing background (`0x408460`; the
@@ -129,13 +333,17 @@ pub struct Popup {
 }
 
 impl Popup {
+    pub fn info(&self) -> &'static PopupKind {
+        &POPUPS[self.kind]
+    }
+
     pub fn name(&self) -> &'static str {
-        POPUPS[self.kind].0
+        self.info().name
     }
 
     /// Whether the script waits for the animation to end.
     pub fn waits(&self) -> bool {
-        POPUPS[self.kind].4
+        matches!(self.info().play, PopupPlay::Once { .. })
     }
 }
 
@@ -229,10 +437,13 @@ impl Scene {
         self.characters.push(character);
     }
 
-    pub fn add_popup(&mut self, popup: Popup) {
-        if self.popups.len() < POPUPS_SHOWN {
+    /// Adds a pop-up; false when five are up already (`0x4091b0`).
+    pub fn add_popup(&mut self, popup: Popup) -> bool {
+        let room = self.popups.len() < POPUPS_SHOWN;
+        if room {
             self.popups.push(popup);
         }
+        room
     }
 
     pub fn add_label(&mut self, label: Label) {

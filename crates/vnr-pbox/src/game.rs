@@ -30,11 +30,11 @@
 //! | `51`, `52`, `53`, `58` | `0x4310a0`, `0x431070`, `0x431080`, `0x431090` | the quiz table ([`Quiz`]) |
 //! | `91`, `92`, `97`, `9b`, `9e` | `0x431660`, `0x431640`, `0x431650`, `0x430f30`, `0x430f40` | the typing table ([`Typing`]) |
 //! | `d8` | `0x431880` | history mode; 0 also clears the history |
-//! | `1b` | `0x430bd0` | stop skipping |
+//! | `1b` | `0x430bd0` | stop skipping (until the next message read before) |
 //! | `9d` | `0x4314e0` | auto advance of the minigames (kept) |
 //! | `15` | `0x432710` | note from the script, printed on stderr |
 //! | `30`, `31`, `42`, `45` | `0x432f30`, `0x433280`, `0x433900`, `0x4339a0` | the staged [`Scene`]: background (`dummy` when missing), characters, cleared to black, plain colour |
-//! | `33`, `34`, `36` | `0x4334a0`, `0x433100`, `0x433080` | pop-ups ([`stage::POPUPS`]), labels (one more number than Pure Mail), the PC clock |
+//! | `33`, `34`, `36` | `0x4334a0`, `0x433100`, `0x433080` | pop-ups ([`stage::POPUPS`]; kinds 0–18 wait with [`Pause::Popup`]), labels (one more number than Pure Mail), the PC clock |
 //! | `40`, `41`, `79` | `0x433910`, `0x4338e0`, `0x430ee0` | the staged scene goes on screen, with a transition ([`Pause::Transition`]) or at once; `79` drives the oden-stall scene ([`stage::Sanm`]) |
 //! | `60`, `63`, `64`, `70`, `73`, `74`, `80`, `83`, `89` | `0x433a20` … `0x433d50` | [`Audio`] cues ([`Engine::take_audio`]); skipping stops the effect or voice instead |
 //! | `03`, `04`, `05`, `12`, `18`, `19` | | window off, history line, speaker, date, clear the history, chapter |
@@ -56,12 +56,13 @@
 //! `SetFlag` (`0x417180`): 4096 flags, except that reading ids `0x00`–
 //! `0x25` computes them from the engine's state ([`Engine::flag`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use chrono::Timelike;
 use vnr_adv2::assets::Assets;
 use vnr_adv2::character::CharacterState;
+use vnr_adv2::system::ReadMessages;
 use vnr_adv2::vm::{Control, Host, Kind, Machine, Status, Value};
 use vnr_core::BackendError;
 
@@ -188,6 +189,8 @@ pub enum Pause {
     Music,
     /// The end of the voice (`sys 85`).
     Voice,
+    /// A pop-up playing once (`sys 33`, the last of the scene's).
+    Popup,
 }
 
 /// One of the game's own screens; the answer goes into the variables of
@@ -344,7 +347,23 @@ pub struct Engine {
     /// History recording mode (`sys d8`).
     pub history_mode: i32,
     pub history: Vec<Spoken>,
+    /// Whether the engine skips: the skip key is held and the message on
+    /// screen was read before (see [`Engine::hold_skip`]).
     pub skipping: bool,
+    /// The INI's `EffectAnime` (`0x153ca6e`): the pop-ups play.
+    pub effect_anime: bool,
+    /// The skip key (Ctrl) is held.
+    skip_held: bool,
+    /// The message on screen was read before (`0x153d45e`, set by
+    /// `CheckReadMessage` `0x424d80`); the screens and `sys 1b` clear it.
+    on_read: bool,
+    /// Every message counts as read (the option `0x153c0fe`).
+    pub skip_unread: bool,
+    /// Messages read in any playthrough (the original's
+    /// `SAVE/SAVERD99.SAV`, `AddReadRecord` `0x4061d0`).
+    pub read: ReadMessages,
+    /// Names of the scripts loaded, by id, for the read marks.
+    script_names: BTreeMap<u16, String>,
     pub auto_advance: i32,
     /// The hero's names (`$M0`, `$N0`…).
     pub names: Names,
@@ -386,6 +405,12 @@ impl Engine {
             history_mode: 0,
             history: Vec::new(),
             skipping: false,
+            effect_anime: true,
+            skip_held: false,
+            on_read: false,
+            skip_unread: false,
+            read: ReadMessages::default(),
+            script_names: BTreeMap::new(),
             auto_advance: 0,
             names: Names::default(),
             voices: [true; VOICE_SWITCHES],
@@ -448,6 +473,29 @@ impl Engine {
         self.request.as_ref()
     }
 
+    /// Holds or releases the skip key. As in `pleasure.exe`, holding it
+    /// skips only text read before (`ShowMessage` asks `0x424e50` with
+    /// the read mark), so it stops at new text and goes on at the next
+    /// message read before.
+    pub fn hold_skip(&mut self, held: bool) {
+        self.skip_held = held;
+        self.update_skipping();
+    }
+
+    fn update_skipping(&mut self) {
+        self.skipping = self.skip_held && (self.on_read || self.skip_unread);
+    }
+
+    /// Records that script `id` runs under `name` (lowercase, with
+    /// `.obj`).
+    fn loaded(&mut self, id: u16, name: &str) {
+        let mut name = name.to_ascii_lowercase();
+        if !name.ends_with(".obj") {
+            name.push_str(".obj");
+        }
+        self.script_names.insert(id, name);
+    }
+
     fn ask(&mut self, request: Request, variables: Vec<u16>) -> Control {
         self.request = Some(request);
         self.pending = variables;
@@ -455,6 +503,10 @@ impl Engine {
     }
 
     fn screen(&mut self, screen: Screen, variables: Vec<u16>) -> Control {
+        // The screens clear the read mark (`StartMenu` `0x42a76b` and the
+        // others), so skipping stops there.
+        self.on_read = false;
+        self.update_skipping();
         let request = Request::Screen {
             screen,
             variables: variables.clone(),
@@ -478,6 +530,11 @@ impl Engine {
         let logged = vm.take_log_values();
         let mut text = String::new();
         let mut voice = None;
+        // The pool entry of the text, which `AddReadRecord` records.
+        let key = logged
+            .iter()
+            .find(|v| vm.text(**v).is_some())
+            .map(|v| (v.script(), v.low()));
         for value in logged {
             if let Some(t) = vm.text(value) {
                 text.push_str(&t);
@@ -489,6 +546,15 @@ impl Engine {
         let text = self.names.expand(&text);
         if text.trim().is_empty() {
             return Control::Continue;
+        }
+        if let Some((script, index)) = key {
+            let name = self
+                .script_names
+                .get(&script)
+                .cloned()
+                .unwrap_or_else(|| format!("{script:04x}"));
+            self.on_read = !self.read.mark(&name, index);
+            self.update_skipping();
         }
         // Skipping plays no voice.
         let voice = voice.filter(|v| !self.skipping && self.has_voice(v));
@@ -508,6 +574,29 @@ impl Engine {
         self.ask(Request::Message(message), Vec::new())
     }
 
+    /// `sys 33`: a pop-up animation over the screen, and into the work
+    /// buffer for what comes next. Kinds 0–18 play while the script
+    /// waits; 19–21 play behind it.
+    fn popup(&mut self, args: &Args) -> Control {
+        let kind = usize::try_from(args.number(0)).ok();
+        let Some(kind) = kind.filter(|&k| self.effect_anime && k < stage::POPUPS.len()) else {
+            return Control::Continue;
+        };
+        let popup = Popup {
+            kind,
+            x: args.number(1),
+            y: args.number(2),
+        };
+        if !self.require_graphic(&format!("{}.anim", popup.name())) {
+            return Control::Continue;
+        }
+        self.staged.add_popup(popup);
+        if !self.shown.add_popup(popup) || !popup.waits() {
+            return Control::Continue;
+        }
+        self.ask(Request::Pause(Pause::Popup), Vec::new())
+    }
+
     fn choice(&mut self, vm: &mut Machine, style: u8, args: &Args) -> Control {
         let options = vm
             .take_log()
@@ -525,6 +614,7 @@ impl Engine {
     fn goto(&mut self, vm: &mut Machine, name: &str) -> Control {
         match self.assets.script(name) {
             Ok(script) => {
+                self.loaded(script.id, name);
                 let mut name = name.to_ascii_lowercase();
                 if !name.ends_with(".obj") {
                     name.push_str(".obj");
@@ -640,7 +730,10 @@ impl Engine {
             0x19 => self.chapter = self.names.expand(&args.text(0)),
             0x15 => eprintln!("note from the script: {}", args.text(0)),
             0x18 => self.history.clear(),
-            0x1b => self.skipping = false,
+            0x1b => {
+                self.on_read = false;
+                self.update_skipping();
+            }
             0x30 => {
                 let name = args.text(0);
                 if name.is_empty() {
@@ -662,21 +755,6 @@ impl Engine {
                         y: n(1),
                         tint: [n(3), n(4), n(5)],
                     });
-                }
-            }
-            0x33 => {
-                let kind = usize::try_from(args.number(0)).ok();
-                if let Some(kind) = kind.filter(|&k| k < stage::POPUPS.len()) {
-                    let popup = Popup {
-                        kind,
-                        x: args.number(1),
-                        y: args.number(2),
-                    };
-                    self.require_graphic(&format!("{}.anim", popup.name()));
-                    // Drawn over the screen at once, and into the work
-                    // buffer for what comes next.
-                    self.staged.add_popup(popup);
-                    self.shown.add_popup(popup);
                 }
             }
             0x34 => {
@@ -789,6 +867,7 @@ impl Host for Engine {
                 return self.ask(request, Vec::new());
             }
             0x20 => return self.ask(Request::Pause(Pause::Click), Vec::new()),
+            0x33 => return self.popup(&args),
             0x21 => {
                 let ms = args.last_number().max(0) as u32;
                 if ms > 0 && !self.skipping {
@@ -950,7 +1029,8 @@ impl Host for Engine {
             | 0x19
             | 0x1b
             | 0x1c
-            | 0x30..=0x34
+            | 0x30..=0x32
+            | 0x34
             | 0x36
             | 0x42
             | 0x45
@@ -998,11 +1078,19 @@ impl Game {
     pub fn new(root: &Path) -> Result<Self, BackendError> {
         let mut assets = Assets::open(root)?;
         let mut vm = Machine::new();
+        let mut loaded = Vec::new();
         for name in LIBRARIES {
-            vm.load_library(assets.script(name)?);
+            let script = assets.script(name)?;
+            loaded.push((script.id, name));
+            vm.load_library(script);
         }
-        vm.start(assets.script(START)?);
+        let start = assets.script(START)?;
+        loaded.push((start.id, START));
+        vm.start(start);
         let mut engine = Engine::new(assets);
+        for (id, name) in loaded {
+            engine.loaded(id, name);
+        }
         engine.visited.push(START.to_string());
         Ok(Self { vm, engine })
     }
@@ -1011,6 +1099,7 @@ impl Game {
     /// running, as `sys 10` does.
     pub fn goto(&mut self, name: &str) -> Result<(), BackendError> {
         let script = self.engine.assets.script(name)?;
+        self.engine.loaded(script.id, name);
         let mut name = name.to_ascii_lowercase();
         if !name.ends_with(".obj") {
             name.push_str(".obj");
