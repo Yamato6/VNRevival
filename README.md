@@ -205,6 +205,9 @@ Contributions are welcome. Please read
 
 ## Roadmap
 
+The open items of each game are in [docs/ROADMAP.md](docs/ROADMAP.md),
+and the project's settled choices in [docs/DECISIONS.md](docs/DECISIONS.md).
+
 1. ✅ OverflowADV2 formats in VNTools-rs: images, audio, script bytecode, Indeo 5 video.
 2. ✅ Runtime core: window, rendering, input, Japanese text, audio
    mixing, and headless runs for tests.

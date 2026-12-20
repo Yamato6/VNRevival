@@ -1,0 +1,57 @@
+# Roadmap
+
+Every game goes through the same path: its formats are read in
+[VNTools-rs](https://github.com/Yamato6/VNTools-rs) first, then a backend
+crate here plays it (`crates/vnr-<engine>`): script machine, scene, sound
+and text, the original message window and effects, the game's own screens,
+saves and translations, a test that plays a walkthrough to every ending,
+and the docs. What each backend implements and where it differs on purpose
+is in [DEVELOPING.md](DEVELOPING.md).
+
+Backend work happens on a branch named `engine/<name>`, merged into `main`
+when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
+
+## Games
+
+### Pure Mail — OverflowADV2 (`vnr-adv2`)
+- [x] Every engine function and effect, checked against the original program
+- [x] Original window, choices, history, title; opening movie; translations
+- [x] Complete in 0.7.0
+
+### Large PonPon — Overflow `MAIN.EXE` (`vnr-lpp`)
+- [x] Every engine function, checked against the original program; MIDI music
+- [x] Title, map, heart menu, gallery, log, original window; every ending played by the tests
+- [x] Complete in 0.8.0
+- [ ] Justify wrapped lines to 656 px like the original window
+- [ ] The `Config19` text shadow (the player's outline is used instead)
+- [ ] Check the extras tab positions clicked by `lpp_interface_tour`
+
+### 果てしなく青い、この空の下で… — TOPCAT TCD3 (`vnr-tcd3`)
+- [x] Every command the scripts use; vertical text, ruby, Ogg music, MPEG-1 opening
+- [x] Books and seasons, cockpit, settings, notebook saves, REC history, extras
+- [x] Every true and bad ending and the extra story played by the tests
+- [x] Complete in 0.10.0
+
+### Snow Radish Vacation — OverflowADV3 (`vnr-adv3`)
+- [x] Every command the scripts use and every effect of the CPU module
+- [x] Title, map, choices, history, opening and staff roll, scene replay, gallery, music, translations
+- [x] Walkthrough to three endings; every scene replays
+- [x] Complete in 1.0.0
+
+### 妹でいこう！ — Overflow MainSystem (`vnr-mainsystem`)
+- [x] Every command the scripts use; title, extras, staff roll, lip sync, game options
+- [x] Its own backlog, text overlay, a held opening movie behind menus
+- [x] Every heroine's ending played by the tests
+- [x] Complete in 1.1.0
+- [ ] Hide the pointer while the opening movie plays, as the original does
+- [ ] Screenshots of the game's own screens in `mainsystem_interface_tour`
+
+## Player
+
+- [x] Library, menus, saves, history, settings, extras, accessibility, interface languages
+- [x] Upscaling, cleaner audio and movies, translation mods
+- [ ] Mods that replace pictures and sounds
+
+## Next
+
+- [ ] More engines, one at a time, each after its formats are done in VNTools-rs

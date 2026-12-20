@@ -1,0 +1,61 @@
+# Decisions
+
+Settled choices for VNRevival. New ones get the next number.
+
+**D1. No game data in the repository.** Packs, scripts, saves, movies and
+codec DLLs stay out (`.gitignore`). VNRevival plays the user's own copy;
+tests find each game through an environment variable (`ADV2_GAME_DIR`,
+`LPP_GAME_DIR`, `TCD3_GAME_DIR`, `ADV3_GAME_DIR`, `MAINSYSTEM_GAME_DIR`) and
+are skipped when it is not set. CI has no game data.
+
+**D2. Formats live in VNTools-rs, behaviour lives here.** File formats,
+script parsing and text export are VNTools-rs crates; VNRevival depends on
+them by git commit, so a change it needs is pushed there first and the lock
+file is moved to that commit. A local checkout is used through a cargo
+patch that is never committed.
+
+**D3. Full parity with the original program.** Each backend implements
+every command its scripts use, and each one is checked against the game's
+own program (Ghidra), not inferred from how the scripts use it. Behaviour
+guessed from script usage was wrong in Pure Mail until the engine was read.
+Differences are deliberate and listed per game in DEVELOPING.md.
+
+**D4. Each game shows its own screens, and VNRevival's are always there.**
+The original title, window, history, saves and extras are drawn as the
+game drew them, with its own art. VNRevival's library, pause menu, saves,
+settings and extras stay available from any game (F2/F3/F4, the menu), and
+a game can start from either title.
+
+**D5. The original look is the default.** Text size, line spacing, outline
+and window opacity are player settings whose defaults reproduce the
+original pixel for pixel. When a setting makes the text no longer fit the
+original window, or high contrast is on, VNRevival's own window is used.
+
+**D6. Every ending is played by the tests.** Each backend has a test that
+follows a published walkthrough (`tests/data/routes.txt`) to every ending,
+plus an interface tour that takes screenshots (`VNR_SHOT_DIR`).
+
+**D7. Translations are mods of PO files**, applied at load time
+(`<user data>/mods/<game>/<mod>/mod.json` + PO files) and picked in
+Settings → Game. The game's files are never rewritten. Mods that replace
+pictures and sounds come later.
+
+**D8. Pictures, sound and movies are shown as the game ships them.**
+Optional filters only: upscaling (Off/Smooth/Sharp), reduce hiss in ADPCM
+voices, deblock Indeo movies; the audio and movie filters are off by
+default. No regenerated or redrawn assets.
+
+**D9. MIDI music is synthesized with rustysynth** and the bundled
+GeneralUser GS SoundFont; a player's own SoundFont can replace it.
+
+**D10. The interface is drawn on the CPU at window size**, up to 1440p and
+beyond. A frame must stay well under 16.7 ms at 1440p (`interface_timing`).
+
+**D11. Settings that unlock content are per game.** "Unlock all extras" is
+stored in the game's save folder, not globally.
+
+**D12. Releases follow semantic versioning from 1.0.0.** A release is cut
+after CI is green on `main`: bump the version, commit "Release X.Y.Z",
+annotated tag `vX.Y.Z`, push; the release workflow builds a draft, which is
+published with its notes as Latest. The website's download version is
+updated with each release.
