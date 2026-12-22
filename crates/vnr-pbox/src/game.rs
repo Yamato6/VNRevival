@@ -68,6 +68,7 @@ use vnr_core::BackendError;
 
 use crate::names::Names;
 use crate::stage::{self, Audio, Label, Popup, Scene};
+use crate::window;
 
 /// Scripts loaded for their functions, in the order `pleasure.exe` loads
 /// them, then the script it starts.
@@ -560,8 +561,9 @@ impl Engine {
         let voice = voice.filter(|v| !self.skipping && self.has_voice(v));
         let speaker = (self.speaker.0, self.names.expand(&self.speaker.1));
         self.history.push(Spoken {
-            speaker: (!speaker.1.is_empty()).then(|| speaker.1.clone()),
-            text: text.clone(),
+            speaker: (!speaker.1.is_empty()).then(|| window::plain(&speaker.1)),
+            // Without its markup (ruby, the tutorial's key calls).
+            text: window::plain(&text),
             voice: voice.clone(),
         });
         self.window_visible = true;

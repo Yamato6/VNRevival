@@ -87,3 +87,9 @@ them.** ぷれじゃ〜ボックス's start menus and the minigames' title and
 continue screens are shown as plain lists, and the rounds of the quiz and
 the typing game are won at once, so the stories can be played before
 the screens are ported. Each screen drops its stand-in when it is done.
+
+**D17. Build 201 lays its text out with `vnr-adv3`'s text module.** The
+markup parser and the line and page breaker of `pleasure.exe`
+(`0x425a30`, `0x425560`, kinsoku tables included) are the ones of
+`OF_ADV3.EXE`, so `vnr-pbox` uses `vnr_adv3::text` instead of a copy;
+its windows, pictures and drawing stay in `vnr-pbox`.

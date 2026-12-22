@@ -54,7 +54,9 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
   the build's own names; the start menus as lists until the game's screens are done
 - [x] Skip, auto and read marks; pop-ups, labels, the clock and the oden-stall scene drawn; staff roll;
   MIDI or recorded music as an option of the game; mouths of the background pictures
-- [ ] The seven message window styles and the effects
+- [x] The message windows of the ten styles: their pictures and buttons, text paged as the original
+  does (ruby markup, kinsoku), the click-wait mark
+- [ ] The choice windows and the transitions
 - [ ] Quiz, typing game, menus and the other screens of the game
 - [ ] Flag and record files, translations
 - [ ] Walkthrough and interface tour

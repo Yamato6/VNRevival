@@ -904,6 +904,7 @@ dependencies = [
  "serde",
  "serde_json",
  "vnr-adv2",
+ "vnr-adv3",
  "vnr-core",
 ]
 

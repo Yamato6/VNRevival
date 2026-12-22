@@ -1,5 +1,5 @@
-//! The staff roll of the side story's end (`sys d3`, `0x431820` →
-//! `0x417410`): `sys d3 (seen, track)`.
+//! The staff roll after the last chapter of the main story (`pm0926ga`;
+//! `sys d3`, `0x431820` → `0x417410`): `sys d3 (seen, track)`.
 //!
 //! It is Pure Mail's roll ([`vnr_adv2::roll`]) with tables of its own:
 //! music track `track` plays in a loop over

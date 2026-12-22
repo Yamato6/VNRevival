@@ -33,9 +33,9 @@
 //! * **PC clock** (`sys 36`, `0x41b290`): Pure Mail's `MNUM` pictures.
 //! * **Oden-stall scene** (`sys 79`): its own buffer, moved on every
 //!   frame ([`crate::sanm`]).
-//! * **Message window**, style 0 (`0x4243d0`): 800 × 160 at the bottom of
-//!   the screen, text 56 pixels from the left edge and 16 from the top.
-//!   Every style is drawn so for now.
+//! * **Message windows**: the ten styles with their pictures, text paged
+//!   as the original does and its click-wait mark ([`crate::window`]).
+//!   The choices still use a plain box.
 //!
 //! The game's own screens (start menus, the minigames) come later; until
 //! then the menus are lists, and the minigame rounds are won at once.
@@ -65,6 +65,7 @@ use crate::options::GameOptions;
 use crate::roll::{self, Cue, Roll};
 use crate::sanm::SanmPlayer;
 use crate::stage::{Audio, Label, Popup, PopupPlay, Scene};
+use crate::window::{Button, Geometry, Look, Message, Skin, State};
 
 pub const WIDTH: u32 = 800;
 pub const HEIGHT: u32 = 600;
@@ -76,8 +77,8 @@ pub const CHANNEL_VOICE: usize = 2;
 pub const CHANNEL_MOVIE: usize = 3;
 pub const CHANNELS: usize = 4;
 
-/// Message window of style 0 (`0x4243d0`): the rectangle, and the text's
-/// distance from its left, right and top edges.
+/// The box of the menus (message window style 0, `0x4243d0`): the
+/// rectangle, and the text's distance from its left, right and top edges.
 const WINDOW: (i32, i32, u32, u32) = (0, 440, 800, 160);
 const WINDOW_MARGIN: (f32, f32, f32) = (56.0, 84.0, 16.0);
 /// Highest the window grows when the text needs more room.
@@ -94,17 +95,11 @@ const MISSING_CHARACTERS: [&str; 2] = ["dummy", "dummy2"];
 const LABEL_ROWS: usize = 10;
 
 /// What the game waits for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Mode {
     /// Running the script.
     Running,
-    Message {
-        text: String,
-        speaker: Option<String>,
-        style: usize,
-        shown: usize,
-        pause: u64,
-    },
+    Message(Box<Message>),
     /// A choice or one of the menus; the answer is the picked entry's
     /// values.
     Menu {
@@ -188,6 +183,13 @@ pub struct Play {
     auto: bool,
     message_done: Option<u64>,
     event: Option<SessionEvent>,
+    /// The windows' pictures, once loaded.
+    skin: Option<Skin>,
+    /// The button of window style 0 under the pointer.
+    window_hover: Option<Button>,
+    /// Glyph size and line gap of the last window style (styles 1 and 6
+    /// size their window from them).
+    window_glyphs: (i32, i32),
 }
 
 impl Play {
@@ -246,6 +248,9 @@ impl Play {
             auto: false,
             message_done: None,
             event: None,
+            skin: None,
+            window_hover: None,
+            window_glyphs: Geometry::START,
         })
     }
 
@@ -289,6 +294,7 @@ impl Play {
         self.transition = None;
         self.roll = None;
         self.music = None;
+        self.window_glyphs = Geometry::START;
         Ok(())
     }
 
@@ -677,13 +683,18 @@ impl Play {
                 }
                 self.message_done = None;
                 let speaker = message.speaker.1;
-                Mode::Message {
-                    text: message.text,
-                    speaker: (!speaker.is_empty()).then_some(speaker),
-                    style: message.speaker.0.max(0) as usize,
-                    shown: 0,
-                    pause: if skipping { 0 } else { MESSAGE_PAUSE },
-                }
+                let geometry = Geometry::of(message.style, self.window_glyphs);
+                self.window_glyphs = (geometry.size, geometry.gap);
+                let mut m = Message::new(
+                    message.text,
+                    (!speaker.is_empty()).then_some(speaker),
+                    message.speaker.0.max(0) as usize,
+                    message.style,
+                    geometry,
+                    if skipping { 0 } else { MESSAGE_PAUSE },
+                );
+                self.lay_out(&mut m);
+                Mode::Message(Box::new(m))
             }
             Request::Choice { options, .. } => Mode::Menu {
                 entries: (options.into_iter().enumerate())
@@ -800,6 +811,25 @@ impl Play {
         self.player.line_height(self.player.text_px())
     }
 
+    /// Whether window style 0 is up with its button bar.
+    fn bar_shown(&self) -> bool {
+        !self.hidden
+            && self.game.engine.window_visible
+            && matches!(&self.mode, Mode::Message(m) if m.window == 0)
+    }
+
+    /// The button of the bar at `(x, y)`, while it is up.
+    fn window_button(&self, x: i32, y: i32) -> Option<Button> {
+        let skin = self.skin.as_ref().filter(|_| self.bar_shown())?;
+        skin.button_at(x, y)
+    }
+
+    /// Lays `message` out for the player's text settings.
+    fn lay_out(&mut self, message: &mut Message) {
+        let look = Look::new(&self.player);
+        message.lay_out(&self.settings, &look, &mut self.font, &mut self.mincho);
+    }
+
     fn input(&mut self, frame: &Frame<'_>) {
         let mut advance = false;
         let mut pointer = None;
@@ -814,11 +844,20 @@ impl Play {
                     y,
                 } => {
                     pointer = Some((x, y));
-                    click = Some((x, y));
-                    if self.hidden {
-                        self.hidden = false;
-                    } else {
-                        advance = true;
+                    // The bar of window style 0 (`FUN_00424e70`): hide the
+                    // window, or turn auto mode on or off (which the
+                    // interface keeps).
+                    match self.window_button(x, y) {
+                        Some(Button::Hide) => self.hidden = true,
+                        Some(Button::Auto) => self.event = Some(SessionEvent::ToggleAuto),
+                        None => {
+                            click = Some((x, y));
+                            if self.hidden {
+                                self.hidden = false;
+                            } else {
+                                advance = true;
+                            }
+                        }
                     }
                 }
                 InputEvent::MouseDown {
@@ -833,6 +872,11 @@ impl Play {
                 _ => {}
             }
         }
+        if !self.bar_shown() {
+            self.window_hover = None;
+        } else if let Some((x, y)) = pointer {
+            self.window_hover = self.window_button(x, y);
+        }
         let skip = self.game.engine.skipping;
         let step = self.reveal_step();
         let mut cut_popup = false;
@@ -840,27 +884,49 @@ impl Play {
         let voice_busy = self.player.wait_voice && self.playing(CHANNEL_VOICE);
         let line = self.line();
         let mut answer = None;
+        if let Mode::Message(m) = &mut self.mode {
+            let look = Look::new(&self.player);
+            m.lay_out(&self.settings, &look, &mut self.font, &mut self.mincho);
+        }
         match &mut self.mode {
-            Mode::Message {
-                text, shown, pause, ..
-            } => {
-                let total = text.chars().count();
-                if *pause > 0 && !(advance || skip) {
-                    *pause -= 1;
-                } else if *shown < total && !(advance || skip) {
-                    *shown = (*shown + step).min(total);
-                } else if *shown < total {
-                    *shown = total;
-                    if skip {
-                        self.mode = Mode::Running;
+            Mode::Message(m) => {
+                let total = m.page_len();
+                match m.state {
+                    State::Pause(n) if n > 0 && !(advance || skip) => m.state = State::Pause(n - 1),
+                    State::Pause(_) | State::Typing => {
+                        m.state = State::Typing;
+                        m.shown = if advance || skip {
+                            total
+                        } else {
+                            (m.shown + step).min(total)
+                        };
+                        if m.shown >= total {
+                            m.state = State::Waiting;
+                            self.message_done = None;
+                            // Skipping does not stop at the waits.
+                            if skip && m.last_page() {
+                                self.mode = Mode::Running;
+                            } else if skip {
+                                m.next_page();
+                            }
+                        }
                     }
-                } else {
-                    let done = *self.message_done.get_or_insert(frame.number);
-                    let auto = self.auto
-                        && !voice_busy
-                        && frame.number >= done + self.player.auto_wait(total);
-                    if advance || skip || auto {
-                        self.mode = Mode::Running;
+                    State::Waiting => {
+                        // Auto mode moves on after a time that grows with
+                        // the page (and, at the end, once the voice ended).
+                        let last = m.last_page();
+                        let done = *self.message_done.get_or_insert(frame.number);
+                        let auto = self.auto
+                            && !(last && voice_busy)
+                            && frame.number >= done + self.player.auto_wait(total);
+                        if advance || skip || auto {
+                            if last {
+                                self.mode = Mode::Running;
+                            } else {
+                                m.next_page();
+                                self.message_done = None;
+                            }
+                        }
                     }
                 }
             }
@@ -960,7 +1026,35 @@ impl Play {
         }
     }
 
-    /// The message window and the menus.
+    /// The pictures of the message window and its click-wait mark, at
+    /// the game's size (the interface scales them with the screen).
+    fn draw_window(&mut self, canvas: &mut Surface) {
+        let Mode::Message(m) = &self.mode else {
+            return;
+        };
+        if self.hidden || !self.game.engine.window_visible {
+            return;
+        }
+        let look = Look::new(&self.player);
+        let skin = (self.skin)
+            .get_or_insert_with(|| Skin::load(self.game.engine.assets(), &self.settings));
+        skin.draw(
+            canvas,
+            &m.geometry,
+            m.window,
+            &look,
+            self.auto,
+            self.window_hover,
+        );
+        if m.state == State::Waiting
+            && let Some(done) = self.message_done
+        {
+            let ms = self.frame.saturating_sub(done) * 1000 / u64::from(vnr_core::FPS);
+            skin.draw_mark(canvas, m.window, self.auto, ms);
+        }
+    }
+
+    /// The text of the message window, and the menus.
     fn draw_text(&mut self, canvas: &mut Surface) {
         if self.hidden {
             return;
@@ -975,47 +1069,14 @@ impl Play {
         };
         let outline = self.player.outline;
         let style = |color, shadow, bold| text_style(size, contrast, outline, color, shadow, bold);
-        match &self.mode {
-            Mode::Message {
-                text,
-                speaker,
-                style: n,
-                shown,
-                ..
-            } => {
+        match &mut self.mode {
+            Mode::Message(m) => {
                 if !self.game.engine.window_visible {
                     return;
                 }
-                let cs = self.settings.char_style(*n);
-                let ts = style(cs.color, cs.shadow, cs.bold);
-                let width = WINDOW.2 as f32 - WINDOW_MARGIN.0 - WINDOW_MARGIN.1;
-                let lines =
-                    self.font.wrap(text, size, width).len() + usize::from(speaker.is_some());
-                let (x, y, w, h) = window_rect(lines as f32 * line);
-                canvas.fill_rect(x, y, w, h, window);
-                let left = x as f32 + WINDOW_MARGIN.0;
-                let mut top = y as f32 + WINDOW_MARGIN.2;
-                if let Some(speaker) = speaker {
-                    canvas.text(&mut self.font, left, top, speaker, ts);
-                    top += line;
-                }
-                // Wrap the whole text and show its beginning, so a word
-                // does not move to the next line while it appears.
-                let mut left_chars = *shown;
-                'lines: for (n, paragraph) in text.split('\n').enumerate() {
-                    if n > 0 {
-                        left_chars = left_chars.saturating_sub(1);
-                    }
-                    for text_line in self.font.wrap(paragraph, size, width) {
-                        if left_chars == 0 {
-                            break 'lines;
-                        }
-                        let part: String = text_line.chars().take(left_chars).collect();
-                        left_chars -= part.chars().count();
-                        canvas.text(&mut self.font, left, top, &part, ts);
-                        top += line;
-                    }
-                }
+                let look = Look::new(&self.player);
+                m.lay_out(&self.settings, &look, &mut self.font, &mut self.mincho);
+                m.draw_text(canvas, &look, &mut self.font, &mut self.mincho);
             }
             Mode::Menu { entries, hover } => {
                 let count = entries.len();
@@ -1294,6 +1355,7 @@ impl Session for Play {
         if let Some(roll) = &self.roll {
             roll.draw(frame.canvas);
         }
+        self.draw_window(&mut Surface::unscaled(frame.canvas));
         if !self.overlay {
             self.draw_text(&mut Surface::unscaled(frame.canvas));
         }
@@ -1473,15 +1535,14 @@ mod tests {
         let mut canvas = Canvas::new(WIDTH, HEIGHT);
         // A message with a character on screen, all shown.
         let shown = |p: &Play| {
-            matches!(&p.mode, Mode::Message { text, shown, .. } if *shown >= text.chars().count())
-                && !p.shown.cast.is_empty()
+            matches!(&p.mode, Mode::Message(m) if m.at_end()) && !p.shown.cast.is_empty()
         };
         let mut n = play_until(&mut play, &mixer, &mut canvas, 0, 3000, (400, 300), shown);
         shoot(&canvas, "greeting");
         assert!(lit(&canvas) > 20_000, "only {} lit pixels", lit(&canvas));
-        // The window's colour (MesWin_B=150) under the text.
-        let window = canvas.pixel(4, 596);
-        assert!(window.b > window.r + 40, "{window:?}");
+        // The greeting's window (style 2): `TP13` under the text.
+        let window = canvas.pixel(400, 580);
+        assert_eq!((window.r, window.g, window.b), (32, 3, 43));
 
         let menu = |p: &Play| matches!(p.mode, Mode::Menu { .. });
         n = play_until(&mut play, &mixer, &mut canvas, n, 20_000, (400, 300), menu);
@@ -1518,7 +1579,7 @@ mod tests {
         let mixer = Mixer::new(CHANNELS);
         let mut canvas = Canvas::new(WIDTH, HEIGHT);
         let messages = |p: &Play| p.game.engine.history.len();
-        let waiting = |p: &Play| matches!(&p.mode, Mode::Message { text, shown, .. } if *shown >= text.chars().count());
+        let waiting = |p: &Play| matches!(&p.mode, Mode::Message(m) if m.at_end());
 
         // First playthrough: read four messages by clicking.
         play.set_data_dir(Some(data.clone()));
@@ -1691,7 +1752,7 @@ mod tests {
         // going (`sys 79 2 1`).
         let going = |p: &Play| {
             p.transition.is_none()
-                && matches!(p.mode, Mode::Message { .. })
+                && matches!(p.mode, Mode::Message(_))
                 && p.shown.scene.sanm.as_ref().is_some_and(|s| s.writes[1] > 0)
         };
         let n = play_until(&mut play, &mixer, &mut canvas, 0, 5000, (400, 300), going);
@@ -1710,7 +1771,7 @@ mod tests {
             changes += usize::from(play.canvas.rgba() != last.as_slice());
         }
         shoot(&play.canvas, "oden-stall");
-        assert!(matches!(play.mode, Mode::Message { .. }), "{:?}", play.mode);
+        assert!(matches!(play.mode, Mode::Message(_)), "{:?}", play.mode);
         assert_ne!(play.canvas.rgba(), before.as_slice());
         // The steam steps every 6 ticks.
         assert!(changes >= 8, "only {changes} changes in 60 frames");
@@ -1763,13 +1824,23 @@ mod tests {
             (x + 20, y + 5),
             fading,
         );
-        let message = |p: &Play| matches!(&p.mode, Mode::Message { text, shown, .. } if *shown >= text.chars().count());
+        let message = |p: &Play| matches!(&p.mode, Mode::Message(m) if m.at_end());
         play_until(&mut play, &mixer, &mut canvas, n, 3000, (0, 0), message);
         shoot(&canvas, "side-story");
-        let Mode::Message { speaker, .. } = &play.mode else {
+        let Mode::Message(m) = &play.mode else {
             unreachable!()
         };
-        assert_eq!(speaker.as_deref(), Some("【奨】"));
+        assert_eq!(m.speaker.as_deref(), Some("【奨】"));
+        // The bar's first button hides the window (`BOT.MSK` 0xfd).
+        let hide = [click_at(759, 553)];
+        let mut frame = Frame {
+            number: n + 5000,
+            input: &hide,
+            canvas: &mut canvas,
+            mixer: &mixer,
+        };
+        play.update(&mut frame);
+        assert!(play.hidden && matches!(play.mode, Mode::Message(_)));
         assert!(mixer.is_playing(CHANNEL_MUSIC));
         assert!(lit(&canvas) > 20_000, "only {} lit pixels", lit(&canvas));
     }
@@ -1960,5 +2031,118 @@ mod tests {
             panic!()
         };
         assert_eq!(values, [1, 5, 6]);
+    }
+
+    /// Plays `script` from its start, picking the first entry of every
+    /// menu, until a message of window style `style` is all shown.
+    fn reach_style(dir: &Path, script: &str, style: u8) -> (Play, Canvas) {
+        let title = "ぷれじゃ〜ボックス".to_string();
+        let mut play = Play::new(dir, title, Some(script), None).unwrap();
+        play.start(Start::NewGame).unwrap();
+        let mixer = Mixer::new(CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        for number in 0..20_000 {
+            let click = match &play.mode {
+                Mode::Menu { entries, .. } => {
+                    let (x, y, ..) = entry_rect(0, entries.len(), play.line());
+                    Some(click_at(x + 20, y + 5))
+                }
+                _ if number % 20 == 19 => Some(click_at(400, 100)),
+                _ => None,
+            };
+            let input = click.as_slice();
+            let mut frame = Frame {
+                number,
+                input,
+                canvas: &mut canvas,
+                mixer: &mixer,
+            };
+            play.update(&mut frame);
+            if matches!(&play.mode, Mode::Message(m) if m.window == style && m.at_end()) {
+                return (play, canvas);
+            }
+        }
+        panic!("no message of style {style} in {script}: {:?}", play.mode);
+    }
+
+    /// The windows of the quiz, the PC tutorial's bubbles and the after
+    /// story: their pictures under the text, and the text in their
+    /// rectangles (needs `PBOX_GAME_DIR`).
+    #[test]
+    fn window_styles_draw_their_pictures() {
+        let Some(dir) = std::env::var_os("PBOX_GAME_DIR") else {
+            eprintln!("PBOX_GAME_DIR not set, skipping");
+            return;
+        };
+        if FontChoice::default().load(FontFamily::Gothic).is_err() {
+            return;
+        }
+        let dir = Path::new(&dir);
+        for (script, style) in [
+            ("qp_main", 1),
+            ("pc_tut", 3),
+            ("pc_tut", 5),
+            ("afterpm1", 6),
+        ] {
+            let (play, canvas) = reach_style(dir, script, style);
+            // The quiz's messages lie over its opponents' pictures: no shot.
+            if style != 1 {
+                shoot(&canvas, &format!("window-style-{style}"));
+            }
+            let Mode::Message(m) = &play.mode else {
+                unreachable!()
+            };
+            let (x, y, w, h) = m.geometry.rect();
+            let inside = |cell: &crate::window::Cell| {
+                cell.x >= x
+                    && cell.y >= y
+                    && cell.x + cell.size <= x + w as i32 + cell.size
+                    && cell.y + cell.size <= y + h as i32
+            };
+            assert!(
+                m.cells().iter().all(inside),
+                "{script}: text out of {:?}",
+                m.geometry
+            );
+            if matches!(style, 3..=5) {
+                // A speech bubble: white, its text black.
+                let white = canvas.pixel((x + w as i32 - 12) as u32, (y + h as i32 - 12) as u32);
+                assert_eq!((white.r, white.g, white.b), (255, 255, 255), "{script}");
+            }
+        }
+    }
+
+    /// Times a frame of a message in window style 0 with its text drawn
+    /// over the game at 1440p. Run with `cargo test --release -p vnr-pbox
+    /// window_timing -- --ignored --nocapture` (needs `PBOX_GAME_DIR`).
+    #[test]
+    #[ignore]
+    fn window_timing() {
+        let Some(dir) = std::env::var_os("PBOX_GAME_DIR") else {
+            return;
+        };
+        let (mut play, mut canvas) = reach_style(Path::new(&dir), "gaiden", 0);
+        play.set_overlay(true);
+        let mixer = Mixer::new(CHANNELS);
+        let mut big = Canvas::new(2560, 1440);
+        let runs: u32 = 200;
+        let start = std::time::Instant::now();
+        for number in 0..runs {
+            let mut frame = Frame {
+                number: 100_000 + u64::from(number),
+                input: &[],
+                canvas: &mut canvas,
+                mixer: &mixer,
+            };
+            play.update(&mut frame);
+            let mut surface = Surface::new(&mut big);
+            let real = vnr_core::ui::Rect::new(320, 0, 1920, 1440);
+            let mut game = surface.region(real, (WIDTH, HEIGHT));
+            play.draw_overlay(&mut game);
+        }
+        assert!(matches!(&play.mode, Mode::Message(m) if m.at_end()));
+        let ms = start.elapsed().as_secs_f64() * 1000.0 / f64::from(runs);
+        println!("window style 0, text at 2560x1440: {ms:.3} ms per frame");
+        assert!(ms < 16.7);
     }
 }

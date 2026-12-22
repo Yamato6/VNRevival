@@ -14,6 +14,7 @@ pub mod roll;
 pub mod sanm;
 pub mod session;
 pub mod stage;
+pub mod window;
 
 use std::path::Path;
 
