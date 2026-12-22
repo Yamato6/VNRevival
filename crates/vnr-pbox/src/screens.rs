@@ -15,15 +15,28 @@
 //! * **Greeting menu** (`sys 7b` with the variable not 0, `0x42aef0`;
 //!   pictures loaded by `0x42b1f0`): `TP11A` (1) and `TP12A` (2) over the
 //!   screen as it is, `TP11B` and `TP12B` under the pointer.
+//! * **Side-story title** (`sys d5`, `0x43fee0`; pictures loaded by
+//!   `0x440280`): `PGT00.crgb` with 423 × 55 buttons at x 189, `PGT01`
+//!   (start), `PGT02` (load) and `PGT03` (back), `PGT0nA` under the
+//!   pointer. Load is there only when a save exists (`0x437c10`); the
+//!   buttons stand 62 pixels apart from y 326 (three) or 357 (two). The
+//!   hit areas are the buttons' rectangles (`0x4236e0`). No sounds. The
+//!   first showing (`how` 0) comes in through pattern wipe `0x215`
+//!   (kind 2, speed 2) and waits 500 ms; later ones cross-fade (1, 0, 1).
+//! * **Staff room** (`sys 7a`, [`staff`]) and the after-story's
+//!   **switches** (`sys 7c`, [`switches`]).
 //!
-//! Both: the hit map is the pictures' drawn pixels (`0x423910`, the later
-//! entry winning); entering an entry plays `SE005`. Up (or the wheel up)
-//! and Down move the pointer to the entry before or after the last one
-//! under it, round the ends, with `SE005`; a click or Enter takes the
-//! entry under the pointer, with `SE003` (`SE004` for the start menu's
-//! quit). With the INI's `MouseMove` the pointer starts on the first
-//! entry. Picking leaves the menu on the screen until the script draws
-//! again.
+//! The start and greeting menus: the hit map is the pictures' drawn
+//! pixels (`0x423910`, the later entry winning); entering an entry plays
+//! `SE005`. Up (or the wheel up) and Down move the pointer to the entry
+//! before or after the last one under it, round the ends, with `SE005`; a
+//! click or Enter takes the entry under the pointer, with `SE003`
+//! (`SE004` for the start menu's quit). With the INI's `MouseMove` the
+//! pointer starts on the first entry. Picking leaves the menu on the
+//! screen until the script draws again; so do the other screens.
+
+pub mod staff;
+pub mod switches;
 
 use std::sync::Arc;
 
@@ -31,6 +44,8 @@ use vnr_adv2::assets::Assets;
 use vnr_core::{Canvas, Sprite};
 
 use crate::window::Piece;
+use staff::StaffMenu;
+use switches::SwitchMenu;
 
 /// The screen's size.
 const SCREEN: (usize, usize) = (800, 600);
@@ -49,8 +64,32 @@ pub const AFTER_STORY_FLAG: u16 = 0x118;
 /// The start menu's entry that needs [`AFTER_STORY_FLAG`].
 const AFTER_STORY: i32 = 4;
 
-/// The transition the start menu comes in with (kind, mode, speed).
-pub const START_TRANSITION: (i32, i32, i32) = (1, 0, 1);
+/// The cross-fade most screens come in with (kind, mode, speed).
+pub const FADE_IN: (i32, i32, i32) = (1, 0, 1);
+/// The side-story title's first showing (`0x43fee0`).
+pub const SIDE_TITLE_FIRST: (i32, i32, i32) = (2, 0x215, 2);
+/// The wait after it (`0x43f770(500)`).
+const SIDE_TITLE_WAIT_MS: u64 = 500;
+/// The side-story title's buttons: left edge, size, distance between
+/// them, top with three and with two.
+const SIDE_X: i32 = 0xbd;
+const SIDE_SIZE: (i32, i32) = (0x1a7, 0x37);
+const SIDE_STEP: i32 = 0x3e;
+const SIDE_TOP: (i32, i32) = (0x146, 0x165);
+
+/// What a screen asks of the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cue {
+    Sound(&'static str),
+    /// The screen looks different: draw it again.
+    Redraw,
+    /// The screen changed to a new picture that comes in with a quick
+    /// cross-fade (`0x413c00` kind 1, mode 0, speed 0); the screen waits
+    /// for it before its next step.
+    Fade,
+    /// The screen is done; the answer for the script.
+    Answer(i32),
+}
 
 /// One entry of a menu.
 #[derive(Clone)]
@@ -73,11 +112,20 @@ struct Previews {
     rest: usize,
 }
 
+/// Which of the menus of pictures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Start,
+    Greeting,
+    SideTitle,
+}
+
 /// A menu of pictures.
 #[derive(Clone)]
 pub struct PictureMenu {
-    /// The whole screen at rest (the start menu); without it the entries
-    /// are drawn over the game's picture.
+    kind: Kind,
+    /// The whole screen at rest; without it the entries are drawn over
+    /// the game's picture.
     base: Option<Canvas>,
     entries: Vec<Entry>,
     /// Index + 1 of the entry at each pixel, 0 for none.
@@ -89,8 +137,6 @@ pub struct PictureMenu {
     last: Option<usize>,
     /// The picture on the big screen, once an entry changed it.
     preview: Option<usize>,
-    /// Whether this is the start menu (its quit has its own sound).
-    start: bool,
 }
 
 impl PictureMenu {
@@ -157,7 +203,7 @@ impl PictureMenu {
                 normal.draw_on(&mut base);
             }
         }
-        Self::new(Some(base), entries, previews, true)
+        Self::new(Kind::Start, Some(base), entries, previews)
     }
 
     /// The two entries after the greeting.
@@ -171,14 +217,61 @@ impl PictureMenu {
                 preview: None,
             })
             .collect();
-        Self::new(None, entries, None, false)
+        Self::new(Kind::Greeting, None, entries, None)
+    }
+
+    /// The side story's title; `saves` offers loading.
+    pub fn side_title(assets: &mut Assets, saves: bool) -> Self {
+        let (values, top): (&[i32], i32) = if saves {
+            (&[1, 2, 3], SIDE_TOP.0)
+        } else {
+            (&[1, 3], SIDE_TOP.1)
+        };
+        let mut base = Canvas::new(SCREEN.0 as u32, SCREEN.1 as u32);
+        if let Some(background) = assets.picture("PGT00", &["crgb"]) {
+            base.draw(&background, 0, 0, 255);
+        }
+        let mut button = |name: String, y: i32| {
+            (assets.picture(&name, &["img"])).map(|sprite| Piece {
+                sprite,
+                x: SIDE_X,
+                y,
+            })
+        };
+        let entries: Vec<_> = (values.iter().enumerate())
+            .map(|(i, &value)| {
+                let y = top + i as i32 * SIDE_STEP;
+                Entry {
+                    value,
+                    normal: button(format!("PGT{value:02}"), y),
+                    hover: button(format!("PGT{value:02}A"), y),
+                    preview: None,
+                }
+            })
+            .collect();
+        for entry in &entries {
+            if let Some(normal) = &entry.normal {
+                normal.draw_on(&mut base);
+            }
+        }
+        let mut menu = Self::new(Kind::SideTitle, Some(base), entries, None);
+        // The hit areas are the rectangles, drawn or not.
+        menu.map.fill(0);
+        for i in 0..values.len() {
+            let y = top + i as i32 * SIDE_STEP;
+            for row in y..y + SIDE_SIZE.1 {
+                let start = row as usize * SCREEN.0 + SIDE_X as usize;
+                menu.map[start..start + SIDE_SIZE.0 as usize].fill(i as u8 + 1);
+            }
+        }
+        menu
     }
 
     fn new(
+        kind: Kind,
         base: Option<Canvas>,
         entries: Vec<Entry>,
         previews: Option<Previews>,
-        start: bool,
     ) -> Self {
         let mut map = vec![0u8; SCREEN.0 * SCREEN.1];
         for (i, entry) in entries.iter().enumerate() {
@@ -187,6 +280,7 @@ impl PictureMenu {
             }
         }
         Self {
+            kind,
             base,
             entries,
             map,
@@ -194,13 +288,12 @@ impl PictureMenu {
             hover: None,
             last: None,
             preview: None,
-            start,
         }
     }
 
     /// Whether this is the start menu.
     pub fn is_start_menu(&self) -> bool {
-        self.start
+        self.kind == Kind::Start
     }
 
     pub fn len(&self) -> usize {
@@ -226,13 +319,7 @@ impl PictureMenu {
 
     /// The entry at `(x, y)`.
     pub fn at(&self, x: i32, y: i32) -> Option<usize> {
-        if x < 0 || y < 0 || x >= SCREEN.0 as i32 || y >= SCREEN.1 as i32 {
-            return None;
-        }
-        match self.map[y as usize * SCREEN.0 + x as usize] {
-            0 => None,
-            n => Some(usize::from(n) - 1),
-        }
+        at(&self.map, x, y).map(|n| n - 1)
     }
 
     /// The pointer is at `(x, y)`; whether the entry under it changed to
@@ -274,12 +361,17 @@ impl PictureMenu {
         hover.is_some()
     }
 
+    /// The sound of entering an entry and of the keys.
+    pub fn move_sound(&self) -> Option<&'static str> {
+        (self.kind != Kind::SideTitle).then_some(SOUND_MOVE)
+    }
+
     /// The sound of picking entry `i`.
-    pub fn pick_sound(&self, i: usize) -> &'static str {
-        if self.start && self.entries[i].value == QUIT {
-            SOUND_QUIT
-        } else {
-            SOUND_PICK
+    pub fn pick_sound(&self, i: usize) -> Option<&'static str> {
+        match self.kind {
+            Kind::SideTitle => None,
+            Kind::Start if self.entries[i].value == QUIT => Some(SOUND_QUIT),
+            _ => Some(SOUND_PICK),
         }
     }
 
@@ -306,12 +398,46 @@ impl PictureMenu {
             hover.draw_on(canvas);
         }
     }
+
+    fn react_point(&mut self, x: i32, y: i32) -> Vec<Cue> {
+        let before = self.hover;
+        let entered = self.point(x, y);
+        let mut cues = Vec::new();
+        if entered && let Some(sound) = self.move_sound() {
+            cues.push(Cue::Sound(sound));
+        }
+        if self.hover != before {
+            cues.push(Cue::Redraw);
+        }
+        cues
+    }
+
+    fn react_step(&mut self, direction: i32) -> Vec<Cue> {
+        self.step(direction);
+        let mut cues = vec![Cue::Redraw];
+        cues.extend(self.move_sound().map(Cue::Sound));
+        cues
+    }
+
+    fn react_pick(&mut self, at: Option<(i32, i32)>) -> Vec<Cue> {
+        let picked = match at {
+            Some((x, y)) => self.at(x, y),
+            None => self.hover,
+        };
+        let Some(i) = picked else {
+            return Vec::new();
+        };
+        let mut cues: Vec<_> = self.pick_sound(i).map(Cue::Sound).into_iter().collect();
+        cues.push(Cue::Answer(self.value(i)));
+        cues
+    }
 }
 
 impl std::fmt::Debug for PictureMenu {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let values: Vec<i32> = self.entries.iter().map(|e| e.value).collect();
         (f.debug_struct("PictureMenu"))
+            .field("kind", &self.kind)
             .field("values", &values)
             .field("hover", &self.hover)
             .field("preview", &self.preview)
@@ -324,10 +450,179 @@ impl std::fmt::Debug for PictureMenu {
 impl PartialEq for PictureMenu {
     fn eq(&self, other: &Self) -> bool {
         let values = |m: &Self| m.entries.iter().map(|e| e.value).collect::<Vec<_>>();
-        self.start == other.start
+        self.kind == other.kind
             && self.hover == other.hover
             && self.preview == other.preview
             && values(self) == values(other)
+    }
+}
+
+/// The screens of the game the session shows.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Kinds {
+    Menu(PictureMenu),
+    Staff(StaffMenu),
+    Switches(SwitchMenu),
+}
+
+/// One of the game's screens, with the wait after it came in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OwnScreen {
+    pub kind: Kinds,
+    /// How long input waits once the screen came in.
+    hold_ms: u64,
+    /// When input is taken, from the first tick.
+    ready_at: Option<u64>,
+    now: u64,
+}
+
+impl OwnScreen {
+    pub fn new(kind: Kinds) -> Self {
+        let hold_ms = match &kind {
+            Kinds::Menu(m) if m.kind == Kind::SideTitle => SIDE_TITLE_WAIT_MS,
+            _ => 0,
+        };
+        Self {
+            kind,
+            hold_ms,
+            ready_at: None,
+            now: 0,
+        }
+    }
+
+    /// The side story's title: its first showing waits after coming in.
+    pub fn side_title(menu: PictureMenu, first: bool) -> Self {
+        let mut screen = Self::new(Kinds::Menu(menu));
+        if !first {
+            screen.hold_ms = 0;
+        }
+        screen
+    }
+
+    /// The menu of pictures, if it is one.
+    pub fn menu(&self) -> Option<&PictureMenu> {
+        match &self.kind {
+            Kinds::Menu(m) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub fn is_start_menu(&self) -> bool {
+        self.menu().is_some_and(PictureMenu::is_start_menu)
+    }
+
+    /// Whether input waits: the screen still settles or plays its own
+    /// steps.
+    pub fn busy(&self) -> bool {
+        self.ready_at.is_none_or(|at| self.now < at)
+            || match &self.kind {
+                Kinds::Menu(_) => false,
+                Kinds::Staff(s) => s.busy(),
+                Kinds::Switches(s) => s.busy(),
+            }
+    }
+
+    /// The time is `now` (ms) and no transition runs.
+    pub fn tick(&mut self, now: u64) -> Vec<Cue> {
+        self.now = now;
+        let ready = *self.ready_at.get_or_insert(now + self.hold_ms);
+        if now < ready {
+            return Vec::new();
+        }
+        match &mut self.kind {
+            Kinds::Menu(_) => Vec::new(),
+            Kinds::Staff(s) => s.tick(now),
+            Kinds::Switches(s) => s.tick(now),
+        }
+    }
+
+    /// The pointer moved to `(x, y)`.
+    pub fn point(&mut self, x: i32, y: i32) -> Vec<Cue> {
+        match &mut self.kind {
+            Kinds::Menu(m) => m.react_point(x, y),
+            Kinds::Staff(s) => s.point(x, y),
+            Kinds::Switches(s) => s.point(x, y),
+        }
+    }
+
+    /// Up (`-1`, or the wheel up) or Down (`1`).
+    pub fn step(&mut self, direction: i32) -> Vec<Cue> {
+        match &mut self.kind {
+            Kinds::Menu(m) => m.react_step(direction),
+            Kinds::Staff(s) => s.step(direction),
+            Kinds::Switches(s) => s.step(direction),
+        }
+    }
+
+    /// Left (`-1`) or Right (`1`).
+    pub fn side(&mut self, direction: i32) -> Vec<Cue> {
+        match &mut self.kind {
+            Kinds::Menu(_) => Vec::new(),
+            Kinds::Staff(s) => s.side(direction),
+            Kinds::Switches(s) => s.side(),
+        }
+    }
+
+    /// Escape.
+    pub fn cancel(&mut self) -> Vec<Cue> {
+        match &mut self.kind {
+            Kinds::Staff(s) => s.cancel(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// A click at `at`, or Enter (`None`) on the entry under the pointer.
+    pub fn pick(&mut self, at: Option<(i32, i32)>) -> Vec<Cue> {
+        match &mut self.kind {
+            Kinds::Menu(m) => m.react_pick(at),
+            Kinds::Staff(s) => s.pick(at),
+            Kinds::Switches(s) => s.pick(at),
+        }
+    }
+
+    /// With the INI's `MouseMove`: the pointer starts on the screen's
+    /// first entry (the staff room's selected category).
+    pub fn pointer_to_first(&mut self) -> Vec<Cue> {
+        match &mut self.kind {
+            Kinds::Menu(m) if m.is_empty() => Vec::new(),
+            Kinds::Menu(m) if m.kind == Kind::SideTitle => {
+                m.step(1);
+                vec![Cue::Redraw]
+            }
+            Kinds::Menu(m) => m.react_step(1),
+            Kinds::Staff(s) => s.pointer_to_selected(),
+            Kinds::Switches(s) => s.step(1),
+        }
+    }
+
+    pub fn draw(&self, canvas: &mut Canvas) {
+        match &self.kind {
+            Kinds::Menu(m) => m.draw(canvas),
+            Kinds::Staff(s) => s.draw(canvas),
+            Kinds::Switches(s) => s.draw(canvas),
+        }
+    }
+
+    /// Where a click moves the screen on: the first entry, the staff
+    /// room's first category, the switches' end.
+    #[cfg(test)]
+    pub fn onward(&self) -> Option<(i32, i32)> {
+        match &self.kind {
+            Kinds::Menu(m) => m.centre(0),
+            Kinds::Staff(s) => s.centre(1),
+            Kinds::Switches(s) => s.centre(switches::DONE),
+        }
+    }
+}
+
+/// The value of `map` at `(x, y)`, 0 meaning none.
+fn at(map: &[u8], x: i32, y: i32) -> Option<usize> {
+    if x < 0 || y < 0 || x >= SCREEN.0 as i32 || y >= SCREEN.1 as i32 {
+        return None;
+    }
+    match map[y as usize * SCREEN.0 + x as usize] {
+        0 => None,
+        n => Some(usize::from(n)),
     }
 }
 
@@ -346,6 +641,12 @@ fn mark(map: &mut [u8], piece: &Piece, id: u8) {
     }
 }
 
+/// The centre of `piece`'s rectangle (`0x423ad0`).
+fn centre(piece: &Piece) -> (i32, i32) {
+    let (w, h) = (piece.sprite.width as i32, piece.sprite.height as i32);
+    (piece.x + w / 2, piece.y + h / 2)
+}
+
 /// A rectangle of `canvas`, opaque.
 fn crop(canvas: &Canvas, x: i32, y: i32, w: u32, h: u32) -> Sprite {
     let stride = canvas.width() as usize * 4;
@@ -360,11 +661,20 @@ fn crop(canvas: &Canvas, x: i32, y: i32, w: u32, h: u32) -> Sprite {
     Sprite::from_rgba(w, h, pixels)
 }
 
+/// A full-screen picture on a canvas of the screen's size.
+fn canvas_of(picture: Option<&Arc<Sprite>>) -> Canvas {
+    let mut canvas = Canvas::new(SCREEN.0 as u32, SCREEN.1 as u32);
+    if let Some(picture) = picture {
+        canvas.draw(picture, 0, 0, 255);
+    }
+    canvas
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn menu(values: &[i32]) -> PictureMenu {
+    fn menu(kind: Kind, values: &[i32]) -> PictureMenu {
         let entries = values
             .iter()
             .map(|&value| Entry {
@@ -374,12 +684,12 @@ mod tests {
                 preview: None,
             })
             .collect();
-        PictureMenu::new(None, entries, None, true)
+        PictureMenu::new(kind, None, entries, None)
     }
 
     #[test]
     fn keys_go_round_from_the_last_entry() {
-        let mut m = menu(&[1, 2, 3, 5, 6, 7, 8]);
+        let mut m = menu(Kind::Start, &[1, 2, 3, 5, 6, 7, 8]);
         // Up with no entry before goes to the end, Down to the start.
         m.step(-1);
         assert_eq!(m.hover, Some(6));
@@ -397,8 +707,22 @@ mod tests {
 
     #[test]
     fn quit_has_its_own_sound() {
-        let m = menu(&[1, 8]);
-        assert_eq!(m.pick_sound(0), SOUND_PICK);
-        assert_eq!(m.pick_sound(1), SOUND_QUIT);
+        let m = menu(Kind::Start, &[1, 8]);
+        assert_eq!(m.pick_sound(0), Some(SOUND_PICK));
+        assert_eq!(m.pick_sound(1), Some(SOUND_QUIT));
+        let title = menu(Kind::SideTitle, &[1, 3]);
+        assert_eq!((title.pick_sound(0), title.move_sound()), (None, None));
+    }
+
+    #[test]
+    fn the_side_title_waits_after_its_first_showing() {
+        let mut first = OwnScreen::side_title(menu(Kind::SideTitle, &[1, 3]), true);
+        first.tick(1000);
+        assert!(first.busy());
+        first.tick(1000 + SIDE_TITLE_WAIT_MS);
+        assert!(!first.busy());
+        let mut later = OwnScreen::side_title(menu(Kind::SideTitle, &[1, 3]), false);
+        later.tick(1000);
+        assert!(!later.busy());
     }
 }

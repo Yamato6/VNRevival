@@ -66,6 +66,7 @@ use vnr_adv2::pc;
 use vnr_adv2::system::{ChosenOptions, ReadMessages};
 use vnr_adv2::transition::{self, Effect, Transition};
 use vnr_core::midi::Song;
+use vnr_core::saves::Slots;
 use vnr_core::ui::Surface;
 use vnr_core::{
     BackendError, Canvas, Color, Ducking, Font, FontChoice, FontFamily, Frame, GameOption,
@@ -78,7 +79,9 @@ use crate::game::{Game, Pause, Request, Screen};
 use crate::options::GameOptions;
 use crate::roll::{self, Cue, Roll};
 use crate::sanm::SanmPlayer;
-use crate::screens::{self, PictureMenu};
+use crate::screens::staff::StaffMenu;
+use crate::screens::switches::SwitchMenu;
+use crate::screens::{self, Kinds, OwnScreen, PictureMenu};
 use crate::stage::{Audio, Label, Popup, PopupPlay, Scene};
 use crate::window::{Button, Geometry, Look, Message, Skin, State};
 
@@ -117,8 +120,8 @@ enum Mode {
     Message(Box<Message>),
     /// A choice (`sys 07`, `sys 09`).
     Choice(Box<Choice>),
-    /// One of the game's menus of pictures.
-    Screen(Box<PictureMenu>),
+    /// One of the game's own screens.
+    Screen(Box<OwnScreen>),
     /// One of the menus; the answer is the picked entry's values.
     Menu {
         entries: Vec<(String, Vec<i32>)>,
@@ -211,6 +214,9 @@ pub struct Play {
     /// The picture shows a menu picked from, not the scene: the next
     /// request draws the scene again.
     stale: bool,
+    /// The staff room's page of each category, kept while the game runs
+    /// (`0xe30a3c`).
+    staff_pages: [i32; 8],
 }
 
 impl Play {
@@ -273,6 +279,7 @@ impl Play {
             window_hover: None,
             window_glyphs: Geometry::START,
             stale: false,
+            staff_pages: [0; 8],
         })
     }
 
@@ -801,6 +808,38 @@ impl Play {
                 screen: Screen::StartMenu { current },
                 ..
             } => self.open_start_menu(current, old),
+            Request::Screen {
+                screen: Screen::Title { how },
+                ..
+            } => {
+                let saves = (self.data_dir.as_ref()).is_some_and(|dir| {
+                    (Slots::new(dir.clone()).summaries().iter()).any(Option::is_some)
+                });
+                let menu = PictureMenu::side_title(self.game.engine.assets(), saves);
+                let (kind, mode, speed) = if how == 0 {
+                    screens::SIDE_TITLE_FIRST
+                } else {
+                    screens::FADE_IN
+                };
+                let screen = OwnScreen::side_title(menu, how == 0);
+                self.open_screen(screen, old, Some((kind, mode, speed)))
+            }
+            Request::Screen {
+                screen: Screen::CategoryMenu { current },
+                ..
+            } => {
+                let menu = StaffMenu::new(self.game.engine.assets(), current, self.staff_pages);
+                let screen = OwnScreen::new(Kinds::Staff(menu));
+                self.open_screen(screen, old, Some(screens::FADE_IN))
+            }
+            Request::Screen {
+                screen: Screen::ToggleMenu { .. },
+                ..
+            } => {
+                let menu = SwitchMenu::new(self.game.engine.assets());
+                let screen = OwnScreen::new(Kinds::Switches(menu));
+                self.open_screen(screen, old, Some(screens::FADE_IN))
+            }
             Request::Screen { screen, .. } => match menu(&screen) {
                 Menu::Ask(entries) => Mode::Menu {
                     entries,
@@ -836,26 +875,40 @@ impl Play {
     fn open_start_menu(&mut self, current: i32, old: Canvas) -> Mode {
         let open = self.game.engine.flag(screens::AFTER_STORY_FLAG) != 0;
         let assets = self.game.engine.assets();
-        let mut menu = if current == 0 {
-            PictureMenu::start_menu(assets, open)
+        let (menu, transition) = if current == 0 {
+            let menu = PictureMenu::start_menu(assets, open);
+            (menu, Some(screens::FADE_IN))
         } else {
-            PictureMenu::greeting(assets)
+            (PictureMenu::greeting(assets), None)
         };
+        self.open_screen(OwnScreen::new(Kinds::Menu(menu)), old, transition)
+    }
+
+    /// Shows one of the game's screens, coming in through `transition`.
+    /// All end auto mode (`FUN_00424cb0`).
+    fn open_screen(
+        &mut self,
+        mut screen: OwnScreen,
+        old: Canvas,
+        transition: Option<(i32, i32, i32)>,
+    ) -> Mode {
         // `MouseMove` (`0x153ca4e`): the pointer starts on the first entry,
         // which sounds as the pointer entering it does.
-        if self.settings.int("MouseMove").is_some_and(|v| v != 0) && !menu.is_empty() {
-            menu.step(1);
-            self.play_sound(screens::SOUND_MOVE);
+        if self.settings.int("MouseMove").is_some_and(|v| v != 0) {
+            for cue in screen.pointer_to_first() {
+                if let screens::Cue::Sound(sound) = cue {
+                    self.play_sound(sound);
+                }
+            }
         }
         if self.auto {
             self.event = Some(SessionEvent::ToggleAuto);
         }
-        menu.draw(&mut self.canvas);
-        if menu.is_start_menu() {
-            let (kind, mode, speed) = screens::START_TRANSITION;
+        screen.draw(&mut self.canvas);
+        if let Some((kind, mode, speed)) = transition {
             self.start_transition(old, kind, mode, speed);
         }
-        Mode::Screen(Box::new(menu))
+        Mode::Screen(Box::new(screen))
     }
 
     fn play_sound(&mut self, name: &str) {
@@ -927,6 +980,8 @@ impl Play {
         let mut click = None;
         let mut moved: i32 = 0;
         let mut wheel: i32 = 0;
+        let mut side: i32 = 0;
+        let mut cancel = false;
         for event in frame.input {
             match *event {
                 InputEvent::Wheel(steps) => wheel += steps,
@@ -962,6 +1017,9 @@ impl Play {
                 InputEvent::KeyUp(Key::Control) => self.game.engine.hold_skip(false),
                 InputEvent::KeyDown(Key::Up) => moved -= 1,
                 InputEvent::KeyDown(Key::Down) => moved += 1,
+                InputEvent::KeyDown(Key::Left) => side -= 1,
+                InputEvent::KeyDown(Key::Right) => side += 1,
+                InputEvent::KeyDown(Key::Escape) => cancel = true,
                 _ => {}
             }
         }
@@ -986,6 +1044,7 @@ impl Play {
         let mut picked_choice = None;
         let mut sounds = Vec::new();
         let mut redraw = false;
+        let mut cues = Vec::new();
         let entering = (self.transition.as_ref()).is_some_and(|t| !t.done(frame.number));
         match &mut self.mode {
             Mode::Message(m) => {
@@ -1047,27 +1106,25 @@ impl Play {
             }
             // Not while it comes in: the transition runs first.
             Mode::Screen(_) if entering => {}
-            Mode::Screen(menu) => {
-                let before = menu.hover;
-                if let Some((x, y)) = pointer
-                    && menu.point(x, y)
-                {
-                    sounds.push(screens::SOUND_MOVE);
-                }
-                let steps = moved - wheel;
-                if steps != 0 {
-                    menu.step(steps.signum());
-                    sounds.push(screens::SOUND_MOVE);
-                }
-                redraw = menu.hover != before;
-                let picked = match click {
-                    Some((x, y)) => menu.at(x, y),
-                    None if advance => menu.hover,
-                    None => None,
-                };
-                if let Some(i) = picked {
-                    sounds.push(menu.pick_sound(i));
-                    answer = Some(vec![menu.value(i)]);
+            Mode::Screen(screen) => {
+                cues = screen.tick(frame.number * 1000 / u64::from(vnr_core::FPS));
+                if !screen.busy() {
+                    if let Some((x, y)) = pointer {
+                        cues.extend(screen.point(x, y));
+                    }
+                    let steps = moved - wheel;
+                    if steps != 0 {
+                        cues.extend(screen.step(steps.signum()));
+                    }
+                    if side != 0 {
+                        cues.extend(screen.side(side.signum()));
+                    }
+                    if cancel {
+                        cues.extend(screen.cancel());
+                    }
+                    if click.is_some() || advance {
+                        cues.extend(screen.pick(click));
+                    }
                 }
             }
             Mode::Menu { entries, hover } => {
@@ -1171,17 +1228,33 @@ impl Play {
                 self.event = Some(SessionEvent::ToggleAuto);
             }
         }
+        let mut fade = false;
+        for cue in cues {
+            match cue {
+                screens::Cue::Sound(sound) => sounds.push(sound),
+                screens::Cue::Redraw => redraw = true,
+                screens::Cue::Fade => fade = true,
+                screens::Cue::Answer(value) => answer = Some(vec![value]),
+            }
+        }
         sounds.dedup();
         for sound in sounds {
             self.play_sound(sound);
         }
-        if redraw {
+        if fade {
+            let old = self.canvas.clone();
+            self.draw_scene();
+            self.start_transition(old, 1, 0, 0);
+        } else if redraw {
             self.draw_scene();
         }
         if let Some(values) = answer {
-            if matches!(self.mode, Mode::Screen(_)) {
-                // The menu stays on the screen until the script draws.
+            if let Mode::Screen(screen) = &self.mode {
+                // The screen stays until the script draws.
                 self.stale = true;
+                if let Kinds::Staff(staff) = &screen.kind {
+                    self.staff_pages = staff.pages;
+                }
             }
             self.game.answer(&values);
             self.game.engine.window_visible = false;
@@ -1308,7 +1381,6 @@ fn menu(screen: &Screen) -> Menu {
         )
     };
     match screen {
-        Screen::Title { .. } => ask(&[("Start", 1), ("Back", 3)]),
         Screen::QuizTitle { .. } => ask(&[("Start", 1), ("Leave", 3)]),
         Screen::QuizOpponents { mask, .. } => Menu::Ask(
             (1..=9)
@@ -1325,8 +1397,6 @@ fn menu(screen: &Screen) -> Menu {
             Menu::Answer(vec![1])
         }
         Screen::TypingRound { gauges, .. } => Menu::Answer(vec![1, gauges.0, gauges.1]),
-        Screen::CategoryMenu { .. } => Menu::Answer(vec![0]),
-        Screen::ToggleMenu { mask } => Menu::Answer(vec![*mask]),
         _ => Menu::Answer(Vec::new()),
     }
 }
@@ -1722,7 +1792,10 @@ mod tests {
         let menu = |p: &Play| matches!(p.mode, Mode::Screen(_));
         n = play_until(&mut play, &mixer, &mut canvas, n, 20_000, (0, 0), menu);
         shoot(&canvas, "greeting-menu");
-        let Mode::Screen(menu) = &play.mode else {
+        let Some(menu) = (match &play.mode {
+            Mode::Screen(s) => s.menu(),
+            _ => None,
+        }) else {
             unreachable!()
         };
         assert!(!play.at_title());
@@ -1737,7 +1810,10 @@ mod tests {
         n = play_until(&mut play, &mixer, &mut canvas, n, 2000, at, start_menu);
         shoot(&canvas, "start-menu");
         assert!(play.at_title());
-        let Mode::Screen(menu) = &play.mode else {
+        let Some(menu) = (match &play.mode {
+            Mode::Screen(s) => s.menu(),
+            _ => None,
+        }) else {
             unreachable!()
         };
         assert_eq!(menu.len(), 7);
@@ -1756,7 +1832,9 @@ mod tests {
         };
         play.update(&mut frame);
         shoot(&canvas, "start-menu-quiz");
-        assert!(matches!(&play.mode, Mode::Screen(m) if m.hover == Some(1)));
+        assert!(
+            matches!(&play.mode, Mode::Screen(m) if m.menu().is_some_and(|m| m.hover == Some(1)))
+        );
         assert_ne!(canvas.pixel(400, 200), before);
         for sound in [
             screens::SOUND_MOVE,
@@ -1961,7 +2039,8 @@ mod tests {
                 && matches!(p.mode, Mode::Message(_))
                 && p.shown.scene.sanm.as_ref().is_some_and(|s| s.writes[1] > 0)
         };
-        let n = play_until(&mut play, &mixer, &mut canvas, 0, 5000, (400, 300), going);
+        // The switches first: the click takes their end (`basel07`).
+        let n = play_until(&mut play, &mixer, &mut canvas, 0, 5000, (398, 418), going);
         assert!(play.shown.sanm.is_some(), "no scene buffer");
         let before = play.canvas.rgba().to_vec();
         let mut changes = 0;
@@ -1998,8 +2077,9 @@ mod tests {
         shoot(&play.canvas, "oden-stall-panel");
     }
 
-    /// The side story starts from its title through transitions, with
-    /// music playing (needs `PBOX_GAME_DIR`).
+    /// The side story starts from its title (start and back, with no
+    /// save) through transitions, with music playing (needs
+    /// `PBOX_GAME_DIR`).
     #[test]
     fn plays_the_side_story() {
         let Some(dir) = std::env::var_os("PBOX_GAME_DIR") else {
@@ -2015,21 +2095,27 @@ mod tests {
         play.start(Start::NewGame).unwrap();
         let mixer = Mixer::new(CHANNELS);
         let mut canvas = Canvas::new(WIDTH, HEIGHT);
-        let title =
-            |p: &Play| matches!(&p.mode, Mode::Menu { entries, .. } if entries[0].0 == "Start");
+        let title = |p: &Play| {
+            matches!(&p.mode, Mode::Screen(s) if s.menu().is_some())
+                && p.transition.as_ref().is_none_or(|t| t.done(p.frame))
+        };
         let mut n = play_until(&mut play, &mixer, &mut canvas, 0, 3000, (0, 0), title);
         shoot(&canvas, "side-story-title");
-        let (x, y, ..) = entry_rect(0, 2, play.line());
-        let fading = |p: &Play| p.transition.is_some();
-        n = play_until(
-            &mut play,
-            &mixer,
-            &mut canvas,
-            n,
-            3000,
-            (x + 20, y + 5),
-            fading,
-        );
+        let Some(menu) = (match &play.mode {
+            Mode::Screen(s) => s.menu(),
+            _ => None,
+        }) else {
+            unreachable!()
+        };
+        assert_eq!((menu.len(), menu.value(1)), (2, 3));
+        // `PGT01` at (189, 357), 423 × 55.
+        let start = menu.centre(0).unwrap();
+        assert_eq!(start, (189 + 211, 357 + 27));
+        let fading = |p: &Play| {
+            !matches!(p.mode, Mode::Screen(_))
+                && p.transition.as_ref().is_some_and(|t| !t.done(p.frame))
+        };
+        n = play_until(&mut play, &mixer, &mut canvas, n, 3000, start, fading);
         let message = |p: &Play| matches!(&p.mode, Mode::Message(m) if m.at_end());
         play_until(&mut play, &mixer, &mut canvas, n, 3000, (0, 0), message);
         shoot(&canvas, "side-story");
@@ -2049,6 +2135,174 @@ mod tests {
         assert!(play.hidden && matches!(play.mode, Mode::Message(_)));
         assert!(mixer.is_playing(CHANNEL_MUSIC));
         assert!(lit(&canvas) > 20_000, "only {} lit pixels", lit(&canvas));
+    }
+
+    /// Plays one frame with `input`.
+    fn feed(
+        play: &mut Play,
+        mixer: &Mixer,
+        canvas: &mut Canvas,
+        number: u64,
+        input: &[InputEvent],
+    ) {
+        let mut frame = Frame {
+            number,
+            input,
+            canvas,
+            mixer,
+        };
+        play.update(&mut frame);
+    }
+
+    /// The staff room: Right turns the first category's page after the
+    /// arrow lit for a while, `STAFSY` opens it, and the room comes back
+    /// on that page (needs `PBOX_GAME_DIR`).
+    #[test]
+    fn the_staff_room_turns_pages() {
+        let Some(dir) = std::env::var_os("PBOX_GAME_DIR") else {
+            eprintln!("PBOX_GAME_DIR not set, skipping");
+            return;
+        };
+        let Ok(mut play) = Play::new(Path::new(&dir), String::new(), Some("staff"), None) else {
+            eprintln!("no font, skipping");
+            return;
+        };
+        play.start(Start::NewGame).unwrap();
+        let mixer = Mixer::new(CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        let room = |p: &Play| {
+            matches!(&p.mode, Mode::Screen(s) if matches!(s.kind, Kinds::Staff(_)))
+                && p.transition.as_ref().is_none_or(|t| t.done(p.frame))
+        };
+        let mut n = play_until(&mut play, &mixer, &mut canvas, 0, 3000, (0, 0), room);
+        shoot(&canvas, "staff-room");
+        let page = |c: &Canvas| (c.pixel(460, 200), c.pixel(460, 300), c.pixel(400, 120));
+        let first = page(&canvas);
+        // The script's 100: category 1 lit (`STAF1M`'s mark).
+        assert_ne!(
+            canvas.pixel(80, 113),
+            screens_room_pixel(&mut play, 80, 113)
+        );
+        feed(
+            &mut play,
+            &mixer,
+            &mut canvas,
+            n,
+            &[InputEvent::KeyDown(Key::Right)],
+        );
+        let staff = |p: &Play| match &p.mode {
+            Mode::Screen(s) => match &s.kind {
+                Kinds::Staff(staff) => Some((staff.pages, s.busy())),
+                _ => None,
+            },
+            _ => None,
+        };
+        assert_eq!(staff(&play).map(|(p, busy)| (p[1], busy)), Some((1, true)));
+        for number in n + 1..n + 30 {
+            feed(&mut play, &mixer, &mut canvas, number, &[]);
+        }
+        n += 30;
+        assert_eq!(staff(&play).map(|(_, busy)| busy), Some(false));
+        shoot(&canvas, "staff-room-page");
+        let turned = page(&canvas);
+        assert_ne!(turned, first);
+        // `STAFSY` opens the page: 101.
+        feed(&mut play, &mixer, &mut canvas, n, &[click_at(724, 342)]);
+        assert!(!matches!(play.mode, Mode::Screen(_)), "{:?}", play.mode);
+        assert_eq!(play.staff_pages[1], 1);
+        play_until(
+            &mut play,
+            &mixer,
+            &mut canvas,
+            n + 1,
+            3000,
+            (400, 300),
+            room,
+        );
+        assert_eq!(staff(&play).map(|(p, _)| p[1]), Some(1));
+        assert_eq!(page(&canvas), turned);
+    }
+
+    /// `STAF.crgb`'s pixel at `(x, y)`.
+    fn screens_room_pixel(play: &mut Play, x: u32, y: u32) -> vnr_core::Color {
+        let room = play
+            .game
+            .engine
+            .assets()
+            .picture("STAF", &["crgb"])
+            .unwrap();
+        let i = (y * room.width + x) as usize * 4;
+        let p = &room.pixels[i..i + 4];
+        vnr_core::Color::rgb(p[0], p[1], p[2])
+    }
+
+    /// The after-story's switches: two turned on come to the script as
+    /// bits, after the curtain scene (needs `PBOX_GAME_DIR`).
+    #[test]
+    fn the_switches_reach_the_script() {
+        let Some(dir) = std::env::var_os("PBOX_GAME_DIR") else {
+            eprintln!("PBOX_GAME_DIR not set, skipping");
+            return;
+        };
+        let Ok(mut play) = Play::new(Path::new(&dir), String::new(), Some("afterpm1"), None) else {
+            eprintln!("no font, skipping");
+            return;
+        };
+        play.start(Start::NewGame).unwrap();
+        let mixer = Mixer::new(CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        let switches = |p: &Play| {
+            matches!(&p.mode, Mode::Screen(s) if matches!(s.kind, Kinds::Switches(_)))
+                && p.transition.as_ref().is_none_or(|t| t.done(p.frame))
+        };
+        let mut n = play_until(&mut play, &mixer, &mut canvas, 0, 3000, (0, 0), switches);
+        shoot(&canvas, "switches");
+        let centre = |p: &Play, i| match &p.mode {
+            Mode::Screen(s) => match &s.kind {
+                Kinds::Switches(m) => m.centre(i).unwrap(),
+                _ => unreachable!(),
+            },
+            _ => unreachable!(),
+        };
+        let off = canvas.pixel(centre(&play, 0).0 as u32 - 60, centre(&play, 0).1 as u32);
+        for i in [0, 2] {
+            let (x, y) = centre(&play, i);
+            feed(&mut play, &mixer, &mut canvas, n, &[click_at(x, y)]);
+            n += 1;
+        }
+        feed(
+            &mut play,
+            &mixer,
+            &mut canvas,
+            n,
+            &[InputEvent::MouseMove { x: 0, y: 0 }],
+        );
+        n += 1;
+        shoot(&canvas, "switches-on");
+        let (x, y) = centre(&play, 0);
+        assert_ne!(canvas.pixel(x as u32 - 60, y as u32), off);
+        let Mode::Screen(s) = &play.mode else {
+            unreachable!()
+        };
+        let Kinds::Switches(m) = &s.kind else {
+            unreachable!()
+        };
+        assert_eq!(m.mask(), 0b101);
+        let end = centre(&play, screens::switches::DONE);
+        let start = n;
+        let gone = |p: &Play| !matches!(p.mode, Mode::Screen(_));
+        n = play_until(&mut play, &mixer, &mut canvas, n, 3000, end, gone);
+        // The curtains alone take 1.8 s.
+        assert!(
+            n - start > 108,
+            "the curtain scene took {} frames",
+            n - start
+        );
+        let message = |p: &Play| matches!(p.mode, Mode::Message(_));
+        play_until(&mut play, &mixer, &mut canvas, n, 3000, (400, 300), message);
+        let mut variable = |id| play.game.vm.variable(&mut play.game.engine, id);
+        // Bit 0 → $1120, bit 2 → $1121 (afterpm1.obj).
+        assert_eq!((variable(1120), variable(1121), variable(1123)), (1, 1, 0));
     }
 
     /// Build 201's sounds are made for 22 050 Hz: the mixer gets two
@@ -2319,8 +2573,8 @@ mod tests {
                     let (x, y, ..) = entry_rect(0, entries.len(), play.line());
                     Some(click_at(x + 20, y + 5))
                 }
-                Mode::Screen(menu) if number % 20 == 19 => {
-                    menu.centre(0).map(|(x, y)| click_at(x, y))
+                Mode::Screen(screen) if number % 20 == 19 => {
+                    screen.onward().map(|(x, y)| click_at(x, y))
                 }
                 _ if number % 20 == 19 => Some(click_at(400, 100)),
                 _ => None,
