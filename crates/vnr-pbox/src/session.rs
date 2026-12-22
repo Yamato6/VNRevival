@@ -81,6 +81,7 @@ use crate::roll::{self, Cue, Roll};
 use crate::sanm::SanmPlayer;
 use crate::screens::pc::PcMenu;
 use crate::screens::quiz::QuizMenu;
+use crate::screens::quiz_round::{self, Ink, QuizRound};
 use crate::screens::staff::StaffMenu;
 use crate::screens::switches::SwitchMenu;
 use crate::screens::{self, Kinds, OwnScreen, PictureMenu};
@@ -567,8 +568,8 @@ impl Play {
 
     fn draw_scene(&mut self) {
         self.draw_scene_only();
-        if let Mode::Screen(menu) = &self.mode {
-            menu.draw(&mut self.canvas);
+        if let Mode::Screen(screen) = &self.mode {
+            draw_own_screen(&mut self.canvas, &mut self.font, &mut self.mincho, screen);
         }
     }
 
@@ -902,6 +903,14 @@ impl Play {
                 let menu = QuizMenu::options(self.game.engine.assets(), &options);
                 self.open_quiz(menu, fade == 0, old)
             }
+            Request::Screen {
+                screen: Screen::QuizRound(round),
+                ..
+            } => {
+                // Drawn at once over the scene (`0x436850`), no transition.
+                let round = QuizRound::new(self.game.engine.assets(), round);
+                self.open_screen(OwnScreen::new(Kinds::Round(Box::new(round))), old, None)
+            }
             Request::Screen { screen, .. } => match menu(&screen) {
                 Menu::Ask(entries) => Mode::Menu {
                     entries,
@@ -972,7 +981,7 @@ impl Play {
         if self.auto {
             self.event = Some(SessionEvent::ToggleAuto);
         }
-        screen.draw(&mut self.canvas);
+        draw_own_screen(&mut self.canvas, &mut self.font, &mut self.mincho, &screen);
         if let Some((kind, mode, speed)) = transition {
             self.start_transition(old, kind, mode, speed);
         }
@@ -1050,6 +1059,7 @@ impl Play {
         let mut wheel: i32 = 0;
         let mut side: i32 = 0;
         let mut cancel = false;
+        let mut number = None;
         for event in frame.input {
             match *event {
                 InputEvent::Wheel(steps) => wheel += steps,
@@ -1088,6 +1098,10 @@ impl Play {
                 InputEvent::KeyDown(Key::Left) => side -= 1,
                 InputEvent::KeyDown(Key::Right) => side += 1,
                 InputEvent::KeyDown(Key::Escape) => cancel = true,
+                // Keys 1–4 and the keypad's (the quiz's answers).
+                InputEvent::KeyDown(Key::Char(c @ '1'..='4')) => {
+                    number = c.to_digit(10).map(|n| n as usize);
+                }
                 _ => {}
             }
         }
@@ -1114,6 +1128,7 @@ impl Play {
         let mut redraw = false;
         let mut cues = Vec::new();
         let entering = (self.transition.as_ref()).is_some_and(|t| !t.done(frame.number));
+        let heard = (self.playing(CHANNEL_SOUND), self.playing(CHANNEL_VOICE));
         match &mut self.mode {
             Mode::Message(m) => {
                 let total = m.page_len();
@@ -1175,6 +1190,7 @@ impl Play {
             // Not while it comes in: the transition runs first.
             Mode::Screen(_) if entering => {}
             Mode::Screen(screen) => {
+                screen.hear(heard.0, heard.1);
                 cues = screen.tick(frame.number * 1000 / u64::from(vnr_core::FPS));
                 if !screen.busy() {
                     if let Some((x, y)) = pointer {
@@ -1189,6 +1205,9 @@ impl Play {
                     }
                     if cancel {
                         cues.extend(screen.cancel());
+                    }
+                    if let Some(n) = number {
+                        cues.extend(screen.number(n));
                     }
                     if click.is_some() || advance {
                         cues.extend(screen.pick(click));
@@ -1468,7 +1487,7 @@ enum Menu {
 }
 
 /// The entries of a screen, or its answer. The typing game's continue
-/// screen is a list; the rounds are won; the screens without an answer
+/// screen is a list; its rounds are won; the screens without an answer
 /// go by.
 fn menu(screen: &Screen) -> Menu {
     let ask = |entries: &[(&str, i32)]| {
@@ -1480,7 +1499,6 @@ fn menu(screen: &Screen) -> Menu {
     };
     match screen {
         Screen::TypingContinue { .. } => ask(&[("Yes", 1), ("No", 2)]),
-        Screen::QuizRound { .. } => Menu::Answer(vec![1]),
         Screen::TypingRound { gauges, .. } => Menu::Answer(vec![1, gauges.0, gauges.1]),
         _ => Menu::Answer(Vec::new()),
     }
@@ -1571,6 +1589,77 @@ fn draw_label(canvas: &mut Canvas, font: &mut Font, label: &Label) {
     for (i, (row, justify)) in rows.iter().enumerate() {
         let at = (x as f32 + left, y as f32 + top + i as f32 * (size + gap));
         pc::draw_row(canvas, font, at, row, justify.then_some(w as f32), style);
+    }
+}
+
+/// One of the game's screens over the scene; a quiz question also gets
+/// its text.
+fn draw_own_screen(
+    canvas: &mut Canvas,
+    gothic: &mut Font,
+    mincho: &mut Option<Font>,
+    screen: &OwnScreen,
+) {
+    screen.draw(canvas);
+    if let Kinds::Round(round) = &screen.kind {
+        draw_round_text(canvas, gothic, mincho, round);
+    }
+}
+
+/// The quiz question's text, as `0x4376b0` lays out each block: rows
+/// wrapped at its width (`0x425560`, the rows broken by the width
+/// justified), at most 20, a glyph's height and the gap apart, centred up
+/// and down as asked; a block after a label starts after the label's
+/// widest row.
+fn draw_round_text(
+    canvas: &mut Canvas,
+    gothic: &mut Font,
+    mincho: &mut Option<Font>,
+    round: &QuizRound,
+) {
+    let size = quiz_round::TEXT_SIZE as f32;
+    let step = quiz_round::TEXT_SIZE + quiz_round::LINE_GAP;
+    let texts = round.texts();
+    let mut widths = vec![0i32; texts.len()];
+    for (i, block) in texts.iter().enumerate() {
+        let (mut x, y, mut w, h) = block.rect;
+        if let Some(label) = block.after.and_then(|j| widths.get(j)) {
+            x += label;
+            w -= label + quiz_round::LABEL_GAP;
+        }
+        let font = match mincho {
+            Some(m) if block.mincho => m,
+            _ => &mut *gothic,
+        };
+        let rows = pc::justified_rows(font, &block.text, size, w as f32);
+        let rows = &rows[..rows.len().min(quiz_round::MAX_ROWS)];
+        widths[i] = (rows.iter())
+            .map(|(row, justify)| {
+                if *justify {
+                    w
+                } else {
+                    font.measure(row, size).ceil() as i32
+                }
+            })
+            .max()
+            .unwrap_or(0);
+        let top = if block.centre_y {
+            (h - step * rows.len() as i32) / 2
+        } else {
+            0
+        };
+        let color = match block.ink {
+            Ink::Label | Ink::Plain => Color::rgb(240, 240, 232),
+            Ink::Lit => Color::rgb(240, 0, 0),
+        };
+        let style = TextStyle {
+            bold: block.mincho,
+            ..TextStyle::plain(size, color)
+        };
+        for (k, (row, justify)) in rows.iter().enumerate() {
+            let at = (x as f32, (y + top + k as i32 * step) as f32);
+            pc::draw_row(canvas, font, at, row, justify.then_some(w as f32), style);
+        }
     }
 }
 
@@ -2502,6 +2591,158 @@ mod tests {
             }
         }
         assert!(!matches!(play.mode, Mode::Screen(_)), "{:?}", play.mode);
+    }
+
+    /// A quiz match from `quizp`: each question comes with its text, the
+    /// pointer lights an answer, keys 1–4 answer (right, then one wrong),
+    /// and the match plays to its end, back to the quiz's menus (needs
+    /// `PBOX_GAME_DIR`; shots `quiz-round`, `quiz-right`, `quiz-wrong`).
+    #[test]
+    fn a_quiz_match_plays_to_its_end() {
+        let Some(dir) = std::env::var_os("PBOX_GAME_DIR") else {
+            eprintln!("PBOX_GAME_DIR not set, skipping");
+            return;
+        };
+        let Ok(mut play) = Play::new(Path::new(&dir), String::new(), Some("quizp"), None) else {
+            eprintln!("no font, skipping");
+            return;
+        };
+        play.start(Start::NewGame).unwrap();
+        let mixer = Mixer::new(CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        let settled = |p: &Play| p.transition.as_ref().is_none_or(|t| t.done(p.frame));
+        let on = |screen: &'static str| {
+            move |p: &Play| {
+                settled(p)
+                    && matches!(&p.mode, Mode::Screen(s) if !s.busy()
+                        && matches!(&s.kind, Kinds::Quiz(m) if format!("{m:?}").contains(screen)))
+            }
+        };
+        let mut n = play_until(
+            &mut play,
+            &mixer,
+            &mut canvas,
+            0,
+            3000,
+            (-1, -1),
+            on("title"),
+        );
+        let (x, y) = title_centre(&play, 0);
+        feed(&mut play, &mixer, &mut canvas, n, &[click_at(x, y)]);
+        n += 1;
+        n = play_until(
+            &mut play,
+            &mixer,
+            &mut canvas,
+            n,
+            20000,
+            (600, 100),
+            on("opponents"),
+        );
+        let Mode::Screen(s) = &play.mode else {
+            unreachable!()
+        };
+        let (x, y) = s.onward().unwrap();
+        feed(&mut play, &mixer, &mut canvas, n, &[click_at(x, y)]);
+        n += 1;
+        let round = |p: &Play| match &p.mode {
+            Mode::Screen(s) => match &s.kind {
+                Kinds::Round(r) => Some((**r).clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let red = |c: &Canvas, (x, y, w, h): (i32, i32, i32, i32)| {
+            let mut count = 0;
+            for py in y..y + h {
+                for px in x..x + w {
+                    let p = c.pixel(px as u32, py as u32);
+                    count += usize::from(p.r > 200 && p.g < 60 && p.b < 60);
+                }
+            }
+            count
+        };
+        let mut asked = Vec::new();
+        let mut shot = None;
+        let mut wrong_done = false;
+        let mut results = Vec::new();
+        let end = n + 200_000;
+        while n < end {
+            let input = match round(&play) {
+                // The opening voice: a click cuts its wait.
+                Some(r) if !r.answered() && !r.asking() => {
+                    if n % 20 == 19 {
+                        vec![click_at(-1, -1)]
+                    } else {
+                        Vec::new()
+                    }
+                }
+                Some(r) if !r.answered() => {
+                    let number = r.round().number;
+                    if !asked.contains(&number) {
+                        asked.push(number);
+                        // The pointer on the first answer lights it.
+                        let (x, y) = r.pointer_at(1).unwrap();
+                        feed(
+                            &mut play,
+                            &mixer,
+                            &mut canvas,
+                            n,
+                            &[InputEvent::MouseMove { x, y }],
+                        );
+                        n += 1;
+                        feed(&mut play, &mixer, &mut canvas, n, &[]);
+                        n += 1;
+                        if asked.len() == 1 {
+                            shoot(&canvas, "quiz-round");
+                            assert!(red(&canvas, (164, 474, 217, 55)) > 50, "the lit answer");
+                            // The question's text, light on the bubble.
+                            let text = r.texts();
+                            assert!(!text[1].text.is_empty());
+                        }
+                        continue;
+                    }
+                    let correct = r.round().correct;
+                    let slot = if !wrong_done && asked.len() == 2 {
+                        wrong_done = true;
+                        (1..=r.round().answers.len())
+                            .find(|&k| k != correct)
+                            .unwrap()
+                    } else {
+                        correct
+                    };
+                    let key = char::from_digit(slot as u32, 10).unwrap();
+                    vec![InputEvent::KeyDown(Key::Char(key))]
+                }
+                Some(r) => {
+                    if shot != Some(r.round().number) {
+                        shot = Some(r.round().number);
+                        let right = !wrong_done || asked.len() != 2;
+                        results.push(right);
+                        if results.len() <= 2 {
+                            feed(&mut play, &mixer, &mut canvas, n, &[]);
+                            n += 1;
+                            shoot(&canvas, if right { "quiz-right" } else { "quiz-wrong" });
+                        }
+                    }
+                    // A click cuts the waits for the sound and the voice.
+                    if n % 20 == 19 {
+                        vec![click_at(-1, -1)]
+                    } else {
+                        Vec::new()
+                    }
+                }
+                None if !asked.is_empty() && on("")(&play) => break,
+                None if n % 20 == 19 => vec![click_at(-1, -1)],
+                None => Vec::new(),
+            };
+            feed(&mut play, &mixer, &mut canvas, n, &input);
+            assert!(!matches!(play.mode, Mode::Ended(_)), "{:?}", play.mode);
+            n += 1;
+        }
+        assert!(n < end, "the match did not end: {:?}", play.mode);
+        assert!(asked.len() >= 3, "{asked:?}");
+        assert_eq!(&results[..2], &[true, false]);
     }
 
     /// The quiz title's entry `i` centre.

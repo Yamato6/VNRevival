@@ -65,9 +65,20 @@ fn key(code: Keycode) -> Option<Key> {
         Keycode::F10 => Key::F(10),
         Keycode::F11 => Key::F(11),
         Keycode::F12 => Key::F(12),
+        Keycode::KP_0 => Key::Char('0'),
+        Keycode::KP_1 => Key::Char('1'),
+        Keycode::KP_2 => Key::Char('2'),
+        Keycode::KP_3 => Key::Char('3'),
+        Keycode::KP_4 => Key::Char('4'),
+        Keycode::KP_5 => Key::Char('5'),
+        Keycode::KP_6 => Key::Char('6'),
+        Keycode::KP_7 => Key::Char('7'),
+        Keycode::KP_8 => Key::Char('8'),
+        Keycode::KP_9 => Key::Char('9'),
         _ => {
             let c = u8::try_from(code.into_i32()).ok()?;
-            return c.is_ascii_lowercase().then_some(Key::Char(char::from(c)));
+            return (c.is_ascii_lowercase() || c.is_ascii_digit())
+                .then_some(Key::Char(char::from(c)));
         }
     })
 }

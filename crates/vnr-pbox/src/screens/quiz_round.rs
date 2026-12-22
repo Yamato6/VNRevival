@@ -87,6 +87,8 @@ const ANSWER_LEFT: i32 = 0x1b;
 /// Glyph size and the gap between lines.
 pub const TEXT_SIZE: i32 = 0x1c;
 pub const LINE_GAP: i32 = 4;
+/// Rows a block keeps (`0x437900`).
+pub const MAX_ROWS: usize = 20;
 
 /// The battle voices: the question, half the time gone, right, wrong.
 pub const VOICE_QUESTION: u8 = 0;
@@ -365,6 +367,12 @@ impl QuizRound {
 
     pub fn cancel(&mut self) -> Vec<Cue> {
         self.cut_wait()
+    }
+
+    /// Whether the question waits for an answer (the opening voice is
+    /// over).
+    pub fn asking(&self) -> bool {
+        self.phase == Phase::Asking
     }
 
     /// Whether the answer is in (the screen waits for its sound and
