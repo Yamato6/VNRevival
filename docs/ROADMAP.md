@@ -56,7 +56,7 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
   MIDI or recorded music as an option of the game; mouths of the background pictures
 - [x] The message windows of the ten styles: their pictures and buttons, text paged as the original
   does (ruby markup, kinsoku), the click-wait mark
-- [ ] The choice windows and the transitions
+- [x] The choice windows and the transitions (patterned wipes, the quiz's mosaic cross-fade)
 - [ ] Quiz, typing game, menus and the other screens of the game
 - [ ] Flag and record files, translations
 - [ ] Walkthrough and interface tour
