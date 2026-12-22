@@ -23,8 +23,9 @@
 //!   hit areas are the buttons' rectangles (`0x4236e0`). No sounds. The
 //!   first showing (`how` 0) comes in through pattern wipe `0x215`
 //!   (kind 2, speed 2) and waits 500 ms; later ones cross-fade (1, 0, 1).
-//! * **Staff room** (`sys 7a`, [`staff`]) and the after-story's
-//!   **switches** (`sys 7c`, [`switches`]).
+//! * **Staff room** (`sys 7a`, [`staff`]), the after-story's
+//!   **switches** (`sys 7c`, [`switches`]) and the typing game's **menus**
+//!   and lesson boards (`sys 96`, `9f`, [`pc`]).
 //!
 //! The start and greeting menus: the hit map is the pictures' drawn
 //! pixels (`0x423910`, the later entry winning); entering an entry plays
@@ -35,6 +36,7 @@
 //! pointer starts on the first entry. Picking leaves the menu on the
 //! screen until the script draws again; so do the other screens.
 
+pub mod pc;
 pub mod staff;
 pub mod switches;
 
@@ -44,6 +46,7 @@ use vnr_adv2::assets::Assets;
 use vnr_core::{Canvas, Sprite};
 
 use crate::window::Piece;
+use pc::PcMenu;
 use staff::StaffMenu;
 use switches::SwitchMenu;
 
@@ -66,6 +69,8 @@ const AFTER_STORY: i32 = 4;
 
 /// The cross-fade most screens come in with (kind, mode, speed).
 pub const FADE_IN: (i32, i32, i32) = (1, 0, 1);
+/// The quick cross-fade inside a screen.
+pub const QUICK_FADE: (i32, i32, i32) = (1, 0, 0);
 /// The side-story title's first showing (`0x43fee0`).
 pub const SIDE_TITLE_FIRST: (i32, i32, i32) = (2, 0x215, 2);
 /// The wait after it (`0x43f770(500)`).
@@ -83,10 +88,10 @@ pub enum Cue {
     Sound(&'static str),
     /// The screen looks different: draw it again.
     Redraw,
-    /// The screen changed to a new picture that comes in with a quick
-    /// cross-fade (`0x413c00` kind 1, mode 0, speed 0); the screen waits
-    /// for it before its next step.
-    Fade,
+    /// The screen changed to a new picture that comes in through this
+    /// transition (`0x413c00` kind, mode, speed); the screen waits for it
+    /// before its next step.
+    Fade((i32, i32, i32)),
     /// The screen is done; the answer for the script.
     Answer(i32),
 }
@@ -463,6 +468,7 @@ pub enum Kinds {
     Menu(PictureMenu),
     Staff(StaffMenu),
     Switches(SwitchMenu),
+    Pc(PcMenu),
 }
 
 /// One of the game's screens, with the wait after it came in.
@@ -516,7 +522,7 @@ impl OwnScreen {
     pub fn busy(&self) -> bool {
         self.ready_at.is_none_or(|at| self.now < at)
             || match &self.kind {
-                Kinds::Menu(_) => false,
+                Kinds::Menu(_) | Kinds::Pc(_) => false,
                 Kinds::Staff(s) => s.busy(),
                 Kinds::Switches(s) => s.busy(),
             }
@@ -533,6 +539,7 @@ impl OwnScreen {
             Kinds::Menu(_) => Vec::new(),
             Kinds::Staff(s) => s.tick(now),
             Kinds::Switches(s) => s.tick(now),
+            Kinds::Pc(m) => m.tick(now),
         }
     }
 
@@ -542,6 +549,7 @@ impl OwnScreen {
             Kinds::Menu(m) => m.react_point(x, y),
             Kinds::Staff(s) => s.point(x, y),
             Kinds::Switches(s) => s.point(x, y),
+            Kinds::Pc(m) => m.point(x, y),
         }
     }
 
@@ -551,6 +559,7 @@ impl OwnScreen {
             Kinds::Menu(m) => m.react_step(direction),
             Kinds::Staff(s) => s.step(direction),
             Kinds::Switches(s) => s.step(direction),
+            Kinds::Pc(m) => m.step(direction),
         }
     }
 
@@ -560,6 +569,7 @@ impl OwnScreen {
             Kinds::Menu(_) => Vec::new(),
             Kinds::Staff(s) => s.side(direction),
             Kinds::Switches(s) => s.side(),
+            Kinds::Pc(m) => m.other_key(),
         }
     }
 
@@ -567,6 +577,7 @@ impl OwnScreen {
     pub fn cancel(&mut self) -> Vec<Cue> {
         match &mut self.kind {
             Kinds::Staff(s) => s.cancel(),
+            Kinds::Pc(m) => m.other_key(),
             _ => Vec::new(),
         }
     }
@@ -577,11 +588,13 @@ impl OwnScreen {
             Kinds::Menu(m) => m.react_pick(at),
             Kinds::Staff(s) => s.pick(at),
             Kinds::Switches(s) => s.pick(at),
+            Kinds::Pc(m) => m.pick(at),
         }
     }
 
     /// With the INI's `MouseMove`: the pointer starts on the screen's
-    /// first entry (the staff room's selected category).
+    /// first entry (the staff room's selected category, the lesson
+    /// board's current entry).
     pub fn pointer_to_first(&mut self) -> Vec<Cue> {
         match &mut self.kind {
             Kinds::Menu(m) if m.is_empty() => Vec::new(),
@@ -592,6 +605,7 @@ impl OwnScreen {
             Kinds::Menu(m) => m.react_step(1),
             Kinds::Staff(s) => s.pointer_to_selected(),
             Kinds::Switches(s) => s.step(1),
+            Kinds::Pc(m) => m.pointer_to_start(),
         }
     }
 
@@ -600,17 +614,21 @@ impl OwnScreen {
             Kinds::Menu(m) => m.draw(canvas),
             Kinds::Staff(s) => s.draw(canvas),
             Kinds::Switches(s) => s.draw(canvas),
+            Kinds::Pc(m) => m.draw(canvas),
         }
     }
 
     /// Where a click moves the screen on: the first entry, the staff
-    /// room's first category, the switches' end.
+    /// room's first category, the switches' end, anywhere on the typing
+    /// game's title.
     #[cfg(test)]
     pub fn onward(&self) -> Option<(i32, i32)> {
         match &self.kind {
             Kinds::Menu(m) => m.centre(0),
             Kinds::Staff(s) => s.centre(1),
             Kinds::Switches(s) => s.centre(switches::DONE),
+            Kinds::Pc(m) if m.at_title() => Some((400, 300)),
+            Kinds::Pc(m) => m.centre(0),
         }
     }
 }

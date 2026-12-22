@@ -33,12 +33,12 @@
 //! | `1b` | `0x430bd0` | stop skipping (until the next message read before) |
 //! | `9d` | `0x4314e0` | auto advance of the minigames (kept) |
 //! | `15` | `0x432710` | note from the script, printed on stderr |
-//! | `30`, `31`, `42`, `45` | `0x432f30`, `0x433280`, `0x433900`, `0x4339a0` | the staged [`Scene`]: background (`dummy` when missing), characters, cleared to black, plain colour |
+//! | `30`, `31`, `42`, `45`, `98` | `0x432f30`, `0x433280`, `0x433900`, `0x4339a0`, `0x431440` | the staged [`Scene`]: background (`dummy` when missing), characters, cleared to black, plain colour, the typing board ([`stage::BOARD`]) |
 //! | `33`, `34`, `36` | `0x4334a0`, `0x433100`, `0x433080` | pop-ups ([`stage::POPUPS`]; kinds 0–18 wait with [`Pause::Popup`]), labels (the seventh number centres them or picks ＭＳ Ｐ明朝 bold, [`stage::Label`]), the PC clock |
 //! | `40`, `41`, `79` | `0x433910`, `0x4338e0`, `0x430ee0` | the staged scene goes on screen, with a transition ([`Pause::Transition`]) or at once; `79` drives the oden-stall scene ([`stage::Sanm`]) |
 //! | `60`, `63`, `64`, `70`, `73`, `74`, `80`, `83`, `89` | `0x433a20` … `0x433d50` | [`Audio`] cues ([`Engine::take_audio`]); skipping stops the effect or voice instead |
 //! | `03`, `04`, `05`, `12`, `18`, `19` | | window off, history line, speaker, date, clear the history, chapter |
-//! | `13`, `14`, `1c`, `32`, `93`, `95`, `98`, `a1`, `b1`, `c1` | | not kept yet (restore points, wallpaper, shortcuts, the typing game's pictures, logs this game never fills) |
+//! | `13`, `14`, `1c`, `32`, `93`, `95`, `a1`, `b1`, `c1` | | not kept yet (restore points, wallpaper, shortcuts, the typing game's pictures, logs this game never fills) |
 //!
 //! The other registered numbers (`02`, `08`, `16`, `22`, `23`, `61`,
 //! `62`, `84`, `88`, `99`, `a0`, `a2`–`a4`, `b0`, `b2`, `b3`, `c0`, `c2`,
@@ -232,10 +232,14 @@ pub enum Screen {
     TypingContinue { value: i32 },
     /// `9a` (`0x42e400`): the typing game's options; no answer.
     TypingOptions { value: i32 },
-    /// `96` (`PcMenu`, `0x42f0b0`): 1-based pick.
-    PcMenu { value: i32, screen: i32 },
-    /// `9f` (`PcSubmenu`, `0x42fe40`): 1-based pick.
-    PcSubmenu { value: i32, screen: i32, extra: i32 },
+    /// `96` (`PcMenu`, `0x42f0b0`): the typing game's menus, picture
+    /// set `set`; with `first` and `set` 0 its title comes first.
+    /// 1-based pick.
+    PcMenu { first: i32, set: i32 },
+    /// `9f` (`PcSubmenu`, `0x42fe40`): the typing lessons' boards, picture
+    /// set `set` on background `page`, the pointer on entry `current`.
+    /// 1-based pick.
+    PcSubmenu { current: i32, set: i32, page: i32 },
     /// `94` (`0x40b450`): the VS screen, animated; no answer.
     TypingVersus { left: i32, right: i32 },
     /// `9c` (`0x40cfa0`): a round's score sheet; no answer.
@@ -793,6 +797,19 @@ impl Engine {
                 let c = |i| args.number(i).clamp(0, 255) as u8;
                 self.staged.set_fill([c(0), c(1), c(2)]);
             }
+            // `MapSquare` (`0x40aaa0`): 0 copies the board built at start
+            // (`0x40a1b0`) over the background; the layers stay. Other
+            // values draw one 60 × 60 key of the typing game
+            // (`0x40aad0`), which no script asks for.
+            0x98 => match args.number(0) {
+                0 => {
+                    let (background, veil) = stage::BOARD;
+                    let picture = self.background(background);
+                    self.require_graphic(&format!("{veil}.char"));
+                    self.staged.set_board(picture, veil.to_string());
+                }
+                n => eprintln!("sys 98 {n}: a key of the typing board, not drawn"),
+            },
             // Sound: skipping stops the effect or voice instead
             // (`0x424e50`).
             0x60 => {
@@ -950,16 +967,16 @@ impl Host for Engine {
             }
             0x96 => {
                 let screen = Screen::PcMenu {
-                    value: args.number(0),
-                    screen: args.number(1),
+                    first: args.number(0),
+                    set: args.number(1),
                 };
                 return self.screen(screen, one(var));
             }
             0x9f => {
                 let screen = Screen::PcSubmenu {
-                    value: args.number(0),
-                    screen: args.number(1),
-                    extra: args.number(2),
+                    current: args.number(0),
+                    set: args.number(1),
+                    page: args.number(2),
                 };
                 return self.screen(screen, one(var));
             }

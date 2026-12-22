@@ -79,6 +79,7 @@ use crate::game::{Game, Pause, Request, Screen};
 use crate::options::GameOptions;
 use crate::roll::{self, Cue, Roll};
 use crate::sanm::SanmPlayer;
+use crate::screens::pc::PcMenu;
 use crate::screens::staff::StaffMenu;
 use crate::screens::switches::SwitchMenu;
 use crate::screens::{self, Kinds, OwnScreen, PictureMenu};
@@ -495,9 +496,24 @@ impl Play {
         if scene == self.shown.scene && !std::mem::take(&mut self.stale) {
             return false;
         }
-        if scene.background != self.shown.scene.background {
-            self.shown.background = (scene.background.as_deref())
-                .and_then(|name| self.game.engine.assets().picture(name, &["crgb"]));
+        if scene.background != self.shown.scene.background || scene.veil != self.shown.scene.veil {
+            let assets = self.game.engine.assets();
+            let picture =
+                (scene.background.as_deref()).and_then(|name| assets.picture(name, &["crgb"]));
+            let veil = (scene.veil.as_deref()).and_then(|name| assets.picture(name, &["char"]));
+            self.shown.background = match (picture, veil) {
+                (Some(picture), Some(veil)) => {
+                    let mut canvas = Canvas::new(WIDTH, HEIGHT);
+                    canvas.draw(&picture, 0, 0, 255);
+                    canvas.draw(&veil, 0, 0, 255);
+                    Some(Arc::new(Sprite::from_rgba(
+                        WIDTH,
+                        HEIGHT,
+                        canvas.rgba().to_vec(),
+                    )))
+                }
+                (picture, _) => picture,
+            };
             let mouths = (scene.background.as_deref())
                 .map(|name| self.game.engine.assets().picture_mouths(name));
             self.shown.mouths = (mouths.into_iter().flatten())
@@ -839,6 +855,22 @@ impl Play {
                 let menu = SwitchMenu::new(self.game.engine.assets());
                 let screen = OwnScreen::new(Kinds::Switches(menu));
                 self.open_screen(screen, old, Some(screens::FADE_IN))
+            }
+            Request::Screen {
+                screen: Screen::PcMenu { first, set },
+                ..
+            } => {
+                let menu = PcMenu::menu(self.game.engine.assets(), first, set);
+                let transition = menu.coming_in();
+                self.open_screen(OwnScreen::new(Kinds::Pc(menu)), old, Some(transition))
+            }
+            Request::Screen {
+                screen: Screen::PcSubmenu { current, set, page },
+                ..
+            } => {
+                let menu = PcMenu::lesson(self.game.engine.assets(), current, set, page);
+                let transition = menu.coming_in();
+                self.open_screen(OwnScreen::new(Kinds::Pc(menu)), old, Some(transition))
             }
             Request::Screen { screen, .. } => match menu(&screen) {
                 Menu::Ask(entries) => Mode::Menu {
@@ -1228,12 +1260,12 @@ impl Play {
                 self.event = Some(SessionEvent::ToggleAuto);
             }
         }
-        let mut fade = false;
+        let mut fade = None;
         for cue in cues {
             match cue {
                 screens::Cue::Sound(sound) => sounds.push(sound),
                 screens::Cue::Redraw => redraw = true,
-                screens::Cue::Fade => fade = true,
+                screens::Cue::Fade(transition) => fade = Some(transition),
                 screens::Cue::Answer(value) => answer = Some(vec![value]),
             }
         }
@@ -1241,10 +1273,10 @@ impl Play {
         for sound in sounds {
             self.play_sound(sound);
         }
-        if fade {
+        if let Some((kind, mode, speed)) = fade {
             let old = self.canvas.clone();
             self.draw_scene();
-            self.start_transition(old, 1, 0, 0);
+            self.start_transition(old, kind, mode, speed);
         } else if redraw {
             self.draw_scene();
         }
@@ -1392,10 +1424,7 @@ fn menu(screen: &Screen) -> Menu {
         Screen::QuizContinue { .. } | Screen::TypingContinue { .. } => {
             ask(&[("Yes", 1), ("No", 2)])
         }
-        Screen::PcMenu { screen: 0, .. } => ask(&[("Start", 1), ("Leave", 4)]),
-        Screen::QuizRound { .. } | Screen::PcMenu { .. } | Screen::PcSubmenu { .. } => {
-            Menu::Answer(vec![1])
-        }
+        Screen::QuizRound { .. } => Menu::Answer(vec![1]),
         Screen::TypingRound { gauges, .. } => Menu::Answer(vec![1, gauges.0, gauges.1]),
         _ => Menu::Answer(Vec::new()),
     }
@@ -2221,6 +2250,73 @@ mod tests {
         );
         assert_eq!(staff(&play).map(|(p, _)| p[1]), Some(1));
         assert_eq!(page(&canvas), turned);
+    }
+
+    /// The typing game's menus: the title blinks until a click, the menu
+    /// fades in with the pointer on its first entry, `TUTORIAL` leads to
+    /// the lessons' board, whose eleven entries answer the script (needs
+    /// `PBOX_GAME_DIR`).
+    #[test]
+    fn the_typing_menus_pick() {
+        let Some(dir) = std::env::var_os("PBOX_GAME_DIR") else {
+            eprintln!("PBOX_GAME_DIR not set, skipping");
+            return;
+        };
+        let Ok(mut play) = Play::new(Path::new(&dir), String::new(), Some("pchat"), None) else {
+            eprintln!("no font, skipping");
+            return;
+        };
+        play.start(Start::NewGame).unwrap();
+        let mixer = Mixer::new(CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        let pc = |p: &Play| match &p.mode {
+            Mode::Screen(s) => match &s.kind {
+                Kinds::Pc(m) => Some(m.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let settled = |p: &Play| p.transition.as_ref().is_none_or(|t| t.done(p.frame));
+        let title = |p: &Play| pc(p).is_some_and(|m| m.at_title()) && settled(p);
+        let mut n = play_until(&mut play, &mixer, &mut canvas, 0, 3000, (0, 0), title);
+        let dark = canvas.rgba().to_vec();
+        // The line comes after 500 ms and goes 500 ms later.
+        for number in n..n + 40 {
+            feed(&mut play, &mixer, &mut canvas, number, &[]);
+        }
+        n += 40;
+        assert_ne!(canvas.rgba(), &dark[..]);
+        shoot(&canvas, "typing-title");
+        for number in n..n + 30 {
+            feed(&mut play, &mixer, &mut canvas, number, &[]);
+        }
+        n += 30;
+        assert_eq!(canvas.rgba(), &dark[..]);
+        feed(&mut play, &mixer, &mut canvas, n, &[click_at(400, 300)]);
+        n += 1;
+        let menu = |p: &Play| pc(p).is_some_and(|m| !m.at_title()) && settled(p);
+        n = play_until(&mut play, &mixer, &mut canvas, n, 300, (-1, -1), menu);
+        feed(&mut play, &mixer, &mut canvas, n, &[]);
+        n += 1;
+        let m = pc(&play).unwrap();
+        assert_eq!((m.len(), m.hover), (4, Some(0)));
+        shoot(&canvas, "typing-menu");
+        // Entry 2, the tutorial: messages, then the lessons' board.
+        let (x, y) = m.centre(1).unwrap();
+        feed(&mut play, &mixer, &mut canvas, n, &[click_at(x, y)]);
+        n += 1;
+        assert!(pc(&play).is_none(), "{:?}", play.mode);
+        let board = |p: &Play| pc(p).is_some_and(|m| m.len() == 11) && settled(p);
+        n = play_until(&mut play, &mixer, &mut canvas, n, 5000, (20, 300), board);
+        feed(&mut play, &mixer, &mut canvas, n, &[]);
+        n += 1;
+        shoot(&canvas, "typing-lessons");
+        let m = pc(&play).unwrap();
+        assert_eq!(m.hover, Some(0));
+        let (x, y) = m.centre(4).unwrap();
+        feed(&mut play, &mixer, &mut canvas, n, &[click_at(x, y)]);
+        assert!(pc(&play).is_none(), "{:?}", play.mode);
+        assert_eq!(play.game.vm.variable(&mut play.game.engine, 12391), 5);
     }
 
     /// `STAF.crgb`'s pixel at `(x, y)`.

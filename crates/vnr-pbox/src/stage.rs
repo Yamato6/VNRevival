@@ -309,6 +309,11 @@ pub const POPUPS: [PopupKind; 22] = [
 /// engine alternates it with `dummy2`).
 pub const MISSING_BACKGROUND: &str = "dummy";
 
+/// The typing board `sys 98 0` puts in place of the background: the
+/// keyboard on the blackboard, `pmt01.crgb`, under the half-black veil
+/// `pcblack.char` (built at start by `0x40a1b0` into `0x93c19c`).
+pub const BOARD: (&str, &str) = ("pmt01", "pcblack");
+
 /// Background of the oden-stall scene (`LoadSanmScene`, `0x401950`).
 pub const SANM_BACKGROUND: &str = "bg0001";
 /// The transition `sys 79 0` runs (`FUN_00413c00(10, 0, 2)`).
@@ -427,6 +432,9 @@ pub struct Scene {
     pub fill: Option<[u8; 3]>,
     /// The background picture (`stem.crgb`).
     pub background: Option<String>,
+    /// A `.char` picture drawn over the background as part of it (the
+    /// typing board's veil, [`BOARD`]).
+    pub veil: Option<String>,
     /// Characters in drawing order; a new one with the same id replaces
     /// the old and goes on top (`0x4088e0`).
     pub characters: Vec<CharacterState>,
@@ -456,12 +464,22 @@ impl Scene {
     pub fn set_background(&mut self, name: String) {
         self.clear_layers();
         self.fill = None;
+        self.veil = None;
         self.background = Some(name);
+    }
+
+    /// `sys 98 0`: the typing board replaces the background picture;
+    /// unlike a background, it keeps the layers.
+    pub fn set_board(&mut self, background: String, veil: String) {
+        self.fill = None;
+        self.background = Some(background);
+        self.veil = Some(veil);
     }
 
     pub fn set_fill(&mut self, rgb: [u8; 3]) {
         self.clear_layers();
         self.background = None;
+        self.veil = None;
         self.fill = Some(rgb);
     }
 
@@ -501,6 +519,7 @@ impl Scene {
             0 => {
                 self.sanm = Some(Sanm::started());
                 self.fill = None;
+                self.veil = None;
                 self.background = Some(SANM_BACKGROUND.to_string());
                 return Some(SANM_TRANSITION);
             }
@@ -611,6 +630,27 @@ mod tests {
         };
         assert_eq!((name.as_str(), midi), ("tm013", None));
         assert_eq!(Audio::music(55, false), None);
+    }
+
+    #[test]
+    fn the_typing_board_keeps_the_layers() {
+        let mut scene = Scene::default();
+        scene.set_fill([255; 3]);
+        scene.add_label(Label {
+            text: "a".into(),
+            values: [0; 7],
+        });
+        let (background, veil) = BOARD;
+        scene.set_board(background.into(), veil.into());
+        assert_eq!(scene.fill, None);
+        assert_eq!(scene.labels.len(), 1);
+        assert_eq!(
+            (scene.background.as_deref(), scene.veil.as_deref()),
+            (Some("pmt01"), Some("pcblack"))
+        );
+        // A background takes the veil away with the layers.
+        scene.set_background("tut02".into());
+        assert_eq!((scene.veil, scene.labels.len()), (None, 0));
     }
 
     #[test]

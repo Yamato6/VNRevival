@@ -20,7 +20,7 @@ use std::sync::Arc;
 use vnr_adv2::assets::Assets;
 use vnr_core::{Canvas, Color, Sprite};
 
-use super::{Cue, SCREEN, at, canvas_of, centre, mark};
+use super::{Cue, QUICK_FADE, SCREEN, at, canvas_of, centre, mark};
 use crate::window::Piece;
 
 /// Entries; the last is the end.
@@ -223,7 +223,7 @@ impl SwitchMenu {
                 if n == 1 {
                     cues.push(Cue::Sound(SOUND_CURTAIN));
                 }
-                cues.push(Cue::Fade);
+                cues.push(Cue::Fade(QUICK_FADE));
                 cues
             }
             Ending::Curtains(start) => {
@@ -249,7 +249,7 @@ impl SwitchMenu {
             Ending::Black => {
                 self.canvas.clear(Color::BLACK);
                 self.ending = Some(Ending::Done);
-                vec![Cue::Fade]
+                vec![Cue::Fade(QUICK_FADE)]
             }
             Ending::Done => vec![Cue::Answer(self.mask())],
         }
