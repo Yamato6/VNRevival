@@ -39,6 +39,7 @@
 
 pub mod pc;
 pub mod quiz;
+pub mod quiz_round;
 pub mod staff;
 pub mod switches;
 
@@ -50,6 +51,7 @@ use vnr_core::{Canvas, Sprite};
 use crate::window::Piece;
 use pc::PcMenu;
 use quiz::QuizMenu;
+use quiz_round::QuizRound;
 use staff::StaffMenu;
 use switches::SwitchMenu;
 
@@ -97,6 +99,9 @@ pub enum Cue {
     Fade((i32, i32, i32)),
     /// The screen is done; the answer for the script.
     Answer(i32),
+    /// A battle voice of the quiz's opponent, of this kind
+    /// (`quiz_round::VOICE_*`).
+    Voice(u8),
 }
 
 /// One entry of a menu.
@@ -473,6 +478,7 @@ pub enum Kinds {
     Switches(SwitchMenu),
     Pc(PcMenu),
     Quiz(QuizMenu),
+    Round(Box<QuizRound>),
 }
 
 /// One of the game's screens, with the wait after it came in.
@@ -533,7 +539,7 @@ impl OwnScreen {
     pub fn busy(&self) -> bool {
         self.ready_at.is_none_or(|at| self.now < at)
             || match &self.kind {
-                Kinds::Menu(_) | Kinds::Pc(_) | Kinds::Quiz(_) => false,
+                Kinds::Menu(_) | Kinds::Pc(_) | Kinds::Quiz(_) | Kinds::Round(_) => false,
                 Kinds::Staff(s) => s.busy(),
                 Kinds::Switches(s) => s.busy(),
             }
@@ -552,6 +558,7 @@ impl OwnScreen {
             Kinds::Switches(s) => s.tick(now),
             Kinds::Pc(m) => m.tick(now),
             Kinds::Quiz(m) => m.tick(now),
+            Kinds::Round(r) => r.tick(now),
         }
     }
 
@@ -563,6 +570,7 @@ impl OwnScreen {
             Kinds::Switches(s) => s.point(x, y),
             Kinds::Pc(m) => m.point(x, y),
             Kinds::Quiz(m) => m.point(x, y),
+            Kinds::Round(r) => r.point(x, y),
         }
     }
 
@@ -574,6 +582,7 @@ impl OwnScreen {
             Kinds::Switches(s) => s.step(direction),
             Kinds::Pc(m) => m.step(direction),
             Kinds::Quiz(m) => m.step(direction),
+            Kinds::Round(r) => r.step(direction),
         }
     }
 
@@ -585,6 +594,7 @@ impl OwnScreen {
             Kinds::Switches(s) => s.side(),
             Kinds::Pc(m) => m.other_key(),
             Kinds::Quiz(m) => m.side(direction),
+            Kinds::Round(r) => r.side(direction),
         }
     }
 
@@ -593,6 +603,7 @@ impl OwnScreen {
         match &mut self.kind {
             Kinds::Staff(s) => s.cancel(),
             Kinds::Pc(m) => m.other_key(),
+            Kinds::Round(r) => r.cancel(),
             _ => Vec::new(),
         }
     }
@@ -605,6 +616,7 @@ impl OwnScreen {
             Kinds::Switches(s) => s.pick(at),
             Kinds::Pc(m) => m.pick(at),
             Kinds::Quiz(m) => m.pick(at),
+            Kinds::Round(r) => r.pick(at),
         }
     }
 
@@ -623,6 +635,23 @@ impl OwnScreen {
             Kinds::Switches(s) => s.step(1),
             Kinds::Pc(m) => m.pointer_to_start(),
             Kinds::Quiz(m) => m.pointer_to_start(),
+            // The question leaves the pointer where it is.
+            Kinds::Round(_) => Vec::new(),
+        }
+    }
+
+    /// Keys 1–4 (the quiz's answers).
+    pub fn number(&mut self, n: usize) -> Vec<Cue> {
+        match &mut self.kind {
+            Kinds::Round(r) => r.number(n),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The sound and voice channels play.
+    pub fn hear(&mut self, sound: bool, voice: bool) {
+        if let Kinds::Round(r) = &mut self.kind {
+            r.hear(sound, voice);
         }
     }
 
@@ -633,6 +662,7 @@ impl OwnScreen {
             Kinds::Switches(s) => s.draw(canvas),
             Kinds::Pc(m) => m.draw(canvas),
             Kinds::Quiz(m) => m.draw(canvas),
+            Kinds::Round(r) => r.draw(canvas),
         }
     }
 
@@ -648,6 +678,7 @@ impl OwnScreen {
             Kinds::Pc(m) if m.at_title() => Some((400, 300)),
             Kinds::Pc(m) => m.centre(0),
             Kinds::Quiz(m) => m.onward(),
+            Kinds::Round(r) => r.pointer_at(1),
         }
     }
 }

@@ -221,9 +221,8 @@ pub enum Screen {
     /// `57` (`QuizOptions`, `0x434390`); no answer: it sets
     /// [`MinigameOptions`]' quiz fields.
     QuizOptions { fade: i32 },
-    /// `50` (`QuizRound`, `0x436310`): one question; 1 right, 0 wrong.
-    /// `values` are the seven numbers passed besides the variable.
-    QuizRound { values: [i32; 7] },
+    /// `50` (`QuizRound`, `0x436310`): one question; 0 right, 1 wrong.
+    QuizRound(Round),
     /// `90` (`TypingRound`): one word. The answer is the result, then
     /// the two values it updates (given here as they are).
     TypingRound {
@@ -286,6 +285,119 @@ pub enum Request {
     Ended(String),
 }
 
+/// The quiz's battle voices (`0x474000`, `0x436740`): category, kind
+/// ([`Quiz::voice`]) and voice, in table order. Their texts are not shown.
+const QUIZ_VOICES: [(i32, u8, &str); 108] = [
+    (10, 0, "VG0320000"),
+    (10, 1, "VG0320002"),
+    (10, 1, "VG0320004"),
+    (10, 1, "VG0320006"),
+    (10, 1, "VG0320008"),
+    (10, 1, "VG0320010"),
+    (10, 2, "VG0320012"),
+    (10, 2, "VG0320014"),
+    (10, 2, "VG0320016"),
+    (10, 3, "VG0320018"),
+    (10, 3, "VG0320020"),
+    (10, 3, "VG0320022"),
+    (11, 0, "VK0320024"),
+    (11, 1, "VK0320026"),
+    (11, 1, "VK0320028"),
+    (11, 1, "VK0320030"),
+    (11, 1, "VK0320032"),
+    (11, 1, "VK0320034"),
+    (11, 2, "VK0320036"),
+    (11, 2, "VK0320038"),
+    (11, 2, "VK0320040"),
+    (11, 3, "VK0320042"),
+    (11, 3, "VK0320044"),
+    (11, 3, "VK0320046"),
+    (14, 0, "VH0320048"),
+    (14, 1, "VH0320050"),
+    (14, 1, "VH0320052"),
+    (14, 1, "VH0320054"),
+    (14, 1, "VH0320056"),
+    (14, 1, "VH0320058"),
+    (14, 2, "VH0320060"),
+    (14, 2, "VH0320062"),
+    (14, 2, "VH0320064"),
+    (14, 3, "VH0320066"),
+    (14, 3, "VH0320068"),
+    (14, 3, "VH0320070"),
+    (12, 0, "VJ0320072"),
+    (12, 1, "VJ0320074"),
+    (12, 1, "VJ0320076"),
+    (12, 1, "VJ0320078"),
+    (12, 1, "VJ0320080"),
+    (12, 1, "VJ0320082"),
+    (12, 2, "VJ0320084"),
+    (12, 2, "VJ0320086"),
+    (12, 2, "VJ0320088"),
+    (12, 3, "VJ0320090"),
+    (12, 3, "VJ0320092"),
+    (12, 3, "VJ0320094"),
+    (13, 0, "VI0320096"),
+    (13, 1, "VI0320098"),
+    (13, 1, "VI0320100"),
+    (13, 1, "VI0320102"),
+    (13, 1, "VI0320104"),
+    (13, 1, "VI0320106"),
+    (13, 2, "VI0320108"),
+    (13, 2, "VI0320110"),
+    (13, 2, "VI0320112"),
+    (13, 3, "VI0320114"),
+    (13, 3, "VI0320116"),
+    (13, 3, "VI0320118"),
+    (15, 0, "VM0320120"),
+    (15, 1, "VM0320122"),
+    (15, 1, "VM0320124"),
+    (15, 1, "VM0320126"),
+    (15, 1, "VM0320128"),
+    (15, 1, "VM0320130"),
+    (15, 2, "VM0320132"),
+    (15, 2, "VM0320134"),
+    (15, 2, "VM0320136"),
+    (15, 3, "VM0320138"),
+    (15, 3, "VM0320140"),
+    (15, 3, "VM0320142"),
+    (16, 0, "VL0320144"),
+    (16, 1, "VL0320146"),
+    (16, 1, "VL0320148"),
+    (16, 1, "VL0320150"),
+    (16, 1, "VL0320152"),
+    (16, 1, "VL0320154"),
+    (16, 2, "VL0320156"),
+    (16, 2, "VL0320158"),
+    (16, 2, "VL0320160"),
+    (16, 3, "VL0320162"),
+    (16, 3, "VL0320164"),
+    (16, 3, "VL0320166"),
+    (3, 0, "V30320192"),
+    (3, 1, "V30320194"),
+    (3, 1, "V30320196"),
+    (3, 1, "V30320198"),
+    (3, 1, "V30320200"),
+    (3, 1, "V30320202"),
+    (3, 2, "V30320204"),
+    (3, 2, "V30320206"),
+    (3, 2, "V30320208"),
+    (3, 3, "V30320210"),
+    (3, 3, "V30320212"),
+    (3, 3, "V30320214"),
+    (17, 0, "VO0320216"),
+    (17, 1, "VO0320218"),
+    (17, 1, "VO0320220"),
+    (17, 1, "VO0320222"),
+    (17, 1, "VO0320224"),
+    (17, 1, "VO0320226"),
+    (17, 2, "VO0320228"),
+    (17, 2, "VO0320230"),
+    (17, 2, "VO0320232"),
+    (17, 3, "VO0320234"),
+    (17, 3, "VO0320236"),
+    (17, 3, "VO0320238"),
+];
+
 /// A question of the quiz (`sys 51`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Question {
@@ -298,11 +410,162 @@ pub struct Question {
 }
 
 /// The quiz table.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct Quiz {
     pub questions: Vec<Question>,
-    /// Questions asked since `sys 58`.
+    /// Questions asked since `sys 58` (`0xe2b250`).
     pub count: i32,
+    /// The engine's `rand` (`0x413280`), seeded with the time at start
+    /// (`0x4132b0`).
+    pub seed: u32,
+    /// The last random step of the question pick (`0xe2b248`) and of the
+    /// voice pick (`0xe2b24c`).
+    question_step: i32,
+    voice_step: i32,
+    voices_used: [bool; QUIZ_VOICES.len()],
+}
+
+impl Default for Quiz {
+    fn default() -> Self {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        Self {
+            questions: Vec::new(),
+            count: 0,
+            seed: now.map_or(1, |d| d.as_millis() as u32),
+            question_step: 0,
+            voice_step: 0,
+            voices_used: [false; QUIZ_VOICES.len()],
+        }
+    }
+}
+
+impl Quiz {
+    /// The engine's `rand`: 0 to 0x7fff.
+    pub fn rand(&mut self) -> i32 {
+        self.seed = self.seed.wrapping_mul(0x41c6_4e6d).wrapping_add(0x3039);
+        ((self.seed >> 16) & 0x7fff) as i32
+    }
+
+    /// One of `count` entries not yet `used`, as `QuizRound` and
+    /// `0x436740` pick: a random step from the last one, then on to the
+    /// next one free. `None` when all are used.
+    fn pick_free(&mut self, step: &mut i32, used: &[bool]) -> Option<usize> {
+        let count = used.len() as i32;
+        let r = self.rand() % count;
+        let first = (*step + r) % count;
+        *step = r;
+        (0..count)
+            .map(|j| ((first + j) % count) as usize)
+            .find(|&i| !used[i])
+    }
+
+    /// `QuizRound`: a question of `category` not asked yet, marked asked
+    /// (all are asked again once none is left); `None` without one.
+    pub fn pick(&mut self, category: i32) -> Option<usize> {
+        let of: Vec<usize> = (self.questions.iter().enumerate())
+            .filter(|(_, q)| q.category == category)
+            .map(|(i, _)| i)
+            .collect();
+        if of.is_empty() {
+            return None;
+        }
+        let mut step = self.question_step;
+        let i = loop {
+            let used: Vec<bool> = of.iter().map(|&i| self.questions[i].asked).collect();
+            if let Some(i) = self.pick_free(&mut step, &used) {
+                break of[i];
+            }
+            self.questions.iter_mut().for_each(|q| q.asked = false);
+        };
+        self.question_step = step;
+        self.questions[i].asked = true;
+        Some(i)
+    }
+
+    /// `0x436850`: puts the `correct` answer (1–4) and others in `count`
+    /// slots. The answer of each slot (1–4), and the correct slot (1-based).
+    pub fn shuffle(&mut self, count: usize, correct: usize) -> (Vec<usize>, usize) {
+        let n = count as i32;
+        let mut slots = vec![0usize; count];
+        let mut used = [false; 4];
+        let mut correct_slot = 0;
+        for k in 0..count {
+            let mut s = self.rand() % n;
+            let answer = if k == 0 {
+                correct_slot = s as usize + 1;
+                correct
+            } else {
+                while slots[(s % n) as usize] != 0 {
+                    s += 1;
+                }
+                s %= n;
+                let mut a = self.rand() & 3;
+                while used[(a & 3) as usize] {
+                    a += 1;
+                }
+                (a & 3) as usize + 1
+            };
+            slots[s as usize] = answer;
+            used[answer - 1] = true;
+        }
+        (slots, correct_slot)
+    }
+
+    /// `0x436740`: a battle voice of `category` of `kind` (0 the
+    /// question, 1 half the time gone, 2 right, 3 wrong), marked used
+    /// (all are free again once none is left).
+    pub fn voice(&mut self, category: i32, kind: u8) -> Option<&'static str> {
+        let of: Vec<usize> = (QUIZ_VOICES.iter().enumerate())
+            .filter(|(_, v)| v.0 == category && v.1 == kind)
+            .map(|(i, _)| i)
+            .collect();
+        if of.is_empty() {
+            return None;
+        }
+        let mut step = self.voice_step;
+        let i = loop {
+            let used: Vec<bool> = of.iter().map(|&i| self.voices_used[i]).collect();
+            if let Some(i) = self.pick_free(&mut step, &used) {
+                break of[i];
+            }
+            self.voices_used = [false; QUIZ_VOICES.len()];
+        };
+        self.voice_step = step;
+        self.voices_used[i] = true;
+        Some(QUIZ_VOICES[i].2)
+    }
+}
+
+/// A question of the quiz on screen (`sys 50`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Round {
+    /// "問N．": the questions asked since `sys 58`.
+    pub number: i32,
+    pub category: i32,
+    pub question: String,
+    /// The answers in their slots.
+    pub answers: Vec<String>,
+    /// The correct slot (1-based).
+    pub correct: usize,
+    /// One step of the timer's lamps.
+    pub tick_ms: u64,
+    pub lives: i32,
+    pub norma: i32,
+    pub continues: i32,
+    /// [`MinigameOptions::quiz_level`].
+    pub level: i32,
+    /// Whether the battle voices play: the voice switch of the opponent.
+    pub voiced: bool,
+}
+
+/// The voice switch of a quiz category (`QuizRound`).
+fn quiz_voice_switch(category: i32) -> usize {
+    match category {
+        0x1e | 0x1f => 3,
+        0x20 => 9,
+        3..=20 => category as usize,
+        _ => VOICE_SWITCHES - 1,
+    }
 }
 
 /// A word of the typing game (`sys 91`): kanji with `<漢字:かな>` ruby.
@@ -985,10 +1248,35 @@ impl Host for Engine {
             0x50 => {
                 // Seven values around the result variable (the fourth).
                 let r = |i| args.raw(i);
-                let values = [r(0), r(1), r(2), r(4), r(5), r(6), r(7)];
+                let result: Vec<u16> = args.raw.get(3).copied().into_iter().collect();
+                let category = r(1);
                 self.quiz.count += 1;
-                let result = args.raw.get(3).copied();
-                return self.screen(Screen::QuizRound { values }, result.into_iter().collect());
+                let Some(i) = self.quiz.pick(category) else {
+                    // No question: right, with nothing shown.
+                    for &v in &result {
+                        vm.set_variable(self, v, 0);
+                    }
+                    return Control::Continue;
+                };
+                let count = r(0).clamp(1, 4) as usize;
+                let question = &self.quiz.questions[i];
+                let (text, answers) = (question.text.clone(), question.answers.clone());
+                let correct = question.correct.clamp(1, 4) as usize;
+                let (slots, correct) = self.quiz.shuffle(count, correct);
+                let round = Round {
+                    number: self.quiz.count,
+                    category,
+                    question: text,
+                    answers: slots.iter().map(|&a| answers[a - 1].clone()).collect(),
+                    correct,
+                    tick_ms: r(2).max(1) as u64,
+                    lives: r(5),
+                    norma: r(6),
+                    continues: r(7),
+                    level: self.options.quiz_level,
+                    voiced: self.voices[quiz_voice_switch(category)],
+                };
+                return self.screen(Screen::QuizRound(round), result);
             }
             0x90 => {
                 let r = |i| args.raw(i);
@@ -1199,6 +1487,67 @@ mod tests {
         assert_eq!(args.raw, [0xFFFF, 0x3065, 7]);
         assert_eq!(args.variable(), Some(0x3065));
         assert_eq!(args.last_number(), 7);
+    }
+
+    fn quiz(questions: &[(i32, i32)]) -> Quiz {
+        let mut quiz = Quiz {
+            seed: 7,
+            ..Quiz::default()
+        };
+        for (i, &(category, correct)) in questions.iter().enumerate() {
+            quiz.questions.push(Question {
+                category,
+                text: format!("q{i}"),
+                answers: ["a", "b", "c", "d"].map(String::from),
+                correct,
+                asked: false,
+            });
+        }
+        quiz
+    }
+
+    #[test]
+    fn the_quiz_asks_each_question_once_round() {
+        let mut quiz = quiz(&[(10, 1), (11, 1), (10, 2), (10, 3), (11, 4)]);
+        let mut asked: Vec<usize> = (0..3).map(|_| quiz.pick(10).unwrap()).collect();
+        asked.sort();
+        assert_eq!(asked, [0, 2, 3]);
+        // All asked: they are all free again.
+        assert!(matches!(quiz.pick(10), Some(0 | 2 | 3)));
+        assert_eq!(quiz.questions.iter().filter(|q| q.asked).count(), 1);
+        assert_eq!(quiz.pick(12), None);
+    }
+
+    #[test]
+    fn the_quiz_puts_the_answer_in_a_slot() {
+        let mut quiz = quiz(&[]);
+        for count in [3, 4] {
+            for correct in 1..=4 {
+                let (slots, slot) = quiz.shuffle(count, correct);
+                assert_eq!(slots.len(), count);
+                assert_eq!(slots[slot - 1], correct);
+                let mut sorted = slots.clone();
+                sorted.sort();
+                sorted.dedup();
+                assert_eq!(sorted.len(), count, "{slots:?}");
+                assert!(slots.iter().all(|a| (1..=4).contains(a)));
+            }
+        }
+    }
+
+    #[test]
+    fn the_quiz_voices_go_round_their_kind() {
+        let mut quiz = quiz(&[]);
+        assert_eq!(quiz.voice(10, 0), Some("VG0320000"));
+        let mut half: Vec<&str> = (0..5).map(|_| quiz.voice(11, 1).unwrap()).collect();
+        half.sort();
+        half.dedup();
+        assert_eq!(half.len(), 5);
+        assert!(half.iter().all(|v| v.starts_with("VK")));
+        assert!(quiz.voice(11, 1).is_some());
+        assert_eq!(quiz.voice(4, 0), None);
+        assert_eq!(quiz_voice_switch(0x20), 9);
+        assert_eq!(quiz_voice_switch(2), VOICE_SWITCHES - 1);
     }
 
     #[test]

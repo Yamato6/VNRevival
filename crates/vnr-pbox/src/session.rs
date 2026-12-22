@@ -1297,17 +1297,31 @@ impl Play {
             }
         }
         let mut fade = None;
+        let mut voices = Vec::new();
         for cue in cues {
             match cue {
                 screens::Cue::Sound(sound) => sounds.push(sound),
                 screens::Cue::Redraw => redraw = true,
                 screens::Cue::Fade(transition) => fade = Some(transition),
                 screens::Cue::Answer(value) => answer = Some(vec![value]),
+                screens::Cue::Voice(kind) => voices.push(kind),
             }
         }
         sounds.dedup();
         for sound in sounds {
             self.play_sound(sound);
+        }
+        // The quiz's opponent: a voice is picked whether or not it plays.
+        for kind in voices {
+            if let Mode::Screen(screen) = &self.mode
+                && let Kinds::Round(r) = &screen.kind
+            {
+                let (category, voiced) = (r.round().category, r.round().voiced);
+                let voice = self.game.engine.quiz.voice(category, kind);
+                if let Some(voice) = voice.filter(|_| voiced) {
+                    self.play_voice(voice);
+                }
+            }
         }
         if let Some((kind, mode, speed)) = fade {
             let old = self.canvas.clone();
@@ -2888,7 +2902,9 @@ mod tests {
             return;
         };
         let mixer = Mixer::new(CHANNELS);
-        for (script, style) in [("pm0907g", 0), ("qp_main", 1)] {
+        // The quiz from its title, which loads the questions: `qp_main`
+        // asks on its second showing, after a lost match.
+        for (script, style) in [("pm0907g", 0), ("quizp", 1)] {
             let choosing = |p: &Play| matches!(p.mode, Mode::Choice(_));
             let (mut play, mut canvas) = reach(Path::new(&dir), script, choosing).unwrap();
             let Mode::Choice(c) = &play.mode else {
