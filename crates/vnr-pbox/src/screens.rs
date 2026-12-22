@@ -26,7 +26,9 @@
 //! * **Staff room** (`sys 7a`, [`staff`]), the after-story's
 //!   **switches** (`sys 7c`, [`switches`]) and the typing game's **menus**
 //!   and lesson boards (`sys 96`, `9f`, [`pc`]), the quiz's title,
-//!   opponents, continue question and options (`sys 54`–`57`, [`quiz`]).
+//!   opponents, continue question and options (`sys 54`–`57`, [`quiz`]),
+//!   the typing game's VS and continue question (`sys 94`, `78`,
+//!   [`typing`]).
 //!
 //! The start and greeting menus: the hit map is the pictures' drawn
 //! pixels (`0x423910`, the later entry winning); entering an entry plays
@@ -42,6 +44,7 @@ pub mod quiz;
 pub mod quiz_round;
 pub mod staff;
 pub mod switches;
+pub mod typing;
 
 use std::sync::Arc;
 
@@ -54,6 +57,7 @@ use quiz::QuizMenu;
 use quiz_round::QuizRound;
 use staff::StaffMenu;
 use switches::SwitchMenu;
+use typing::TypingScreen;
 
 /// The screen's size.
 const SCREEN: (usize, usize) = (800, 600);
@@ -479,6 +483,7 @@ pub enum Kinds {
     Pc(PcMenu),
     Quiz(QuizMenu),
     Round(Box<QuizRound>),
+    Typing(TypingScreen),
 }
 
 /// One of the game's screens, with the wait after it came in.
@@ -539,7 +544,11 @@ impl OwnScreen {
     pub fn busy(&self) -> bool {
         self.ready_at.is_none_or(|at| self.now < at)
             || match &self.kind {
-                Kinds::Menu(_) | Kinds::Pc(_) | Kinds::Quiz(_) | Kinds::Round(_) => false,
+                Kinds::Menu(_)
+                | Kinds::Pc(_)
+                | Kinds::Quiz(_)
+                | Kinds::Round(_)
+                | Kinds::Typing(_) => false,
                 Kinds::Staff(s) => s.busy(),
                 Kinds::Switches(s) => s.busy(),
             }
@@ -559,6 +568,7 @@ impl OwnScreen {
             Kinds::Pc(m) => m.tick(now),
             Kinds::Quiz(m) => m.tick(now),
             Kinds::Round(r) => r.tick(now),
+            Kinds::Typing(t) => t.tick(now),
         }
     }
 
@@ -571,6 +581,7 @@ impl OwnScreen {
             Kinds::Pc(m) => m.point(x, y),
             Kinds::Quiz(m) => m.point(x, y),
             Kinds::Round(r) => r.point(x, y),
+            Kinds::Typing(t) => t.point(x, y),
         }
     }
 
@@ -583,6 +594,7 @@ impl OwnScreen {
             Kinds::Pc(m) => m.step(direction),
             Kinds::Quiz(m) => m.step(direction),
             Kinds::Round(r) => r.step(direction),
+            Kinds::Typing(t) => t.step(direction),
         }
     }
 
@@ -595,6 +607,7 @@ impl OwnScreen {
             Kinds::Pc(m) => m.other_key(),
             Kinds::Quiz(m) => m.side(direction),
             Kinds::Round(r) => r.side(direction),
+            Kinds::Typing(t) => t.side(direction),
         }
     }
 
@@ -617,6 +630,7 @@ impl OwnScreen {
             Kinds::Pc(m) => m.pick(at),
             Kinds::Quiz(m) => m.pick(at),
             Kinds::Round(r) => r.pick(at),
+            Kinds::Typing(t) => t.pick(at),
         }
     }
 
@@ -637,6 +651,7 @@ impl OwnScreen {
             Kinds::Quiz(m) => m.pointer_to_start(),
             // The question leaves the pointer where it is.
             Kinds::Round(_) => Vec::new(),
+            Kinds::Typing(t) => t.pointer_to_start(),
         }
     }
 
@@ -663,6 +678,7 @@ impl OwnScreen {
             Kinds::Pc(m) => m.draw(canvas),
             Kinds::Quiz(m) => m.draw(canvas),
             Kinds::Round(r) => r.draw(canvas),
+            Kinds::Typing(t) => t.draw(canvas),
         }
     }
 
@@ -679,6 +695,7 @@ impl OwnScreen {
             Kinds::Pc(m) => m.centre(0),
             Kinds::Quiz(m) => m.onward(),
             Kinds::Round(r) => r.pointer_at(1),
+            Kinds::Typing(t) => t.onward(),
         }
     }
 }

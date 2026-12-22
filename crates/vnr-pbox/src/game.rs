@@ -33,12 +33,13 @@
 //! | `1b` | `0x430bd0` | stop skipping (until the next message read before) |
 //! | `9d` | `0x4314e0` | auto advance of the minigames (kept) |
 //! | `15` | `0x432710` | note from the script, printed on stderr |
-//! | `30`, `31`, `42`, `45`, `98` | `0x432f30`, `0x433280`, `0x433900`, `0x4339a0`, `0x431440` | the staged [`Scene`]: background (`dummy` when missing), characters, cleared to black, plain colour, the typing board ([`stage::BOARD`]) |
+//! | `30`, `31`, `42`, `45`, `98`, `95` | `0x432f30`, `0x433280`, `0x433900`, `0x4339a0`, `0x431440`, `0x4313f0` | the staged [`Scene`]: background (`dummy` when missing), characters, cleared to black, plain colour, the typing board ([`stage::BOARD`]), the typing game's VS pictures |
+//! | `93` | `0x431350` | the typing game's gauges, on the scene on screen ([`Scene::gauges`]) |
 //! | `33`, `34`, `36` | `0x4334a0`, `0x433100`, `0x433080` | pop-ups ([`stage::POPUPS`]; kinds 0–18 wait with [`Pause::Popup`]), labels (the seventh number centres them or picks ＭＳ Ｐ明朝 bold, [`stage::Label`]), the PC clock |
 //! | `40`, `41`, `79` | `0x433910`, `0x4338e0`, `0x430ee0` | the staged scene goes on screen, with a transition ([`Pause::Transition`]) or at once; `79` drives the oden-stall scene ([`stage::Sanm`]) |
 //! | `60`, `63`, `64`, `70`, `73`, `74`, `80`, `83`, `89` | `0x433a20` … `0x433d50` | [`Audio`] cues ([`Engine::take_audio`]); skipping stops the effect or voice instead |
 //! | `03`, `04`, `05`, `12`, `18`, `19` | | window off, history line, speaker, date, clear the history, chapter |
-//! | `13`, `14`, `1c`, `32`, `93`, `95`, `a1`, `b1`, `c1` | | not kept yet (restore points, wallpaper, shortcuts, the typing game's pictures, logs this game never fills) |
+//! | `13`, `14`, `1c`, `32`, `a1`, `b1`, `c1` | | not kept yet (restore points, wallpaper, shortcuts, logs this game never fills) |
 //!
 //! The other registered numbers (`02`, `08`, `16`, `22`, `23`, `61`,
 //! `62`, `84`, `88`, `99`, `a0`, `a2`–`a4`, `b0`, `b2`, `b3`, `c0`, `c2`,
@@ -67,6 +68,7 @@ use vnr_adv2::vm::{Control, Host, Kind, Machine, Status, Value};
 use vnr_core::BackendError;
 
 use crate::names::Names;
+use crate::screens::typing;
 use crate::stage::{self, Audio, Label, Popup, Scene};
 use crate::window;
 
@@ -241,8 +243,13 @@ pub enum Screen {
     /// set `set` on background `page`, the pointer on entry `current`.
     /// 1-based pick.
     PcSubmenu { current: i32, set: i32, page: i32 },
-    /// `94` (`0x40b450`): the VS screen, animated; no answer.
-    TypingVersus { left: i32, right: i32 },
+    /// `94` (`0x40b450`): the VS screen, animated, with its pictures
+    /// ([`typing::versus_pictures`]); no answer.
+    TypingVersus {
+        left: i32,
+        right: i32,
+        pictures: [String; 4],
+    },
     /// `9c` (`0x40cfa0`): a round's score sheet; no answer.
     RoundScore { values: Vec<i32> },
     /// `7d` (`0x40cea0`): the total score; no answer.
@@ -1289,9 +1296,11 @@ impl Host for Engine {
                 return self.screen(screen, vec![result, a, b]);
             }
             0x94 => {
+                let (left, right) = (args.number(0), args.number(1));
                 let screen = Screen::TypingVersus {
-                    left: args.number(0),
-                    right: args.number(1),
+                    left,
+                    right,
+                    pictures: typing::versus_pictures(left, right, self.characters[3] != 0),
                 };
                 return self.screen(screen, Vec::new());
             }
@@ -1347,6 +1356,22 @@ impl Host for Engine {
                 }
             }
             0x9d => self.auto_advance = args.last_number(),
+            // Drawn on the screen (`DrawTypingGauge` `0x40b820`); a value
+            // out of 0–51 draws nothing.
+            0x93 => {
+                let (flags, value) = (args.number(0), args.number(1));
+                if typing::gauge_picture(value).is_some() {
+                    for x in typing::gauge_places(flags) {
+                        self.shown.add_gauge(x, value);
+                    }
+                }
+            }
+            // `TypingVersus(1, …)`: the VS pictures into the work buffer.
+            0x95 => {
+                let (left, right) = (args.number(0), args.number(1));
+                let switch = self.characters[3] != 0;
+                self.staged.versus = Some(typing::versus_pictures(left, right, switch));
+            }
 
             0x03..=0x05
             | 0x12..=0x15
@@ -1368,8 +1393,6 @@ impl Host for Engine {
             | 0x80
             | 0x83
             | 0x89
-            | 0x93
-            | 0x95
             | 0x98
             | 0xa1
             | 0xb1

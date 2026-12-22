@@ -444,21 +444,45 @@ pub struct Scene {
     pub clock: Option<String>,
     pub popups: Vec<Popup>,
     pub sanm: Option<Sanm>,
+    /// The typing game's VS pictures drawn into it (`sys 95`): the two
+    /// players and their names ([`crate::screens::typing`]).
+    pub versus: Option<[String; 4]>,
+    /// The typing game's gauges drawn on the screen (`sys 93`), as (x,
+    /// value), oldest first; only the scene on screen has them, so the
+    /// next scene shown drops them.
+    pub gauges: Vec<(i32, i32)>,
 }
 
 /// Most labels a scene holds.
 const LABELS: usize = 10;
 /// Most pop-ups on screen (`0x15707f2`).
 const POPUPS_SHOWN: usize = 5;
+/// Gauges kept at each place: the script draws the empty frame, then the
+/// value over it.
+const GAUGES_KEPT: usize = 2;
 
 impl Scene {
     /// What a new background or fill clears (`0x433220`, `0x408890`):
-    /// the labels, the clock, the pop-ups and the characters.
+    /// the labels, the clock, the pop-ups and the characters; what else
+    /// was drawn into the scene (the VS pictures) goes with the picture.
     pub fn clear_layers(&mut self) {
         self.characters.clear();
         self.labels.clear();
         self.clock = None;
         self.popups.clear();
+        self.versus = None;
+    }
+
+    /// `sys 93`: a gauge drawn at `x`. Each place keeps its last two,
+    /// which is what the script's frame-then-value leaves on screen.
+    pub fn add_gauge(&mut self, x: i32, value: i32) {
+        self.gauges.push((x, value));
+        while self.gauges.iter().filter(|g| g.0 == x).count() > GAUGES_KEPT {
+            let oldest = self.gauges.iter().position(|g| g.0 == x);
+            if let Some(i) = oldest {
+                self.gauges.remove(i);
+            }
+        }
     }
 
     pub fn set_background(&mut self, name: String) {

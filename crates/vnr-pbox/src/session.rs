@@ -84,9 +84,10 @@ use crate::screens::quiz::QuizMenu;
 use crate::screens::quiz_round::{self, Ink, QuizRound};
 use crate::screens::staff::StaffMenu;
 use crate::screens::switches::SwitchMenu;
+use crate::screens::typing::{self, TypingScreen};
 use crate::screens::{self, Kinds, OwnScreen, PictureMenu};
 use crate::stage::{Audio, Label, Popup, PopupPlay, Scene};
-use crate::window::{Button, Geometry, Look, Message, Skin, State};
+use crate::window::{Button, Geometry, Look, Message, Piece, Skin, State};
 
 pub const WIDTH: u32 = 800;
 pub const HEIGHT: u32 = 600;
@@ -98,12 +99,6 @@ pub const CHANNEL_VOICE: usize = 2;
 pub const CHANNEL_MOVIE: usize = 3;
 pub const CHANNELS: usize = 4;
 
-/// The box of the menus (message window style 0, `0x4243d0`): the
-/// rectangle, and the text's distance from its left, right and top edges.
-const WINDOW: (i32, i32, u32, u32) = (0, 440, 800, 160);
-const WINDOW_MARGIN: (f32, f32, f32) = (56.0, 84.0, 16.0);
-/// Highest the window grows when the text needs more room.
-const WINDOW_TOP: i32 = 200;
 /// Frames before a message's text starts to appear (the original's
 /// 100 ms, as in Pure Mail).
 const MESSAGE_PAUSE: u64 = 6;
@@ -125,11 +120,6 @@ enum Mode {
     Choice(Box<Choice>),
     /// One of the game's own screens.
     Screen(Box<OwnScreen>),
-    /// One of the menus; the answer is the picked entry's values.
-    Menu {
-        entries: Vec<(String, Vec<i32>)>,
-        hover: Option<usize>,
-    },
     /// Until a frame number; input ends it.
     Wait(u64),
     /// A pop-up playing once, until a frame number; with `cut`, a click
@@ -165,6 +155,10 @@ struct Shown {
     /// The oden-stall scene's own buffer, while it runs and after it
     /// stops, until the background changes.
     sanm: Option<SanmPlayer>,
+    /// The typing game's VS pictures in the scene (`sys 95`).
+    versus: [Option<Piece>; 4],
+    /// The typing game's gauges on screen, with the x they are drawn at.
+    gauges: Vec<(i32, Option<Piece>)>,
 }
 
 /// A running game.
@@ -561,6 +555,21 @@ impl Play {
             // Started (again): `LoadSanmScene` resets every track.
             self.shown.sanm = SanmPlayer::new(self.game.engine.assets());
         }
+        if scene.versus != self.shown.scene.versus {
+            self.shown.versus = match &scene.versus {
+                Some(names) => typing::load_versus(self.game.engine.assets(), names),
+                None => Default::default(),
+            };
+        }
+        if scene.gauges != self.shown.scene.gauges {
+            let assets = self.game.engine.assets();
+            self.shown.gauges = (scene.gauges.iter())
+                .map(|&(x, value)| {
+                    let name = typing::gauge_picture(value).unwrap_or_default();
+                    (x, Piece::load(assets, name, None))
+                })
+                .collect();
+        }
         self.shown.scene = scene;
         self.draw_scene();
         true
@@ -599,6 +608,9 @@ impl Play {
         if let Some(clock) = &self.shown.scene.clock {
             pc::draw_clock(&mut self.canvas, &self.shown.clock_digits, clock);
         }
+        for piece in self.shown.versus.iter().flatten() {
+            piece.draw_on(&mut self.canvas);
+        }
         for (popup, (frames, start)) in self.shown.scene.popups.iter().zip(&self.shown.popups) {
             if let Some(frames) = frames {
                 draw_popup(
@@ -607,6 +619,13 @@ impl Play {
                     frames,
                     self.frame.saturating_sub(*start),
                 );
+            }
+        }
+        // Drawn on the screen over all of it (`0x40b820`).
+        for (x, piece) in &self.shown.gauges {
+            if let Some(p) = piece {
+                let y = p.y + typing::GAUGE_LEFT.1;
+                self.canvas.draw(&p.sprite, p.x + x, y, 255);
             }
         }
     }
@@ -911,16 +930,27 @@ impl Play {
                 let round = QuizRound::new(self.game.engine.assets(), round);
                 self.open_screen(OwnScreen::new(Kinds::Round(Box::new(round))), old, None)
             }
-            Request::Screen { screen, .. } => match menu(&screen) {
-                Menu::Ask(entries) => Mode::Menu {
-                    entries,
-                    hover: None,
-                },
-                Menu::Answer(values) => {
-                    self.game.answer(&values);
-                    Mode::Running
-                }
-            },
+            Request::Screen {
+                screen: Screen::TypingVersus { pictures, .. },
+                ..
+            } => {
+                // Over the screen as it is (`0x40b450`), no transition.
+                let versus = typing::Versus::new(self.game.engine.assets(), &pictures);
+                let screen = OwnScreen::new(Kinds::Typing(TypingScreen::Versus(versus)));
+                self.open_screen(screen, old, None)
+            }
+            Request::Screen {
+                screen: Screen::TypingContinue { value },
+                ..
+            } => {
+                let question = typing::Continue::new(self.game.engine.assets(), value);
+                let screen = OwnScreen::new(Kinds::Typing(TypingScreen::Continue(question)));
+                self.open_screen(screen, old, None)
+            }
+            Request::Screen { screen, .. } => {
+                self.game.answer(&stand_in(&screen));
+                Mode::Running
+            }
             Request::Movie(name) => self.play_movie(&name),
             Request::StaffRoll { seen } => {
                 self.roll = Some(Roll::new(self.frame, seen));
@@ -1028,10 +1058,6 @@ impl Play {
         }
     }
 
-    fn line(&self) -> f32 {
-        self.player.line_height(self.player.text_px())
-    }
-
     /// Whether window style 0 is up with its button bar.
     fn bar_shown(&self) -> bool {
         !self.hidden
@@ -1115,7 +1141,6 @@ impl Play {
         let mut cut_popup = false;
         let mut roll = false;
         let voice_busy = self.player.wait_voice && self.playing(CHANNEL_VOICE);
-        let line = self.line();
         let mut answer = None;
         let look = Look::new(&self.player);
         match &mut self.mode {
@@ -1212,25 +1237,6 @@ impl Play {
                     if click.is_some() || advance {
                         cues.extend(screen.pick(click));
                     }
-                }
-            }
-            Mode::Menu { entries, hover } => {
-                let count = entries.len();
-                let at = |x, y| (0..count).find(|&i| hit(entry_rect(i, count, line), x, y));
-                if let Some((x, y)) = pointer {
-                    *hover = at(x, y);
-                }
-                if moved != 0 && count > 0 {
-                    let from = hover.map_or(if moved > 0 { -1 } else { 0 }, |h| h as i32);
-                    *hover = Some((from + moved).rem_euclid(count as i32) as usize);
-                }
-                let picked = match click {
-                    Some((x, y)) => at(x, y),
-                    None if advance => *hover,
-                    None => None,
-                };
-                if let Some(i) = picked {
-                    answer = Some(entries[i].1.clone());
                 }
             }
             Mode::Wait(until) => {
@@ -1354,6 +1360,7 @@ impl Play {
             if let Mode::Screen(screen) = &self.mode {
                 match &screen.kind {
                     Kinds::Staff(staff) => self.staff_pages = staff.pages,
+                    Kinds::Typing(typing) => stays = typing.stays(),
                     Kinds::Quiz(quiz) => {
                         stays = quiz.stays();
                         if let Some(quiz) = quiz.options_result() {
@@ -1373,7 +1380,7 @@ impl Play {
                 // The screen stays until the script draws.
                 self.stale = true;
             } else {
-                // The continue question puts the screen back as it was.
+                // The continue questions put the screen back as it was.
                 self.draw_scene();
             }
         }
@@ -1416,19 +1423,13 @@ impl Play {
         }
     }
 
-    /// The text of the message window, and the menus.
+    /// The text of the message window and the choices.
     fn draw_text(&mut self, canvas: &mut Surface) {
         if self.hidden {
             return;
         }
         let size = self.player.text_px();
-        let line = self.line();
         let contrast = self.player.high_contrast;
-        let window = if contrast {
-            Color::BLACK
-        } else {
-            (self.settings.message_window()).with_opacity(self.player.window_alpha())
-        };
         let outline = self.player.outline;
         let style = |color, shadow, bold| text_style(size, contrast, outline, color, shadow, bold);
         match &mut self.mode {
@@ -1451,23 +1452,6 @@ impl Play {
                     &mut self.mincho,
                 );
             }
-            Mode::Menu { entries, hover } => {
-                let count = entries.len();
-                let (x, y, w, h) = window_rect(count as f32 * line);
-                canvas.fill_rect(x, y, w, h, window);
-                let cs = self.settings.char_style(0);
-                let ts = style(cs.color, true, false);
-                for (i, (label, _)) in entries.iter().enumerate() {
-                    let rect = entry_rect(i, count, line);
-                    if *hover == Some(i) {
-                        let light = Color::rgba(255, 255, 255, 60);
-                        canvas.fill_rect(rect.0, rect.1, rect.2, rect.3, light);
-                    }
-                    let text = format!("{}. {label}", i + 1);
-                    let y = rect.1 as f32 + (line - size) / 2.0;
-                    canvas.text(&mut self.font, rect.0 as f32 + 10.0, y, &text, ts);
-                }
-            }
             Mode::Ended(reason) if !reason.is_empty() => {
                 let ts = style(Color::WHITE, true, false);
                 canvas.text(&mut self.font, 20.0, 20.0, reason, ts);
@@ -1477,54 +1461,13 @@ impl Play {
     }
 }
 
-/// How the interface answers one of the game's screens until it has
-/// them.
-enum Menu {
-    /// Entries for the player: a label and the values it answers.
-    Ask(Vec<(String, Vec<i32>)>),
-    /// Answered at once.
-    Answer(Vec<i32>),
-}
-
-/// The entries of a screen, or its answer. The typing game's continue
-/// screen is a list; its rounds are won; the screens without an answer
-/// go by.
-fn menu(screen: &Screen) -> Menu {
-    let ask = |entries: &[(&str, i32)]| {
-        Menu::Ask(
-            (entries.iter())
-                .map(|&(label, value)| (label.to_string(), vec![value]))
-                .collect(),
-        )
-    };
+/// The answer to one of the game's screens the session does not show
+/// yet: the typing game's rounds are won; the others go by.
+fn stand_in(screen: &Screen) -> Vec<i32> {
     match screen {
-        Screen::TypingContinue { .. } => ask(&[("Yes", 1), ("No", 2)]),
-        Screen::TypingRound { gauges, .. } => Menu::Answer(vec![1, gauges.0, gauges.1]),
-        _ => Menu::Answer(Vec::new()),
+        Screen::TypingRound { gauges, .. } => vec![1, gauges.0, gauges.1],
+        _ => Vec::new(),
     }
-}
-
-/// The message window, grown upwards when the text needs more than its
-/// height.
-fn window_rect(text_height: f32) -> (i32, i32, u32, u32) {
-    let (x, y, w, h) = WINDOW;
-    let bottom = y + h as i32;
-    let needed = ((text_height + 2.0 * WINDOW_MARGIN.2).ceil() as i32)
-        .max(h as i32)
-        .min(bottom - WINDOW_TOP);
-    (x, bottom - needed, w, needed as u32)
-}
-
-/// Entry `i` of a menu of `count`, with lines `line` pixels tall.
-fn entry_rect(i: usize, count: usize, line: f32) -> (i32, i32, u32, u32) {
-    let (x, y, w, _) = window_rect(count as f32 * line);
-    let left = x + WINDOW_MARGIN.0 as i32 - 20;
-    (
-        left,
-        y + WINDOW_MARGIN.2 as i32 + (i as f32 * line) as i32,
-        w - 2 * left as u32,
-        line as u32,
-    )
 }
 
 /// Frames of the screen per frame of `popup`: `ms` for those that play
@@ -1683,10 +1626,6 @@ fn draw_popup(canvas: &mut Canvas, popup: &Popup, frames: &[Sprite], elapsed: u6
     for frame in &frames[first as usize..=last as usize] {
         canvas.draw(frame, popup.x, popup.y, 255);
     }
-}
-
-fn hit(rect: (i32, i32, u32, u32), x: i32, y: i32) -> bool {
-    x >= rect.0 && y >= rect.1 && x < rect.0 + rect.2 as i32 && y < rect.1 + rect.3 as i32
 }
 
 /// The game's colour and shadow, then the player's text settings.
@@ -2593,6 +2532,94 @@ mod tests {
         assert!(!matches!(play.mode, Mode::Screen(_)), "{:?}", play.mode);
     }
 
+    /// A typing match from `pc1_ai`: the VS slides in over the scene and
+    /// stays in it (`sys 95`), the gauges come on screen after the rounds
+    /// and go with the next scene; the continue question counts, YES
+    /// answers 1 and the screen comes back (needs `PBOX_GAME_DIR`; shots
+    /// `typing-versus-sliding`, `typing-versus`, `typing-gauges`,
+    /// `typing-continue`).
+    #[test]
+    fn a_typing_match_shows_its_versus_and_gauges() {
+        let Some(dir) = std::env::var_os("PBOX_GAME_DIR") else {
+            eprintln!("PBOX_GAME_DIR not set, skipping");
+            return;
+        };
+        let Ok(mut play) = Play::new(Path::new(&dir), String::new(), Some("pc1_ai"), None) else {
+            eprintln!("no font, skipping");
+            return;
+        };
+        play.start(Start::NewGame).unwrap();
+        let mixer = Mixer::new(CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        let versus = |p: &Play| {
+            matches!(&p.mode, Mode::Screen(s)
+                if matches!(&s.kind, Kinds::Typing(TypingScreen::Versus(_))))
+        };
+        let mut n = play_until(&mut play, &mixer, &mut canvas, 0, 20000, (600, 100), versus);
+        // Halfway through the slide, input changes nothing.
+        let start = n;
+        for _ in 0..45 {
+            feed(&mut play, &mixer, &mut canvas, n, &[click_at(400, 300)]);
+            n += 1;
+        }
+        assert!(versus(&play));
+        shoot(&canvas, "typing-versus-sliding");
+        while versus(&play) {
+            feed(&mut play, &mixer, &mut canvas, n, &[]);
+            n += 1;
+            assert!(n < start + 600, "the VS does not end");
+        }
+        // 25 steps of 60 ms and three seconds: 270 frames.
+        let frames = n - start;
+        assert!((260..300).contains(&frames), "{frames}");
+        n = play_until(&mut play, &mixer, &mut canvas, n, 600, (-1, -1), |p| {
+            p.shown.scene.versus.is_some()
+        });
+        shoot(&canvas, "typing-versus");
+        n = play_until(&mut play, &mixer, &mut canvas, n, 40000, (600, 100), |p| {
+            p.shown.gauges.iter().any(|(_, piece)| piece.is_some())
+        });
+        feed(&mut play, &mixer, &mut canvas, n, &[]);
+        n += 1;
+        shoot(&canvas, "typing-gauges");
+        let gauges = play.game.engine.scene().gauges.clone();
+        assert!(
+            gauges.iter().all(|&(x, _)| x == typing::GAUGE_LEFT.0),
+            "{gauges:?}"
+        );
+        // The next scene shown drops them.
+        n = play_until(&mut play, &mixer, &mut canvas, n, 40000, (600, 100), |p| {
+            p.shown.gauges.is_empty()
+        });
+        // The continue question over the screen as it is.
+        let before = canvas.clone();
+        play.mode = play.wait_for(
+            Request::Screen {
+                screen: Screen::TypingContinue { value: 3 },
+                variables: Vec::new(),
+            },
+            before.clone(),
+        );
+        feed(&mut play, &mixer, &mut canvas, n, &[]);
+        n += 1;
+        assert_ne!(canvas.rgba(), before.rgba());
+        let Mode::Screen(s) = &play.mode else {
+            panic!("{:?}", play.mode)
+        };
+        let (x, y) = s.onward().unwrap();
+        feed(
+            &mut play,
+            &mixer,
+            &mut canvas,
+            n,
+            &[InputEvent::MouseMove { x, y }],
+        );
+        n += 1;
+        shoot(&canvas, "typing-continue");
+        feed(&mut play, &mixer, &mut canvas, n, &[click_at(x, y)]);
+        assert!(!matches!(play.mode, Mode::Screen(_)), "{:?}", play.mode);
+    }
+
     /// A quiz match from `quizp`: each question comes with its text, the
     /// pointer lights an answer, keys 1–4 answer (right, then one wrong),
     /// and the match plays to its end, back to the quiz's menus (needs
@@ -3006,10 +3033,10 @@ mod tests {
             for x in 0..WIDTH {
                 if play.canvas.pixel(x, y) != before.pixel(x, y) {
                     changed += 1;
-                    assert!(
-                        hit((mouth.x, mouth.y, w, h), x as i32, y as i32),
-                        "{x}, {y}"
-                    );
+                    let (x, y) = (x as i32, y as i32);
+                    let inside = (mouth.x..mouth.x + w as i32).contains(&x)
+                        && (mouth.y..mouth.y + h as i32).contains(&y);
+                    assert!(inside, "{x}, {y}");
                 }
             }
         }
@@ -3067,17 +3094,11 @@ mod tests {
     }
 
     #[test]
-    fn menus_answer_the_screens() {
-        let Menu::Ask(entries) = menu(&Screen::TypingContinue { value: 0 }) else {
-            panic!()
-        };
-        assert_eq!(entries.len(), 2);
-        let Menu::Answer(values) = menu(&Screen::TypingRound {
+    fn stand_ins_answer_the_screens() {
+        let values = stand_in(&Screen::TypingRound {
             values: [0; 4],
             gauges: (5, 6),
-        }) else {
-            panic!()
-        };
+        });
         assert_eq!(values, [1, 5, 6]);
     }
 
@@ -3100,6 +3121,9 @@ mod tests {
         let title = "ぷれじゃ〜ボックス".to_string();
         let mut play = Play::new(dir, title, Some(script), None).unwrap();
         play.start(Start::NewGame).unwrap();
+        // A fixed `rand`, so the quiz's answers (and whether the first
+        // entry is right) are the same each run.
+        play.game.engine.quiz.seed = 1;
         let mixer = Mixer::new(CHANNELS);
         let mut canvas = Canvas::new(WIDTH, HEIGHT);
         for number in 0..20_000 {
@@ -3107,10 +3131,6 @@ mod tests {
                 Mode::Choice(c) => {
                     let (x, y, w, h) = c.slot(0);
                     Some(click_at(x + w / 2, y + h / 2))
-                }
-                Mode::Menu { entries, .. } => {
-                    let (x, y, ..) = entry_rect(0, entries.len(), play.line());
-                    Some(click_at(x + 20, y + 5))
                 }
                 Mode::Screen(screen) if number % 20 == 19 => {
                     screen.onward().map(|(x, y)| click_at(x, y))
