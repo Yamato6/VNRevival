@@ -13,6 +13,8 @@ vnr-core.workspace = true
 vnr-adv2.workspace = true
 overflow-adv2.workspace = true
 chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

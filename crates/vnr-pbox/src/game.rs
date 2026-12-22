@@ -24,7 +24,7 @@
 //! | `e1` | `0x4318f0` | [`Request::LoadScreen`] (posts command `0xbba`) |
 //! | `f4` | `0x431300` | [`Request::DisplaySettings`] |
 //! | `35` | `0x4342d0` | [`Request::Movie`] |
-//! | `d3` | `0x431820` | [`Request::StaffRoll`] (heroine, music track) |
+//! | `d3` | `0x431820` | the music, then [`Request::StaffRoll`] ([`crate::roll`]) |
 //! | `20`, `21`, `40`, `65`, `75`, `85` | `0x432c40`, `0x432cb0`, `0x433910`, `0x433bd0`, `0x434200`, `0x434180` | [`Request::Pause`]: a click, a time, a transition, the end of a sound, the music, a voice |
 //! | `d5`, `7a`, `7b`, `7c`, `54`–`57`, `78`, `96`, `9a`, `9f`, `50`, `90`, `94`, `9c`, `7d` | see [`Screen`] | [`Request::Screen`]; the answer goes into the handler's variables |
 //! | `51`, `52`, `53`, `58` | `0x4310a0`, `0x431070`, `0x431080`, `0x431090` | the quiz table ([`Quiz`]) |
@@ -259,9 +259,9 @@ pub enum Request {
         variables: Vec<u16>,
     },
     Movie(String),
+    /// The staff roll; `seen` before, the player may leave it.
     StaffRoll {
-        heroine: i32,
-        track: i32,
+        seen: bool,
     },
     /// The hero's name dialog.
     Names,
@@ -675,6 +675,21 @@ impl Engine {
         self.require(found, "SOUND.DAT", file)
     }
 
+    /// `PlayBgm` (`0x4067e0`): plays music track `track`.
+    fn play_music(&mut self, track: i32, once: bool) {
+        let Some(music) = Audio::music(track, once) else {
+            self.require(false, "SOUND.DAT", &format!("music track {track}"));
+            return;
+        };
+        if let Audio::Music { name, midi, .. } = &music {
+            self.require_sound(&format!("{name}.ADPS"));
+            if let Some(midi) = midi {
+                self.require_sound(midi);
+            }
+        }
+        self.cue(music);
+    }
+
     /// Whether voice `name` was shipped. The scripts name 114 voices
     /// that `VOICE.DAT` does not hold; the original plays nothing for
     /// them, so they are not counted as missing.
@@ -781,21 +796,7 @@ impl Engine {
             }
             0x63 => self.cue(Audio::StopSound),
             0x64 => self.cue(Audio::FadeSound(args.last_number())),
-            0x70 => match Audio::music(args.number(0), args.number(1) != 0) {
-                Some(music) => {
-                    if let Audio::Music { name, midi, .. } = &music {
-                        self.require_sound(&format!("{name}.ADPS"));
-                        if let Some(midi) = midi {
-                            self.require_sound(midi);
-                        }
-                    }
-                    self.cue(music);
-                }
-                None => {
-                    let file = format!("music track {}", args.number(0));
-                    self.require(false, "SOUND.DAT", &file);
-                }
-            },
+            0x70 => self.play_music(args.number(0), args.number(1) != 0),
             0x73 => self.cue(Audio::StopMusic),
             0x74 => self.cue(Audio::FadeMusic(args.last_number())),
             0x80 => {
@@ -860,11 +861,12 @@ impl Host for Engine {
             0xf4 => return self.ask(Request::DisplaySettings, Vec::new()),
             0x35 => return self.ask(Request::Movie(args.text(0)), Vec::new()),
             0xd3 => {
-                let request = Request::StaffRoll {
-                    heroine: args.number(0),
-                    track: args.number(1),
-                };
-                return self.ask(request, Vec::new());
+                self.play_music(args.number(1), false);
+                for file in crate::roll::files() {
+                    self.require_graphic(&file);
+                }
+                let seen = args.number(0) != 0;
+                return self.ask(Request::StaffRoll { seen }, Vec::new());
             }
             0x20 => return self.ask(Request::Pause(Pause::Click), Vec::new()),
             0x33 => return self.popup(&args),

@@ -901,6 +901,8 @@ version = "1.1.0"
 dependencies = [
  "chrono",
  "overflow-adv2",
+ "serde",
+ "serde_json",
  "vnr-adv2",
  "vnr-core",
 ]

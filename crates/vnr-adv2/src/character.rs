@@ -51,6 +51,16 @@ pub struct Mouth {
     pub frames: Vec<Sprite>,
 }
 
+/// A mouth that is part of a full-screen picture: opaque patches.
+pub struct PictureMouth {
+    /// Speaker style whose voice moves it.
+    pub speaker: usize,
+    pub x: i32,
+    pub y: i32,
+    /// Closed, half open, open.
+    pub frames: Vec<Sprite>,
+}
+
 /// A character on the screen.
 #[derive(Clone)]
 pub struct Character {

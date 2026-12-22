@@ -13,7 +13,7 @@ use overflow_adv2::{Anim, Image, Pack, PixelFormat, audio, graphic, image};
 use vnr_core::audio::SAMPLE_RATE;
 use vnr_core::{BackendError, Clip, Color, Sprite};
 
-use crate::character::{MOUTH_FRAMES, Mouth};
+use crate::character::{MOUTH_FRAMES, Mouth, PictureMouth};
 
 type PackFile = Pack<BufReader<File>>;
 
@@ -289,6 +289,36 @@ impl Assets {
         })();
         self.mouths.insert(key, mouth.clone());
         mouth
+    }
+
+    /// The mouths drawn over full-screen picture `stem` (`stem.anim`,
+    /// not cached); empty when it has none.
+    pub fn picture_mouths(&mut self, stem: &str) -> Vec<PictureMouth> {
+        let Some(entry) = self.graphic.find(&format!("{stem}.anim")).cloned() else {
+            return Vec::new();
+        };
+        let Ok(data) = self.graphic.read(&entry) else {
+            return Vec::new();
+        };
+        let Ok(anim) = Anim::parse(&data) else {
+            return Vec::new();
+        };
+        (anim.tracks.iter().enumerate())
+            .map(|(n, track)| PictureMouth {
+                speaker: track.unknown as usize,
+                x: track.rect.x as i32,
+                y: track.rect.y as i32,
+                frames: (1..=MOUTH_FRAMES)
+                    .map_while(|slot| {
+                        let frame = (anim.frames.iter())
+                            .find(|f| (f.track, f.slot) == (n, slot))
+                            .filter(|f| f.encoding == FrameEncoding::Bgr)?;
+                        anim.decode_frame(&data, frame).ok().map(to_sprite)
+                    })
+                    .collect(),
+            })
+            .filter(|mouth| !mouth.frames.is_empty())
+            .collect()
     }
 
     /// A sound effect or music track from `SOUND.DAT`.

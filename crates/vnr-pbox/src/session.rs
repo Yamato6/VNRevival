@@ -16,8 +16,14 @@
 //!   (`0x414ac0`). The other kinds fade until their own effects are done.
 //! * **Characters** (`0x408960`): a missing `.char` shows `dummy.char` and
 //!   `dummy2.char` in turn.
+//! * **Mouths** (`0x408d50`): Pure Mail's for characters. The background
+//!   pictures with an `.anim` (the title screens, for one) have
+//!   mouths too, one per speaker, as opaque patches over everything.
 //! * **Music** (`PlayBgm`, `0x4067e0`): the `.ADPS` recording, or with the
-//!   INI's `BgmType` at 1 the track's `.MIDD`, synthesized.
+//!   INI's `BgmType` at 1 the track's `.MIDD`, synthesized. The player can
+//!   choose; the track playing starts over in its other version
+//!   (`0x406710`).
+//! * **Staff roll** (`sys d3`): see [`crate::roll`].
 //! * **Skipping**: holding Ctrl skips only text read before
 //!   (`CheckReadMessage`, `0x424d80`), unless the player's settings skip
 //!   unread text too; the messages read are kept in `read.json`.
@@ -37,7 +43,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use vnr_adv2::character::{self, Cast, Character, MOUTH_PERIOD, MOUTH_WINDOW, Mouth, NO_TINT};
+use vnr_adv2::character::{
+    self, Cast, Character, MOUTH_PERIOD, MOUTH_WINDOW, Mouth, NO_TINT, PictureMouth,
+};
 use vnr_adv2::game::{DUCK_HOLD_FRAMES, fade_base, fade_frames};
 use vnr_adv2::ini::Settings;
 use vnr_adv2::movie::Movie;
@@ -47,12 +55,14 @@ use vnr_adv2::transition::{self, Effect, Transition};
 use vnr_core::midi::Song;
 use vnr_core::ui::Surface;
 use vnr_core::{
-    BackendError, Canvas, Color, Ducking, Font, FontChoice, FontFamily, Frame, HistoryEntry,
-    InputEvent, Key, Mixer, MouseButton, Outline, SaveData, Session, SessionEvent,
-    Settings as PlayerSettings, Sprite, Start, TextStyle,
+    BackendError, Canvas, Color, Ducking, Font, FontChoice, FontFamily, Frame, GameOption,
+    HistoryEntry, InputEvent, Key, Language, Mixer, MouseButton, Outline, SaveData, Session,
+    SessionEvent, Settings as PlayerSettings, Sprite, Start, TextStyle,
 };
 
 use crate::game::{Game, Pause, Request, Screen};
+use crate::options::GameOptions;
+use crate::roll::{self, Cue, Roll};
 use crate::sanm::SanmPlayer;
 use crate::stage::{Audio, Label, Popup, PopupPlay, Scene};
 
@@ -114,6 +124,8 @@ enum Mode {
     /// Until a mixer channel is silent; input ends it.
     Channel(usize),
     Movie,
+    /// The staff roll ([`Play::roll`]).
+    Roll,
     Ended(String),
 }
 
@@ -122,6 +134,8 @@ enum Mode {
 struct Shown {
     scene: Scene,
     background: Option<Arc<Sprite>>,
+    /// The background's mouths, with the frame shown once they moved.
+    mouths: Vec<(PictureMouth, Option<usize>)>,
     cast: Cast,
     /// The frames of each of the scene's pop-ups and the frame it
     /// started at.
@@ -156,8 +170,11 @@ pub struct Play {
     transition: Option<Transition>,
     /// `GrpWipeWait` (ms per transition step).
     wipe_wait: u32,
-    /// The original's `BgmType`: music as MIDI.
-    midi_music: bool,
+    options: GameOptions,
+    /// The music last asked for: its recording, its MIDI version and
+    /// whether it plays once.
+    music: Option<(String, Option<String>, bool)>,
+    roll: Option<Roll>,
     /// The folder of the game's own data.
     data_dir: Option<PathBuf>,
     movie: Option<Movie>,
@@ -186,7 +203,6 @@ impl Play {
         let wipe_wait = settings
             .int("GrpWipeWait")
             .map_or(transition::DEFAULT_WAIT_MS, |v| v.clamp(1, 1000) as u32);
-        let midi_music = settings.int("BgmType") == Some(1);
         let effect_anime = settings.int("EffectAnime") != Some(0);
         let (font, font_choice) = match font {
             Some(path) => (Font::load(&path, 0)?, None),
@@ -217,7 +233,9 @@ impl Play {
             canvas: Canvas::new(WIDTH, HEIGHT),
             transition: None,
             wipe_wait,
-            midi_music,
+            options: GameOptions::default(),
+            music: None,
+            roll: None,
             data_dir: None,
             movie: None,
             next_dummy: 0,
@@ -232,17 +250,22 @@ impl Play {
     }
 
     /// Sets the folder of the game's own data: the messages read
-    /// (`read.json`).
+    /// (`read.json`) and its options (`options.json`).
     pub fn set_data_dir(&mut self, dir: Option<PathBuf>) {
         self.data_dir = dir;
         if let Some(dir) = &self.data_dir {
             self.game.engine.read = ReadMessages::open(dir.join("read.json"));
+            self.options = GameOptions::load(dir);
         }
     }
 
-    /// Whether music plays from the `.MIDD` files.
-    pub fn set_midi_music(&mut self, on: bool) {
-        self.midi_music = on;
+    /// The original's `BgmType`: music as MIDI.
+    fn ini_midi(&self) -> bool {
+        self.settings.int("BgmType") == Some(1)
+    }
+
+    fn midi_music(&self) -> bool {
+        self.options.midi_music.unwrap_or(self.ini_midi())
     }
 
     /// The engine, for tests.
@@ -264,6 +287,8 @@ impl Play {
         self.shown = Shown::default();
         self.canvas.clear(Color::BLACK);
         self.transition = None;
+        self.roll = None;
+        self.music = None;
         Ok(())
     }
 
@@ -316,15 +341,23 @@ impl Play {
         }
     }
 
+    fn fade_music(&mut self, code: i32) {
+        self.music = None;
+        self.fade(CHANNEL_MUSIC, code);
+    }
+
     /// Plays the engine's sound cues.
     fn play_cues(&mut self) {
         for cue in self.game.engine.take_audio() {
             match cue {
                 Audio::Music {
                     name, midi, once, ..
-                } => self.play_music(&name, midi.as_deref(), once),
+                } => {
+                    self.play_music(&name, midi.as_deref(), once);
+                    self.music = Some((name, midi, once));
+                }
                 Audio::StopMusic => self.stop(CHANNEL_MUSIC),
-                Audio::FadeMusic(code) => self.fade(CHANNEL_MUSIC, code),
+                Audio::FadeMusic(code) => self.fade_music(code),
                 Audio::Sound { name, looping } => {
                     let clip = self.game.engine.assets().sound(&name).map(|clip| {
                         match (looping, clip.is_looping()) {
@@ -352,7 +385,7 @@ impl Play {
         let Some(mixer) = self.mixer.clone() else {
             return;
         };
-        if self.midi_music
+        if self.midi_music()
             && let Some(file) = midi
         {
             let song = (self.game.engine.assets().sound_data(file)).and_then(|data| {
@@ -425,6 +458,11 @@ impl Play {
         if scene.background != self.shown.scene.background {
             self.shown.background = (scene.background.as_deref())
                 .and_then(|name| self.game.engine.assets().picture(name, &["crgb"]));
+            let mouths = (scene.background.as_deref())
+                .map(|name| self.game.engine.assets().picture_mouths(name));
+            self.shown.mouths = (mouths.into_iter().flatten())
+                .map(|mouth| (mouth, None))
+                .collect();
         }
         if scene.characters != self.shown.scene.characters {
             let mut cast = Cast::default();
@@ -480,6 +518,12 @@ impl Play {
             self.canvas.draw(background, 0, 0, 255);
         }
         self.shown.cast.draw(&mut self.canvas);
+        for (mouth, frame) in &self.shown.mouths {
+            if let Some(frame) = frame {
+                let patch = &mouth.frames[*frame];
+                self.canvas.draw(patch, mouth.x, mouth.y, 255);
+            }
+        }
         for label in &self.shown.scene.labels {
             let font = match &mut self.mincho {
                 Some(mincho) if label.has(Label::MINCHO_BOLD) => mincho,
@@ -521,9 +565,11 @@ impl Play {
     }
 
     /// Every [`MOUTH_PERIOD`] frames, moves the mouths of the characters
-    /// whose speaker's voice plays.
+    /// and of the background whose speaker's voice plays.
     fn move_mouths(&mut self) {
-        if !self.frame.is_multiple_of(MOUTH_PERIOD) || self.shown.cast.is_empty() {
+        if !self.frame.is_multiple_of(MOUTH_PERIOD)
+            || (self.shown.cast.is_empty() && self.shown.mouths.is_empty())
+        {
             return;
         }
         let peak = (self.mixer.as_ref())
@@ -531,7 +577,16 @@ impl Play {
             .and_then(|m| m.peak(CHANNEL_VOICE, MOUTH_WINDOW));
         let frame = character::mouth_frame(peak, &mut self.mouth_step);
         let speaker = self.game.engine.speaker().0.max(0) as usize;
-        if self.shown.cast.set_mouths(speaker, frame) {
+        let mut moved = self.shown.cast.set_mouths(speaker, frame);
+        for (mouth, shown) in &mut self.shown.mouths {
+            // The others stay as they are.
+            let wanted = Some(frame.min(mouth.frames.len() - 1));
+            if mouth.speaker == speaker && *shown != wanted {
+                *shown = wanted;
+                moved = true;
+            }
+        }
+        if moved {
             self.draw_scene();
         }
     }
@@ -557,6 +612,43 @@ impl Play {
                 self.wipe_wait,
             )),
         };
+    }
+
+    /// Runs the staff roll up to this frame; `leave` asks to end it.
+    fn tick_roll(&mut self, leave: bool) {
+        let due = (self.roll.as_mut()).map_or(vec![Cue::End], |r| r.tick(self.frame, leave));
+        for cue in due {
+            match cue {
+                Cue::Picture { n, slow } => {
+                    let old = self.canvas.clone();
+                    let name = roll::picture_file(n);
+                    match self.game.engine.assets().picture(&name, &["crgb"]) {
+                        Some(picture) => self.canvas.draw(&picture, 0, 0, 255),
+                        None => self.canvas.clear(Color::BLACK),
+                    }
+                    self.transition = Some(Transition::new(
+                        Effect::Fade,
+                        old,
+                        self.frame,
+                        transition::step(if slow { 4 } else { 0 }),
+                        self.wipe_wait,
+                    ));
+                }
+                Cue::Page(n) => {
+                    let page = self.game.engine.assets().gray(&roll::page_file(n));
+                    if let (Some(roll), Some((608, _, rows))) = (&mut self.roll, page) {
+                        roll.show_page(rows);
+                    }
+                }
+                Cue::FadeMusic => self.fade_music(4),
+                Cue::End => {
+                    self.stop(CHANNEL_MUSIC);
+                    self.transition = None;
+                    self.roll = None;
+                    self.mode = Mode::Running;
+                }
+            }
+        }
     }
 
     /// Runs the script until it waits for something, and starts waiting.
@@ -651,9 +743,11 @@ impl Play {
                 }
             },
             Request::Movie(name) => self.play_movie(&name),
-            Request::StaffRoll { .. } | Request::LoadScreen | Request::DisplaySettings => {
-                Mode::Running
+            Request::StaffRoll { seen } => {
+                self.roll = Some(Roll::new(self.frame, seen));
+                Mode::Roll
             }
+            Request::LoadScreen | Request::DisplaySettings => Mode::Running,
             Request::Names => Mode::Running,
             Request::Quit => {
                 self.stop_all();
@@ -742,6 +836,7 @@ impl Play {
         let skip = self.game.engine.skipping;
         let step = self.reveal_step();
         let mut cut_popup = false;
+        let mut roll = false;
         let voice_busy = self.player.wait_voice && self.playing(CHANNEL_VOICE);
         let line = self.line();
         let mut answer = None;
@@ -838,7 +933,11 @@ impl Play {
                     self.mode = Mode::Running;
                 }
             }
+            Mode::Roll => roll = true,
             Mode::Running | Mode::Ended(_) => {}
+        }
+        if roll {
+            self.tick_roll(advance);
         }
         if cut_popup {
             // The last frame, faded in (`0x408eb0`).
@@ -1174,10 +1273,15 @@ impl Session for Play {
         }
         self.input(frame);
         self.run();
-        if self.sanm_moves() || self.popups_move() {
-            self.draw_scene();
+        if self.mode == Mode::Roll {
+            // Its first picture, on the frame it starts.
+            self.tick_roll(false);
+        } else {
+            if self.sanm_moves() || self.popups_move() {
+                self.draw_scene();
+            }
+            self.move_mouths();
         }
-        self.move_mouths();
         let event = self.event.take().unwrap_or(SessionEvent::Continue);
         if let Some(movie) = &self.movie {
             movie.draw(frame.canvas);
@@ -1186,6 +1290,9 @@ impl Session for Play {
         match &self.transition {
             Some(t) if !t.done(frame.number) => t.draw(&self.canvas, frame.canvas, frame.number),
             _ => frame.canvas.blend_from(&self.canvas, 255),
+        }
+        if let Some(roll) = &self.roll {
+            roll.draw(frame.canvas);
         }
         if !self.overlay {
             self.draw_text(&mut Surface::unscaled(frame.canvas));
@@ -1237,6 +1344,27 @@ impl Session for Play {
                 Err(e) => eprintln!("{e}"),
             }
         }
+    }
+
+    fn options(&mut self, language: Language) -> Vec<GameOption> {
+        self.options.fields(language, self.ini_midi())
+    }
+
+    fn set_option(&mut self, id: &str, value: &str) -> Result<(), String> {
+        let before = self.midi_music();
+        self.options.set(id, value)?;
+        if self.midi_music() != before
+            && self.playing(CHANNEL_MUSIC)
+            && let Some((name, midi, once)) = self.music.clone()
+        {
+            self.play_music(&name, midi.as_deref(), once);
+        }
+        if let Some(dir) = &self.data_dir
+            && let Err(e) = self.options.store(dir)
+        {
+            eprintln!("could not save the game options: {e}");
+        }
+        Ok(())
     }
 
     fn silence(&mut self) {
@@ -1666,6 +1794,130 @@ mod tests {
             "{} vs {source}",
             clip.frames()
         );
+    }
+
+    /// The last chapter ends in the staff roll, with its music, which
+    /// runs to its end (needs `PBOX_GAME_DIR`).
+    #[test]
+    fn the_staff_roll_runs_to_its_end() {
+        let Some(dir) = std::env::var_os("PBOX_GAME_DIR") else {
+            eprintln!("PBOX_GAME_DIR not set, skipping");
+            return;
+        };
+        let Ok(mut play) = Play::new(Path::new(&dir), String::new(), Some("pm0926ga"), None) else {
+            eprintln!("no font, skipping");
+            return;
+        };
+        play.apply(&PlayerSettings {
+            skip_unread: true,
+            ..PlayerSettings::default()
+        });
+        play.start(Start::NewGame).unwrap();
+        play.game.engine.hold_skip(true);
+        let mixer = Mixer::new(CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        let rolling = |p: &Play| p.mode == Mode::Roll;
+        play_until(&mut play, &mixer, &mut canvas, 0, 40_000, (9, 9), rolling);
+        play.game.engine.hold_skip(false);
+        assert!(mixer.is_playing(CHANNEL_MUSIC));
+
+        // Halfway through the first page.
+        let start = play.frame;
+        let page = roll::timeline()
+            .iter()
+            .find(|c| c.1 == Cue::Page(0))
+            .unwrap()
+            .0;
+        let middle = start + (page + 480 * 13) * 60 / 1000;
+        let reached = |p: &Play| p.frame >= middle;
+        let n = play_until(
+            &mut play,
+            &mixer,
+            &mut canvas,
+            start + 1,
+            2000,
+            (9, 9),
+            reached,
+        );
+        shoot(&canvas, "staff-roll");
+        let changed = (70..530)
+            .flat_map(|y| (556..756).map(move |x| (x, y)))
+            .filter(|&(x, y)| canvas.pixel(x, y) != play.canvas.pixel(x, y))
+            .count();
+        assert!(changed > 1000, "only {changed} pixels of text");
+        // Clicks do not leave a roll never seen.
+        let ended = |p: &Play| p.roll.is_none();
+        let end = play_until(&mut play, &mixer, &mut canvas, n, 6000, (9, 9), ended);
+        let whole = roll::timeline().last().unwrap().0 * 60 / 1000;
+        assert!((end - start).abs_diff(whole) < 5, "{} frames", end - start);
+    }
+
+    /// A background picture's mouths are patches inside it, one per
+    /// speaker (needs `PBOX_GAME_DIR`).
+    #[test]
+    fn background_pictures_have_mouths() {
+        let Some(mut play) = open() else {
+            eprintln!("PBOX_GAME_DIR not set or no font, skipping");
+            return;
+        };
+        for mouth in play.game.engine.assets().picture_mouths("titl1") {
+            assert_eq!(mouth.frames.len(), 3);
+            assert!((1..32).contains(&mouth.speaker), "{}", mouth.speaker);
+        }
+        // Moved, the patch covers the picture there and nothing else.
+        let mouths = play.game.engine.assets().picture_mouths("titl1");
+        let speaker = mouths[0].speaker;
+        let picture = play.game.engine.assets().picture("titl1", &["crgb"]);
+        play.shown.background = picture;
+        play.shown.mouths = mouths.into_iter().map(|m| (m, None)).collect();
+        play.draw_scene();
+        let before = play.canvas.clone();
+        play.shown.mouths[0].1 = Some(2);
+        play.draw_scene();
+        let (mouth, _) = &play.shown.mouths[0];
+        assert_eq!(mouth.speaker, speaker);
+        let (w, h) = (mouth.frames[2].width, mouth.frames[2].height);
+        let mut changed = 0;
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                if play.canvas.pixel(x, y) != before.pixel(x, y) {
+                    changed += 1;
+                    assert!(
+                        hit((mouth.x, mouth.y, w, h), x as i32, y as i32),
+                        "{x}, {y}"
+                    );
+                }
+            }
+        }
+        assert!(changed > 20, "only {changed} pixels moved");
+    }
+
+    /// Choosing MIDI starts the track playing over in its other version,
+    /// and is kept (needs `PBOX_GAME_DIR`).
+    #[test]
+    fn the_music_changes_while_it_plays() {
+        let Some(mut play) = open() else {
+            eprintln!("PBOX_GAME_DIR not set or no font, skipping");
+            return;
+        };
+        let data = std::env::temp_dir().join(format!("vnr-pbox-music-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        play.set_data_dir(Some(data.clone()));
+        play.start(Start::NewGame).unwrap();
+        let mixer = Mixer::new(CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        let music =
+            |p: &Play| p.playing(CHANNEL_MUSIC) && matches!(&p.music, Some((_, Some(_), _)));
+        play_until(&mut play, &mixer, &mut canvas, 0, 20_000, (400, 300), music);
+        let other = if play.ini_midi() { "pcm" } else { "midi" };
+        play.set_option("music", other).unwrap();
+        assert!(play.playing(CHANNEL_MUSIC));
+        assert_eq!(play.options(Language::English)[0].value, other);
+        assert_eq!(GameOptions::load(&data), play.options);
+        // Fading out, the music does not come back.
+        play.fade_music(4);
+        assert!(play.music.is_none());
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     /// Every `.MIDD` track reads as a song (needs `PBOX_GAME_DIR`).
