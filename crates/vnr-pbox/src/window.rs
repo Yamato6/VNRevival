@@ -42,6 +42,8 @@ use vnr_core::settings::{MAX_LEVEL, Settings as PlayerSettings};
 use vnr_core::ui::Surface;
 use vnr_core::{Color, Font, FontFamily, Outline, Sprite, TextStyle};
 
+use crate::choice::{self, Choice};
+
 /// The screen's height.
 const SCREEN_HEIGHT: i32 = 600;
 /// The original's turn of its wait loops.
@@ -411,7 +413,7 @@ impl Message {
 
 /// Lays `text` out in `frame` (window pixels) at glyph size `size`, as
 /// screen cells, page by page, with the top of the line after the last.
-fn cells(
+pub(crate) fn cells(
     text: &str,
     style: &CharStyle,
     frame: Frame,
@@ -503,8 +505,12 @@ impl Piece {
     }
 
     fn draw(&self, surface: &mut Surface) {
+        self.draw_moved(surface, 0, 0);
+    }
+
+    fn draw_moved(&self, surface: &mut Surface, dx: i32, dy: i32) {
         let s = &self.sprite;
-        surface.blend_sprite_scaled(s, self.x, self.y, s.width, s.height);
+        surface.blend_sprite_scaled(s, self.x + dx, self.y + dy, s.width, s.height);
     }
 
     /// The same with each alpha changed by `alpha`.
@@ -566,6 +572,13 @@ pub struct Skin {
     /// Style 0's marks (`CURSOR01`, `CURSOR02`), style 1's (`CURSOR03`,
     /// `CURSOR04`).
     marks: [[Vec<Piece>; 2]; 2],
+    /// The choices' pictures ([`crate::choice`]): `SEL`; `SELH` black, in
+    /// the window's colour and green; `qpms01` black and blue.
+    choice_frame: Option<Piece>,
+    choice_fills: [Option<Fill>; 3],
+    choice_tiles: [Option<Fill>; 2],
+    /// The window's colour, under the slot lit under high contrast.
+    window: Color,
     look: Option<Look>,
 }
 
@@ -598,6 +611,11 @@ impl Skin {
             Piece::load(assets, "qpmw01", Some([0, 0, 0])).map(Fill::new),
         ];
         let mask = assets.gray("BOT.MSK");
+        let mut tinted =
+            |name: &str, tint: [i32; 3]| Piece::load(assets, name, Some(tint)).map(Fill::new);
+        let choice_fills = [[0, 0, 0], tint, [0, 150, 0]].map(|t| tinted("SELH", t));
+        let choice_tiles = [[0, 0, 0], [0, 0, 150]].map(|t| tinted("qpms01", t));
+        let choice_frame = Piece::load(assets, "SEL", None);
         Self {
             fills,
             frame,
@@ -607,6 +625,10 @@ impl Skin {
             mask,
             art,
             marks,
+            choice_frame,
+            choice_fills,
+            choice_tiles,
+            window,
             look: None,
         }
     }
@@ -616,7 +638,10 @@ impl Skin {
         if self.look.as_ref() == Some(look) {
             return;
         }
-        for fill in self.fills.iter_mut().flatten() {
+        let fills = (self.fills.iter_mut())
+            .chain(&mut self.choice_fills)
+            .chain(&mut self.choice_tiles);
+        for fill in fills.flatten() {
             fill.shown = fill.original.with_alpha(|a| look.fill_alpha(a));
         }
         self.look = Some(*look);
@@ -662,6 +687,40 @@ impl Skin {
                     .for_each(|p| p.draw(surface));
             }
             _ => {}
+        }
+    }
+
+    /// Draws the slots of `choice`: under high contrast, black boxes and
+    /// the lit one in the window's colour.
+    pub fn draw_choice(&mut self, surface: &mut Surface, choice: &Choice, look: &Look) {
+        self.set_look(look);
+        for i in 0..choice.options.len() {
+            let (x, y, w, h) = choice.slot(i);
+            let lit = choice.hover == Some(i);
+            if look.high_contrast {
+                let color = if lit { self.window } else { Color::BLACK };
+                surface.fill_rect(x, y, w as u32, h as u32, color);
+                continue;
+            }
+            if choice.style == 0 {
+                let fill = match (lit, choice.shows_chosen(i)) {
+                    (false, _) => 0,
+                    (true, false) => 1,
+                    (true, true) => 2,
+                };
+                let dy = y - choice::ART_TOP;
+                if let Some(fill) = &self.choice_fills[fill] {
+                    fill.shown.draw_moved(surface, 0, dy);
+                }
+                if let Some(frame) = &self.choice_frame {
+                    frame.draw_moved(surface, 0, dy);
+                }
+            } else if let Some(tile) = &self.choice_tiles[usize::from(lit)] {
+                for k in 0..w / choice::TILE {
+                    tile.shown
+                        .draw_moved(surface, x + k * choice::TILE, y + choice::TILE_TOP);
+                }
+            }
         }
     }
 

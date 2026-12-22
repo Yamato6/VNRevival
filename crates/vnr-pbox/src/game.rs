@@ -62,7 +62,7 @@ use std::path::Path;
 use chrono::Timelike;
 use vnr_adv2::assets::Assets;
 use vnr_adv2::character::CharacterState;
-use vnr_adv2::system::ReadMessages;
+use vnr_adv2::system::{ChosenOptions, ReadMessages};
 use vnr_adv2::vm::{Control, Host, Kind, Machine, Status, Value};
 use vnr_core::BackendError;
 
@@ -248,11 +248,14 @@ pub enum Screen {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     Message(Message),
-    /// The logged options; the 1-based pick goes into `variable`.
+    /// The logged options and their pool entries (script id, index); the
+    /// 1-based pick goes into `variable`, whose value is `current`.
     Choice {
         style: u8,
         options: Vec<String>,
+        refs: Vec<(u16, u16)>,
         variable: Option<u16>,
+        current: i32,
     },
     Pause(Pause),
     Screen {
@@ -363,6 +366,9 @@ pub struct Engine {
     /// Messages read in any playthrough (the original's
     /// `SAVE/SAVERD99.SAV`, `AddReadRecord` `0x4061d0`).
     pub read: ReadMessages,
+    /// Options picked at a `sys 07` choice in any playthrough (the
+    /// original's `SAVE/SAVESW99.SAV`, `AddSwitchRecord` `0x404ff0`).
+    pub chosen: ChosenOptions,
     /// Names of the scripts loaded, by id, for the read marks.
     script_names: BTreeMap<u16, String>,
     pub auto_advance: i32,
@@ -411,6 +417,7 @@ impl Engine {
             on_read: false,
             skip_unread: false,
             read: ReadMessages::default(),
+            chosen: ChosenOptions::default(),
             script_names: BTreeMap::new(),
             auto_advance: 0,
             names: Names::default(),
@@ -600,15 +607,16 @@ impl Engine {
     }
 
     fn choice(&mut self, vm: &mut Machine, style: u8, args: &Args) -> Control {
-        let options = vm
-            .take_log()
-            .iter()
-            .map(|option| self.names.expand(option))
-            .collect();
+        let (options, refs) = (vm.take_log_values().into_iter())
+            .filter_map(|v| Some((self.names.expand(&vm.text(v)?), (v.script(), v.low()))))
+            .unzip();
+        let variable = args.variable();
         let request = Request::Choice {
             style,
             options,
-            variable: args.variable(),
+            refs,
+            variable,
+            current: variable.map_or(0, |v| vm.variable(self, v)),
         };
         self.ask(request, args.variable().into_iter().collect())
     }

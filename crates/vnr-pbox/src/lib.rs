@@ -7,6 +7,7 @@
 //! through the `overflow-adv2` crate from VNTools-rs, whose `FORMATS.md`
 //! documents the build 201 layout.
 
+pub mod choice;
 pub mod game;
 pub mod names;
 pub mod options;

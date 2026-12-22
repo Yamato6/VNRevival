@@ -35,7 +35,8 @@
 //!   frame ([`crate::sanm`]).
 //! * **Message windows**: the ten styles with their pictures, text paged
 //!   as the original does and its click-wait mark ([`crate::window`]).
-//!   The choices still use a plain box.
+//! * **Choices**: their slots, pictures and records
+//!   ([`crate::choice`]).
 //!
 //! The game's own screens (start menus, the minigames) come later; until
 //! then the menus are lists, and the minigame rounds are won at once.
@@ -50,7 +51,7 @@ use vnr_adv2::game::{DUCK_HOLD_FRAMES, fade_base, fade_frames};
 use vnr_adv2::ini::Settings;
 use vnr_adv2::movie::Movie;
 use vnr_adv2::pc;
-use vnr_adv2::system::ReadMessages;
+use vnr_adv2::system::{ChosenOptions, ReadMessages};
 use vnr_adv2::transition::{self, Effect, Transition};
 use vnr_core::midi::Song;
 use vnr_core::ui::Surface;
@@ -60,6 +61,7 @@ use vnr_core::{
     SessionEvent, Settings as PlayerSettings, Sprite, Start, TextStyle,
 };
 
+use crate::choice::Choice;
 use crate::game::{Game, Pause, Request, Screen};
 use crate::options::GameOptions;
 use crate::roll::{self, Cue, Roll};
@@ -100,8 +102,9 @@ enum Mode {
     /// Running the script.
     Running,
     Message(Box<Message>),
-    /// A choice or one of the menus; the answer is the picked entry's
-    /// values.
+    /// A choice (`sys 07`, `sys 09`).
+    Choice(Box<Choice>),
+    /// One of the menus; the answer is the picked entry's values.
     Menu {
         entries: Vec<(String, Vec<i32>)>,
         hover: Option<usize>,
@@ -255,11 +258,16 @@ impl Play {
     }
 
     /// Sets the folder of the game's own data: the messages read
-    /// (`read.json`) and its options (`options.json`).
+    /// (`read.json`), the options picked at choices (`chosen.json`,
+    /// first imported from the original's `SAVE/SAVESW99.SAV`) and its
+    /// options (`options.json`).
     pub fn set_data_dir(&mut self, dir: Option<PathBuf>) {
         self.data_dir = dir;
         if let Some(dir) = &self.data_dir {
             self.game.engine.read = ReadMessages::open(dir.join("read.json"));
+            let original = vnr_core::resolve_ci(&self.root, "SAVE/SAVESW99.SAV");
+            self.game.engine.chosen =
+                ChosenOptions::open(dir.join("chosen.json"), original.as_deref());
             self.options = GameOptions::load(dir);
         }
     }
@@ -696,12 +704,26 @@ impl Play {
                 self.lay_out(&mut m);
                 Mode::Message(Box::new(m))
             }
-            Request::Choice { options, .. } => Mode::Menu {
-                entries: (options.into_iter().enumerate())
-                    .map(|(i, option)| (option, vec![i as i32 + 1]))
-                    .collect(),
-                hover: None,
-            },
+            Request::Choice {
+                style,
+                options,
+                refs,
+                current,
+                ..
+            } => {
+                // `SetMessageWindowStyle(style)` first.
+                let geometry = Geometry::of(style, self.window_glyphs);
+                self.window_glyphs = (geometry.size, geometry.gap);
+                let chosen = (refs.iter())
+                    .map(|&r| self.game.engine.chosen.contains(r))
+                    .collect();
+                // `MouseMove`: the pointer starts on the current answer.
+                let start = (self.settings.int("MouseMove").is_some_and(|v| v != 0))
+                    .then(|| usize::try_from(current - 1).ok())
+                    .flatten();
+                let choice = Choice::new(style, options, refs, chosen, geometry, start);
+                Mode::Choice(Box::new(choice))
+            }
             Request::Pause(Pause::Click) => {
                 self.message_done = None;
                 Mode::Click
@@ -835,8 +857,10 @@ impl Play {
         let mut pointer = None;
         let mut click = None;
         let mut moved: i32 = 0;
+        let mut wheel: i32 = 0;
         for event in frame.input {
             match *event {
+                InputEvent::Wheel(steps) => wheel += steps,
                 InputEvent::MouseMove { x, y } => pointer = Some((x, y)),
                 InputEvent::MouseDown {
                     button: MouseButton::Left,
@@ -884,10 +908,13 @@ impl Play {
         let voice_busy = self.player.wait_voice && self.playing(CHANNEL_VOICE);
         let line = self.line();
         let mut answer = None;
-        if let Mode::Message(m) = &mut self.mode {
-            let look = Look::new(&self.player);
-            m.lay_out(&self.settings, &look, &mut self.font, &mut self.mincho);
+        let look = Look::new(&self.player);
+        match &mut self.mode {
+            Mode::Message(m) => m.lay_out(&self.settings, &look, &mut self.font, &mut self.mincho),
+            Mode::Choice(c) => c.lay_out(&self.settings, &look, &mut self.font, &mut self.mincho),
+            _ => {}
         }
+        let mut picked_choice = None;
         match &mut self.mode {
             Mode::Message(m) => {
                 let total = m.page_len();
@@ -928,6 +955,22 @@ impl Play {
                             }
                         }
                     }
+                }
+            }
+            Mode::Choice(c) => {
+                if let Some((x, y)) = pointer {
+                    c.point(x, y);
+                }
+                // The wheel up moves up, as Up does.
+                c.step(moved - wheel);
+                let picked = match click {
+                    Some((x, y)) => c.at(x, y),
+                    None if advance => c.hover,
+                    None => None,
+                };
+                if let Some(i) = picked {
+                    picked_choice = Some((c.style, c.refs.get(i).copied()));
+                    answer = Some(vec![i as i32 + 1]);
                 }
             }
             Mode::Menu { entries, hover } => {
@@ -1019,6 +1062,18 @@ impl Play {
                 Mode::Running
             };
         }
+        if let Some((style, option)) = picked_choice {
+            // `sys 07` records the option; picking ends auto mode.
+            if style == 0
+                && let Some(option) = option
+                && let Err(e) = self.game.engine.chosen.choose(option)
+            {
+                eprintln!("could not save the options picked: {e}");
+            }
+            if self.auto {
+                self.event = Some(SessionEvent::ToggleAuto);
+            }
+        }
         if let Some(values) = answer {
             self.game.answer(&values);
             self.game.engine.window_visible = false;
@@ -1029,6 +1084,15 @@ impl Play {
     /// The pictures of the message window and its click-wait mark, at
     /// the game's size (the interface scales them with the screen).
     fn draw_window(&mut self, canvas: &mut Surface) {
+        if let Mode::Choice(c) = &self.mode {
+            if !self.hidden {
+                let look = Look::new(&self.player);
+                let skin = (self.skin)
+                    .get_or_insert_with(|| Skin::load(self.game.engine.assets(), &self.settings));
+                skin.draw_choice(canvas, c, &look);
+            }
+            return;
+        }
         let Mode::Message(m) = &self.mode else {
             return;
         };
@@ -1077,6 +1141,17 @@ impl Play {
                 let look = Look::new(&self.player);
                 m.lay_out(&self.settings, &look, &mut self.font, &mut self.mincho);
                 m.draw_text(canvas, &look, &mut self.font, &mut self.mincho);
+            }
+            Mode::Choice(c) => {
+                let look = Look::new(&self.player);
+                c.lay_out(&self.settings, &look, &mut self.font, &mut self.mincho);
+                c.draw_text(
+                    canvas,
+                    &self.settings,
+                    &look,
+                    &mut self.font,
+                    &mut self.mincho,
+                );
             }
             Mode::Menu { entries, hover } => {
                 let count = entries.len();
@@ -2036,6 +2111,19 @@ mod tests {
     /// Plays `script` from its start, picking the first entry of every
     /// menu, until a message of window style `style` is all shown.
     fn reach_style(dir: &Path, script: &str, style: u8) -> (Play, Canvas) {
+        let done =
+            |p: &Play| matches!(&p.mode, Mode::Message(m) if m.window == style && m.at_end());
+        reach(dir, script, done)
+            .unwrap_or_else(|mode| panic!("no message of style {style} in {script}: {mode:?}"))
+    }
+
+    /// Plays `script` from its start, picking the first entry of every
+    /// menu and choice, until `done`; else the mode it stopped in.
+    fn reach(
+        dir: &Path,
+        script: &str,
+        done: impl Fn(&Play) -> bool,
+    ) -> Result<(Play, Canvas), Mode> {
         let title = "ぷれじゃ〜ボックス".to_string();
         let mut play = Play::new(dir, title, Some(script), None).unwrap();
         play.start(Start::NewGame).unwrap();
@@ -2043,6 +2131,10 @@ mod tests {
         let mut canvas = Canvas::new(WIDTH, HEIGHT);
         for number in 0..20_000 {
             let click = match &play.mode {
+                Mode::Choice(c) => {
+                    let (x, y, w, h) = c.slot(0);
+                    Some(click_at(x + w / 2, y + h / 2))
+                }
                 Mode::Menu { entries, .. } => {
                     let (x, y, ..) = entry_rect(0, entries.len(), play.line());
                     Some(click_at(x + 20, y + 5))
@@ -2058,11 +2150,76 @@ mod tests {
                 mixer: &mixer,
             };
             play.update(&mut frame);
-            if matches!(&play.mode, Mode::Message(m) if m.window == style && m.at_end()) {
-                return (play, canvas);
+            if done(&play) {
+                return Ok((play, canvas));
             }
         }
-        panic!("no message of style {style} in {script}: {:?}", play.mode);
+        Err(play.mode)
+    }
+
+    /// The choices of the story (`sys 07`) and of the quiz (`sys 09`) in
+    /// their slots: dark, and lit under the pointer; the option picked
+    /// goes into the records only in the story (needs `PBOX_GAME_DIR`).
+    #[test]
+    fn choices_draw_their_slots() {
+        let Some(dir) = std::env::var_os("PBOX_GAME_DIR") else {
+            eprintln!("PBOX_GAME_DIR not set, skipping");
+            return;
+        };
+        let mixer = Mixer::new(CHANNELS);
+        for (script, style) in [("pm0907g", 0), ("qp_main", 1)] {
+            let choosing = |p: &Play| matches!(p.mode, Mode::Choice(_));
+            let (mut play, mut canvas) = reach(Path::new(&dir), script, choosing).unwrap();
+            let Mode::Choice(c) = &play.mode else {
+                unreachable!()
+            };
+            assert_eq!(c.style, style);
+            assert!(c.options.len() >= 2, "{:?}", c.options);
+            assert_eq!(c.refs.len(), c.options.len());
+            let ((x, y, w, h), first) = (c.slot(1), c.slot(0));
+            let first_ref = c.refs[1];
+            let at = (x + w / 2, y + h / 2);
+            let mut step = |play: &mut Play, number, input: &[InputEvent]| {
+                let mut frame = Frame {
+                    number,
+                    input,
+                    canvas: &mut canvas,
+                    mixer: &mixer,
+                };
+                play.update(&mut frame);
+            };
+            step(
+                &mut play,
+                30_000,
+                &[InputEvent::MouseMove { x: at.0, y: at.1 }],
+            );
+            let Mode::Choice(c) = &play.mode else {
+                unreachable!()
+            };
+            assert_eq!(c.hover, Some(1));
+            drop(step);
+            shoot(&canvas, &format!("choice-{style}"));
+            // Inside the fill, clear of the text: the window's colour
+            // (blue in the quiz) under the pointer, black elsewhere.
+            let inside = (x + if style == 0 { 40 } else { 4 }) as u32;
+            let (lit, dark) = (
+                canvas.pixel(inside, y as u32 + 26),
+                canvas.pixel(inside, first.1 as u32 + 26),
+            );
+            assert!(lit.b > dark.b + 40, "{script}: lit {lit:?} dark {dark:?}");
+            let mut step = |play: &mut Play, number, input: &[InputEvent]| {
+                let mut frame = Frame {
+                    number,
+                    input,
+                    canvas: &mut canvas,
+                    mixer: &mixer,
+                };
+                play.update(&mut frame);
+            };
+            step(&mut play, 30_001, &[click_at(at.0, at.1)]);
+            assert!(!matches!(play.mode, Mode::Choice(_)));
+            assert_eq!(play.game.engine.chosen.contains(first_ref), style == 0);
+        }
     }
 
     /// The windows of the quiz, the PC tutorial's bubbles and the after
