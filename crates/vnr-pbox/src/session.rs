@@ -11,9 +11,18 @@
 //!   MMX and the INI's `MmxCpuCode` and `GrpMix` are on, as they are by
 //!   default. Transitions (`0x413c00`) draw their own effects only in
 //!   mode 3; the others fade. This player always draws as mode 3.
-//! * **Transitions**: kind 0 cuts (`0x413d10`), kind 1 fades (`0x413d80`,
-//!   Pure Mail's steps), kind 4 wipes with a rule of light rays
-//!   (`0x414ac0`). The other kinds fade until their own effects are done.
+//! * **Transitions** (`0x413c00`, table `0x9d5638`; Pure Mail's speeds
+//!   and `GrpWipeWait` steps, which at 0 cut, as `Sys40` does): kind 0
+//!   cuts; kinds 1, 9 and 10 run a per-step mix by mode (table
+//!   `0x9d5a38`): 0 the cross-fade (`0x415050`), 1 the mosaic
+//!   (`0x415100`); 10 is the oden-stall scene's, which keeps moving.
+//!   Kind 2 is Pure Mail's patterned wipe (`0x414320`, same rules and
+//!   options), kind 4 its wipe with `OVERFLOW.ALPM` (`0x414ac0`; it also
+//!   loads `OVERFLOW2`/`3.ALPM` but never uses them). Nothing in the game
+//!   uses kinds 3 (Pure Mail's morning wipe, `0x414780`), 5 (slides,
+//!   `0x4159e0`), 6 (`0x415e60`), 8 (a slide, `0x415cf0`) or modes 2–4
+//!   (`0x415360`, `0x415510`, `0x4156e0`); they cross-fade here. Kind 7
+//!   pans over `HIRO17.DIB` for the gallery (`0x416000`).
 //! * **Characters** (`0x408960`): a missing `.char` shows `dummy.char` and
 //!   `dummy2.char` in turn.
 //! * **Mouths** (`0x408d50`): Pure Mail's for characters. The background
@@ -207,7 +216,7 @@ impl Play {
         let settings = Settings::load(vnr_core::find_ci(root, "OF_ADV21.INI").as_deref());
         let wipe_wait = settings
             .int("GrpWipeWait")
-            .map_or(transition::DEFAULT_WAIT_MS, |v| v.clamp(1, 1000) as u32);
+            .map_or(transition::DEFAULT_WAIT_MS, |v| v.clamp(0, 1000) as u32);
         let effect_anime = settings.int("EffectAnime") != Some(0);
         let (font, font_choice) = match font {
             Some(path) => (Font::load(&path, 0)?, None),
@@ -610,6 +619,12 @@ impl Play {
     fn start_transition(&mut self, old: Canvas, kind: i32, mode: i32, speed: i32) {
         let effect = match kind {
             0 => Effect::Cut,
+            1 | 9 | 10 if mode == 1 => Effect::Mosaic,
+            2 => {
+                let rule = transition::pattern_file(mode)
+                    .and_then(|file| self.game.engine.assets().gray(file));
+                Effect::pattern(mode, rule)
+            }
             4 => (self.game.engine.assets().gray("OVERFLOW.ALPM"))
                 .and_then(|(w, h, rule)| Effect::rule(mode, rule, w, h))
                 .unwrap_or(Effect::Fade),
@@ -617,7 +632,7 @@ impl Play {
         };
         self.transition = match effect {
             Effect::Cut => None,
-            _ if self.game.engine.skipping => None,
+            _ if self.game.engine.skipping || self.wipe_wait == 0 => None,
             effect => Some(Transition::new(
                 effect,
                 old,
@@ -1922,6 +1937,55 @@ mod tests {
 
     /// Build 201's sounds are made for 22 050 Hz: the mixer gets two
     /// frames for each (needs `PBOX_GAME_DIR`).
+    /// Each kind of `sys 40` runs its own effect with the game's rules,
+    /// and a `GrpWipeWait` of 0 cuts (needs `PBOX_GAME_DIR`).
+    #[test]
+    fn transitions_take_their_effects() {
+        let Some(mut play) = open() else {
+            eprintln!("PBOX_GAME_DIR not set or no font, skipping");
+            return;
+        };
+        let old = Canvas::new(800, 600);
+        let mut effect = |kind, mode| {
+            play.start_transition(old.clone(), kind, mode, 0);
+            play.transition.as_ref().map(|t| t.effect().clone())
+        };
+        assert!(effect(0, 0).is_none());
+        assert!(matches!(effect(1, 0), Some(Effect::Fade)));
+        assert!(matches!(effect(1, 1), Some(Effect::Mosaic)));
+        assert!(matches!(effect(10, 1), Some(Effect::Mosaic)));
+        assert!(matches!(effect(10, 0), Some(Effect::Fade)));
+        // The menus' wipe: PM14200 at the softest blend.
+        match effect(2, 0x215) {
+            Some(Effect::Pattern { rule, soft: 32 }) => assert!(rule.iter().any(|&v| v != 0)),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(effect(4, 0), Some(Effect::Rule(_))));
+        // Halfway shots over the oden stall's background.
+        let mut new = Canvas::new(800, 600);
+        let picture = play.game.engine.assets().picture("bg0001", &["crgb"]);
+        new.draw(&picture.expect("bg0001"), 0, 0, 255);
+        for (kind, mode, name) in [(2, 0x215, "wipe-pattern"), (1, 1, "wipe-mosaic")] {
+            play.start_transition(old.clone(), kind, mode, 0);
+            let t = play.transition.as_ref().unwrap();
+            let mut out = Canvas::new(800, 600);
+            t.draw(&new, &mut out, t.start_frame() + t.length() / 2);
+            assert!(
+                out.rgba().chunks_exact(4).any(|p| p[..3] != [0; 3]),
+                "{name}"
+            );
+            shoot(&out, name);
+        }
+        // The mosaic's blocks are 16 pixels halfway.
+        let t = play.transition.as_ref().unwrap();
+        let mut out = Canvas::new(800, 600);
+        t.draw(&new, &mut out, t.start_frame() + t.length() / 2);
+        assert_eq!(out.pixel(400, 304), out.pixel(415, 319));
+        play.wipe_wait = 0;
+        play.start_transition(old.clone(), 1, 0, 0);
+        assert!(play.transition.is_none());
+    }
+
     #[test]
     fn sounds_play_at_the_engine_rate() {
         let Some(mut play) = open() else {

@@ -41,6 +41,9 @@
 //!   (the only place it is used) look and time like one.
 //!
 //! Types 5, 6 and 8 are never used.
+//!
+//! Build 201 (Pleasure Box) adds [`Effect::Mosaic`], the cross-fade's
+//! mode 1 there (`0x415100`).
 
 use std::sync::Arc;
 
@@ -157,6 +160,10 @@ pub enum Effect {
         rule: Vec<u8>,
         soft: i32,
     },
+    /// Build 201's mosaic cross-fade: both pictures darken towards the
+    /// middle, and the mix is drawn in square blocks that grow to 16
+    /// pixels halfway and shrink again.
+    Mosaic,
 }
 
 /// Applies the `sys 40` mode flags to a rule `width` values wide:
@@ -179,7 +186,7 @@ impl Effect {
     fn range(&self) -> (i32, i32) {
         match self {
             Effect::Cut => (0, 0),
-            Effect::Fade => (0, 256),
+            Effect::Fade | Effect::Mosaic => (0, 256),
             Effect::Morning { .. } | Effect::Rule(_) => (-256, 128),
             Effect::Pattern { soft, .. } => (-256, *soft),
         }
@@ -309,6 +316,44 @@ impl Transition {
                     let m = i32::from(rule[y as usize * SCREEN_W + x as usize]);
                     ((p + m).clamp(0, 128) * 2) as u16
                 });
+            }
+            Effect::Mosaic => mosaic(&self.old, new, out, p.clamp(0, 256)),
+        }
+    }
+}
+
+/// One step of the mosaic cross-fade at progress `p` (0–256,
+/// `0x415100`). The new picture counts `(p − 64)·256/192` and the old one
+/// `(192 − p)·256/192`, each nothing within 64 of its end; then every
+/// block of `min(p, 256 − p)/8 + 1` pixels (1 to 16), from the top left,
+/// takes the colour of its top-left pixel.
+fn mosaic(old: &Canvas, new: &Canvas, out: &mut Canvas, p: i32) {
+    let share = |q: i32| {
+        if q <= 64 {
+            0
+        } else {
+            ((q - 64) * 256 / 192) as u32
+        }
+    };
+    let (keep, take) = (share(256 - p), share(p));
+    let (w, h) = (out.width() as usize, out.height() as usize);
+    let (a, b) = (old.rgba(), new.rgba());
+    let pixels = out.rgba_mut();
+    let block = ((p.min(256 - p) / 8 + 1).clamp(1, 16)) as usize;
+    for by in (0..h).step_by(block) {
+        for bx in (0..w).step_by(block) {
+            let i = (by * w + bx) * 4;
+            let mut colour = [0u8; 4];
+            for c in 0..3 {
+                let v = (u32::from(a[i + c]) * keep + u32::from(b[i + c]) * take) >> 8;
+                colour[c] = v.min(255) as u8;
+            }
+            colour[3] = 255;
+            for y in by..(by + block).min(h) {
+                let row = y * w;
+                for x in bx..(bx + block).min(w) {
+                    pixels[(row + x) * 4..(row + x) * 4 + 4].copy_from_slice(&colour);
+                }
             }
         }
     }
@@ -476,6 +521,27 @@ mod tests {
             Transition::new(effect, canvas(Color::BLACK), 0, step(0), 15).length()
         };
         assert!(length(0) > length(0x100) && length(0x100) > length(0x200));
+    }
+
+    #[test]
+    fn mosaic_darkens_in_blocks_and_ends_new() {
+        let old = canvas(Color::WHITE);
+        let mut new = canvas(Color::BLACK);
+        new.fill_rect(0, 0, 1, 1, Color::WHITE);
+        let t = Transition::new(Effect::Mosaic, old.clone(), 0, step(0), 15);
+        assert_eq!(t.length(), 58);
+        let mut out = canvas(Color::BLACK);
+        // Start: the old picture alone, one-pixel blocks.
+        t.draw(&new, &mut out, 0);
+        assert_eq!(out.pixel(5, 5).r, 255);
+        // Halfway: both count 85/256, blocks of 16 take their top left.
+        mosaic(&old, &new, &mut out, 128);
+        assert_eq!(out.pixel(0, 0).r, 169);
+        assert_eq!(out.pixel(15, 15).r, 169);
+        assert_eq!(out.pixel(16, 0).r, 84);
+        // The end: the new picture.
+        mosaic(&old, &new, &mut out, 256);
+        assert_eq!((out.pixel(0, 0).r, out.pixel(1, 0).r), (255, 0));
     }
 
     #[test]
