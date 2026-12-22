@@ -47,8 +47,11 @@
 //! * **Choices**: their slots, pictures and records
 //!   ([`crate::choice`]).
 //!
-//! The game's own screens (start menus, the minigames) come later; until
-//! then the menus are lists, and the minigame rounds are won at once.
+//! * **Start menus** (`sys 7b`): the game's pictures, with its hit maps,
+//!   keys and sounds ([`crate::screens`]).
+//!
+//! The other screens of the game's own (the minigames) come later; until
+//! then their menus are lists, and the minigame rounds are won at once.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -75,6 +78,7 @@ use crate::game::{Game, Pause, Request, Screen};
 use crate::options::GameOptions;
 use crate::roll::{self, Cue, Roll};
 use crate::sanm::SanmPlayer;
+use crate::screens::{self, PictureMenu};
 use crate::stage::{Audio, Label, Popup, PopupPlay, Scene};
 use crate::window::{Button, Geometry, Look, Message, Skin, State};
 
@@ -113,6 +117,8 @@ enum Mode {
     Message(Box<Message>),
     /// A choice (`sys 07`, `sys 09`).
     Choice(Box<Choice>),
+    /// One of the game's menus of pictures.
+    Screen(Box<PictureMenu>),
     /// One of the menus; the answer is the picked entry's values.
     Menu {
         entries: Vec<(String, Vec<i32>)>,
@@ -202,6 +208,9 @@ pub struct Play {
     /// Glyph size and line gap of the last window style (styles 1 and 6
     /// size their window from them).
     window_glyphs: (i32, i32),
+    /// The picture shows a menu picked from, not the scene: the next
+    /// request draws the scene again.
+    stale: bool,
 }
 
 impl Play {
@@ -263,6 +272,7 @@ impl Play {
             skin: None,
             window_hover: None,
             window_glyphs: Geometry::START,
+            stale: false,
         })
     }
 
@@ -475,7 +485,7 @@ impl Play {
     /// call, and draws it. Whether it changed.
     fn sync_scene(&mut self) -> bool {
         let scene = self.game.engine.scene().clone();
-        if scene == self.shown.scene {
+        if scene == self.shown.scene && !std::mem::take(&mut self.stale) {
             return false;
         }
         if scene.background != self.shown.scene.background {
@@ -532,6 +542,13 @@ impl Play {
     }
 
     fn draw_scene(&mut self) {
+        self.draw_scene_only();
+        if let Mode::Screen(menu) = &self.mode {
+            menu.draw(&mut self.canvas);
+        }
+    }
+
+    fn draw_scene_only(&mut self) {
         let [r, g, b] = self.shown.scene.fill.unwrap_or([0; 3]);
         self.canvas.clear(Color::rgb(r, g, b));
         if let Some(sanm) = &self.shown.sanm {
@@ -780,6 +797,10 @@ impl Play {
                     Mode::Running
                 }
             }
+            Request::Screen {
+                screen: Screen::StartMenu { current },
+                ..
+            } => self.open_start_menu(current, old),
             Request::Screen { screen, .. } => match menu(&screen) {
                 Menu::Ask(entries) => Mode::Menu {
                     entries,
@@ -807,6 +828,39 @@ impl Play {
                 Mode::Ended(reason)
             }
         }
+    }
+
+    /// `sys 7b` (`StartMenu`, `0x42a730`): the start menu, or with
+    /// `current` not 0 the menu after the greeting (`0x42aef0`). Both end
+    /// auto mode (`FUN_00424cb0`).
+    fn open_start_menu(&mut self, current: i32, old: Canvas) -> Mode {
+        let open = self.game.engine.flag(screens::AFTER_STORY_FLAG) != 0;
+        let assets = self.game.engine.assets();
+        let mut menu = if current == 0 {
+            PictureMenu::start_menu(assets, open)
+        } else {
+            PictureMenu::greeting(assets)
+        };
+        // `MouseMove` (`0x153ca4e`): the pointer starts on the first entry,
+        // which sounds as the pointer entering it does.
+        if self.settings.int("MouseMove").is_some_and(|v| v != 0) && !menu.is_empty() {
+            menu.step(1);
+            self.play_sound(screens::SOUND_MOVE);
+        }
+        if self.auto {
+            self.event = Some(SessionEvent::ToggleAuto);
+        }
+        menu.draw(&mut self.canvas);
+        if menu.is_start_menu() {
+            let (kind, mode, speed) = screens::START_TRANSITION;
+            self.start_transition(old, kind, mode, speed);
+        }
+        Mode::Screen(Box::new(menu))
+    }
+
+    fn play_sound(&mut self, name: &str) {
+        let clip = self.game.engine.assets().sound(name);
+        self.play(CHANNEL_SOUND, clip);
     }
 
     /// `sys 35`: plays a movie and waits for it.
@@ -930,6 +984,9 @@ impl Play {
             _ => {}
         }
         let mut picked_choice = None;
+        let mut sounds = Vec::new();
+        let mut redraw = false;
+        let entering = (self.transition.as_ref()).is_some_and(|t| !t.done(frame.number));
         match &mut self.mode {
             Mode::Message(m) => {
                 let total = m.page_len();
@@ -986,6 +1043,31 @@ impl Play {
                 if let Some(i) = picked {
                     picked_choice = Some((c.style, c.refs.get(i).copied()));
                     answer = Some(vec![i as i32 + 1]);
+                }
+            }
+            // Not while it comes in: the transition runs first.
+            Mode::Screen(_) if entering => {}
+            Mode::Screen(menu) => {
+                let before = menu.hover;
+                if let Some((x, y)) = pointer
+                    && menu.point(x, y)
+                {
+                    sounds.push(screens::SOUND_MOVE);
+                }
+                let steps = moved - wheel;
+                if steps != 0 {
+                    menu.step(steps.signum());
+                    sounds.push(screens::SOUND_MOVE);
+                }
+                redraw = menu.hover != before;
+                let picked = match click {
+                    Some((x, y)) => menu.at(x, y),
+                    None if advance => menu.hover,
+                    None => None,
+                };
+                if let Some(i) = picked {
+                    sounds.push(menu.pick_sound(i));
+                    answer = Some(vec![menu.value(i)]);
                 }
             }
             Mode::Menu { entries, hover } => {
@@ -1089,7 +1171,18 @@ impl Play {
                 self.event = Some(SessionEvent::ToggleAuto);
             }
         }
+        sounds.dedup();
+        for sound in sounds {
+            self.play_sound(sound);
+        }
+        if redraw {
+            self.draw_scene();
+        }
         if let Some(values) = answer {
+            if matches!(self.mode, Mode::Screen(_)) {
+                // The menu stays on the screen until the script draws.
+                self.stale = true;
+            }
             self.game.answer(&values);
             self.game.engine.window_visible = false;
             self.mode = Mode::Running;
@@ -1203,8 +1296,8 @@ enum Menu {
     Answer(Vec<i32>),
 }
 
-/// The entries of a screen, or its answer. The start menus and the
-/// minigames' title and continue screens are lists; the rounds are won;
+/// The entries of a screen, or its answer. The minigames' title and
+/// continue screens are lists; the rounds are won;
 /// the screens without an answer go by.
 fn menu(screen: &Screen) -> Menu {
     let ask = |entries: &[(&str, i32)]| {
@@ -1215,20 +1308,6 @@ fn menu(screen: &Screen) -> Menu {
         )
     };
     match screen {
-        // After the greeting (start.obj 0339).
-        Screen::StartMenu { current } if *current != 0 => {
-            ask(&[("説明を聞く", 1), ("メニューを選ぶ", 2)])
-        }
-        Screen::StartMenu { .. } => ask(&[
-            ("Pure Chat", 1),
-            ("Quiz", 2),
-            ("Side story", 3),
-            ("After story", 4),
-            ("Movie", 5),
-            ("Extras", 6),
-            ("Staff", 7),
-            ("Quit", 8),
-        ]),
         Screen::Title { .. } => ask(&[("Start", 1), ("Back", 3)]),
         Screen::QuizTitle { .. } => ask(&[("Start", 1), ("Leave", 3)]),
         Screen::QuizOpponents { mask, .. } => Menu::Ask(
@@ -1452,6 +1531,11 @@ impl Session for Play {
         event
     }
 
+    /// The start menu waits.
+    fn at_title(&self) -> bool {
+        matches!(&self.mode, Mode::Screen(menu) if menu.is_start_menu())
+    }
+
     fn can_save(&self) -> bool {
         false
     }
@@ -1634,21 +1718,53 @@ mod tests {
         let window = canvas.pixel(400, 580);
         assert_eq!((window.r, window.g, window.b), (32, 3, 43));
 
-        let menu = |p: &Play| matches!(p.mode, Mode::Menu { .. });
-        n = play_until(&mut play, &mixer, &mut canvas, n, 20_000, (400, 300), menu);
+        // The two entries over the screen (`TP11A`, `TP12A`).
+        let menu = |p: &Play| matches!(p.mode, Mode::Screen(_));
+        n = play_until(&mut play, &mixer, &mut canvas, n, 20_000, (0, 0), menu);
         shoot(&canvas, "greeting-menu");
-        let Mode::Menu { entries, .. } = &play.mode else {
+        let Mode::Screen(menu) = &play.mode else {
             unreachable!()
         };
-        assert_eq!(entries[1].1, [2]);
-        // The second entry: the start menu, with its eight entries.
-        let line = play.line();
-        let (x, y, ..) = entry_rect(1, 2, line);
-        let at = (x + 20, y + 5);
-        let start_menu =
-            |p: &Play| matches!(&p.mode, Mode::Menu { entries, .. } if entries.len() == 8);
-        play_until(&mut play, &mixer, &mut canvas, n, 2000, at, start_menu);
+        assert!(!play.at_title());
+        assert_eq!((menu.len(), menu.value(1)), (2, 2));
+        let at = menu.centre(1).unwrap();
+        assert_eq!(menu.at(at.0, at.1), Some(1));
+        // The second entry: the start menu, its after-story entry shut.
+        let start_menu = |p: &Play| {
+            matches!(&p.mode, Mode::Screen(m) if m.is_start_menu())
+                && p.transition.as_ref().is_none_or(|t| t.done(p.frame))
+        };
+        n = play_until(&mut play, &mixer, &mut canvas, n, 2000, at, start_menu);
         shoot(&canvas, "start-menu");
+        assert!(play.at_title());
+        let Mode::Screen(menu) = &play.mode else {
+            unreachable!()
+        };
+        assert_eq!(menu.len(), 7);
+        assert_eq!(menu.value(3), 5);
+        let before = canvas.pixel(400, 200);
+        // Under the pointer, the quiz fills the big screen.
+        let quiz = menu.centre(1).unwrap();
+        let mut frame = Frame {
+            number: n,
+            input: &[InputEvent::MouseMove {
+                x: quiz.0,
+                y: quiz.1,
+            }],
+            canvas: &mut canvas,
+            mixer: &mixer,
+        };
+        play.update(&mut frame);
+        shoot(&canvas, "start-menu-quiz");
+        assert!(matches!(&play.mode, Mode::Screen(m) if m.hover == Some(1)));
+        assert_ne!(canvas.pixel(400, 200), before);
+        for sound in [
+            screens::SOUND_MOVE,
+            screens::SOUND_PICK,
+            screens::SOUND_QUIT,
+        ] {
+            assert!(play.game.engine.assets().sound(sound).is_some(), "{sound}");
+        }
         assert!(
             play.game.engine.missing().is_empty(),
             "{:?}",
@@ -2202,6 +2318,9 @@ mod tests {
                 Mode::Menu { entries, .. } => {
                     let (x, y, ..) = entry_rect(0, entries.len(), play.line());
                     Some(click_at(x + 20, y + 5))
+                }
+                Mode::Screen(menu) if number % 20 == 19 => {
+                    menu.centre(0).map(|(x, y)| click_at(x, y))
                 }
                 _ if number % 20 == 19 => Some(click_at(400, 100)),
                 _ => None,

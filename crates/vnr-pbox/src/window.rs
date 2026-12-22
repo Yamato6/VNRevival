@@ -40,7 +40,7 @@ use vnr_adv2::ini::{CharStyle, Settings};
 use vnr_adv3::text::{self, Frame, Glyph};
 use vnr_core::settings::{MAX_LEVEL, Settings as PlayerSettings};
 use vnr_core::ui::Surface;
-use vnr_core::{Color, Font, FontFamily, Outline, Sprite, TextStyle};
+use vnr_core::{Canvas, Color, Font, FontFamily, Outline, Sprite, TextStyle};
 
 use crate::choice::{self, Choice};
 
@@ -457,16 +457,16 @@ pub fn plain(text: &str) -> String {
 
 /// A picture cut to its visible part, with its place on the screen.
 #[derive(Clone)]
-struct Piece {
-    sprite: Arc<Sprite>,
-    x: i32,
-    y: i32,
+pub(crate) struct Piece {
+    pub(crate) sprite: Arc<Sprite>,
+    pub(crate) x: i32,
+    pub(crate) y: i32,
 }
 
 impl Piece {
     /// The visible part of a full-screen picture, moved by `(dx, dy)`
     /// (`None` if it is empty).
-    fn cut(picture: &Sprite, (dx, dy): (i32, i32)) -> Option<Self> {
+    pub(crate) fn cut(picture: &Sprite, (dx, dy): (i32, i32)) -> Option<Self> {
         let width = picture.width as usize;
         let mut bounds: Option<(usize, usize, usize, usize)> = None;
         for (i, pixel) in picture.pixels.chunks_exact(4).enumerate() {
@@ -496,7 +496,7 @@ impl Piece {
         })
     }
 
-    fn load(assets: &mut Assets, name: &str, tint: Option<[i32; 3]>) -> Option<Self> {
+    pub(crate) fn load(assets: &mut Assets, name: &str, tint: Option<[i32; 3]>) -> Option<Self> {
         let picture = assets.picture(name, &["char"])?;
         match tint {
             Some(tint) => Self::cut(&character::tinted(&picture, tint), (0, 0)),
@@ -506,6 +506,11 @@ impl Piece {
 
     fn draw(&self, surface: &mut Surface) {
         self.draw_moved(surface, 0, 0);
+    }
+
+    /// Draws it on the game's 800×600 picture.
+    pub(crate) fn draw_on(&self, canvas: &mut Canvas) {
+        canvas.draw(&self.sprite, self.x, self.y, 255);
     }
 
     fn draw_moved(&self, surface: &mut Surface, dx: i32, dy: i32) {

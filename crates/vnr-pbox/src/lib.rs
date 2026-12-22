@@ -13,6 +13,7 @@ pub mod names;
 pub mod options;
 pub mod roll;
 pub mod sanm;
+pub mod screens;
 pub mod session;
 pub mod stage;
 pub mod window;
