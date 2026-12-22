@@ -25,7 +25,8 @@
 //!   (kind 2, speed 2) and waits 500 ms; later ones cross-fade (1, 0, 1).
 //! * **Staff room** (`sys 7a`, [`staff`]), the after-story's
 //!   **switches** (`sys 7c`, [`switches`]) and the typing game's **menus**
-//!   and lesson boards (`sys 96`, `9f`, [`pc`]).
+//!   and lesson boards (`sys 96`, `9f`, [`pc`]), the quiz's title,
+//!   opponents, continue question and options (`sys 54`–`57`, [`quiz`]).
 //!
 //! The start and greeting menus: the hit map is the pictures' drawn
 //! pixels (`0x423910`, the later entry winning); entering an entry plays
@@ -37,6 +38,7 @@
 //! screen until the script draws again; so do the other screens.
 
 pub mod pc;
+pub mod quiz;
 pub mod staff;
 pub mod switches;
 
@@ -47,6 +49,7 @@ use vnr_core::{Canvas, Sprite};
 
 use crate::window::Piece;
 use pc::PcMenu;
+use quiz::QuizMenu;
 use staff::StaffMenu;
 use switches::SwitchMenu;
 
@@ -469,6 +472,7 @@ pub enum Kinds {
     Staff(StaffMenu),
     Switches(SwitchMenu),
     Pc(PcMenu),
+    Quiz(QuizMenu),
 }
 
 /// One of the game's screens, with the wait after it came in.
@@ -494,6 +498,13 @@ impl OwnScreen {
             ready_at: None,
             now: 0,
         }
+    }
+
+    /// A screen whose input waits `hold_ms` once it came in.
+    pub fn held(kind: Kinds, hold_ms: u64) -> Self {
+        let mut screen = Self::new(kind);
+        screen.hold_ms = hold_ms;
+        screen
     }
 
     /// The side story's title: its first showing waits after coming in.
@@ -522,7 +533,7 @@ impl OwnScreen {
     pub fn busy(&self) -> bool {
         self.ready_at.is_none_or(|at| self.now < at)
             || match &self.kind {
-                Kinds::Menu(_) | Kinds::Pc(_) => false,
+                Kinds::Menu(_) | Kinds::Pc(_) | Kinds::Quiz(_) => false,
                 Kinds::Staff(s) => s.busy(),
                 Kinds::Switches(s) => s.busy(),
             }
@@ -540,6 +551,7 @@ impl OwnScreen {
             Kinds::Staff(s) => s.tick(now),
             Kinds::Switches(s) => s.tick(now),
             Kinds::Pc(m) => m.tick(now),
+            Kinds::Quiz(m) => m.tick(now),
         }
     }
 
@@ -550,6 +562,7 @@ impl OwnScreen {
             Kinds::Staff(s) => s.point(x, y),
             Kinds::Switches(s) => s.point(x, y),
             Kinds::Pc(m) => m.point(x, y),
+            Kinds::Quiz(m) => m.point(x, y),
         }
     }
 
@@ -560,6 +573,7 @@ impl OwnScreen {
             Kinds::Staff(s) => s.step(direction),
             Kinds::Switches(s) => s.step(direction),
             Kinds::Pc(m) => m.step(direction),
+            Kinds::Quiz(m) => m.step(direction),
         }
     }
 
@@ -570,6 +584,7 @@ impl OwnScreen {
             Kinds::Staff(s) => s.side(direction),
             Kinds::Switches(s) => s.side(),
             Kinds::Pc(m) => m.other_key(),
+            Kinds::Quiz(m) => m.side(direction),
         }
     }
 
@@ -589,6 +604,7 @@ impl OwnScreen {
             Kinds::Staff(s) => s.pick(at),
             Kinds::Switches(s) => s.pick(at),
             Kinds::Pc(m) => m.pick(at),
+            Kinds::Quiz(m) => m.pick(at),
         }
     }
 
@@ -606,6 +622,7 @@ impl OwnScreen {
             Kinds::Staff(s) => s.pointer_to_selected(),
             Kinds::Switches(s) => s.step(1),
             Kinds::Pc(m) => m.pointer_to_start(),
+            Kinds::Quiz(m) => m.pointer_to_start(),
         }
     }
 
@@ -615,6 +632,7 @@ impl OwnScreen {
             Kinds::Staff(s) => s.draw(canvas),
             Kinds::Switches(s) => s.draw(canvas),
             Kinds::Pc(m) => m.draw(canvas),
+            Kinds::Quiz(m) => m.draw(canvas),
         }
     }
 
@@ -629,6 +647,7 @@ impl OwnScreen {
             Kinds::Switches(s) => s.centre(switches::DONE),
             Kinds::Pc(m) if m.at_title() => Some((400, 300)),
             Kinds::Pc(m) => m.centre(0),
+            Kinds::Quiz(m) => m.onward(),
         }
     }
 }

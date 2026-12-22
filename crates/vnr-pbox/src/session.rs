@@ -80,6 +80,7 @@ use crate::options::GameOptions;
 use crate::roll::{self, Cue, Roll};
 use crate::sanm::SanmPlayer;
 use crate::screens::pc::PcMenu;
+use crate::screens::quiz::QuizMenu;
 use crate::screens::staff::StaffMenu;
 use crate::screens::switches::SwitchMenu;
 use crate::screens::{self, Kinds, OwnScreen, PictureMenu};
@@ -872,6 +873,35 @@ impl Play {
                 let transition = menu.coming_in();
                 self.open_screen(OwnScreen::new(Kinds::Pc(menu)), old, Some(transition))
             }
+            Request::Screen {
+                screen: Screen::QuizTitle { fade },
+                ..
+            } => {
+                let menu = QuizMenu::title(self.game.engine.assets());
+                self.open_quiz(menu, fade == 0, old)
+            }
+            Request::Screen {
+                screen: Screen::QuizOpponents { fade, mask },
+                ..
+            } => {
+                let menu = QuizMenu::opponents(self.game.engine.assets(), mask);
+                self.open_quiz(menu, fade == 0, old)
+            }
+            Request::Screen {
+                screen: Screen::QuizContinue { .. },
+                ..
+            } => {
+                let menu = QuizMenu::continue_question(self.game.engine.assets());
+                self.open_quiz(menu, false, old)
+            }
+            Request::Screen {
+                screen: Screen::QuizOptions { fade },
+                ..
+            } => {
+                let options = self.game.engine.options;
+                let menu = QuizMenu::options(self.game.engine.assets(), &options);
+                self.open_quiz(menu, fade == 0, old)
+            }
             Request::Screen { screen, .. } => match menu(&screen) {
                 Menu::Ask(entries) => Mode::Menu {
                     entries,
@@ -914,6 +944,12 @@ impl Play {
             (PictureMenu::greeting(assets), None)
         };
         self.open_screen(OwnScreen::new(Kinds::Menu(menu)), old, transition)
+    }
+
+    /// One of the quiz's menus; `first` is its first showing.
+    fn open_quiz(&mut self, menu: QuizMenu, first: bool, old: Canvas) -> Mode {
+        let (transition, hold) = menu.coming_in(first);
+        self.open_screen(OwnScreen::held(Kinds::Quiz(menu), hold), old, transition)
     }
 
     /// Shows one of the game's screens, coming in through `transition`.
@@ -1281,16 +1317,32 @@ impl Play {
             self.draw_scene();
         }
         if let Some(values) = answer {
+            let mut stays = true;
             if let Mode::Screen(screen) = &self.mode {
-                // The screen stays until the script draws.
-                self.stale = true;
-                if let Kinds::Staff(staff) = &screen.kind {
-                    self.staff_pages = staff.pages;
+                match &screen.kind {
+                    Kinds::Staff(staff) => self.staff_pages = staff.pages,
+                    Kinds::Quiz(quiz) => {
+                        stays = quiz.stays();
+                        if let Some(quiz) = quiz.options_result() {
+                            let options = &mut self.game.engine.options;
+                            options.quiz_level = quiz.quiz_level;
+                            options.quiz_continues = quiz.quiz_continues;
+                            options.quiz_ponpon = quiz.quiz_ponpon;
+                        }
+                    }
+                    _ => {}
                 }
             }
             self.game.answer(&values);
             self.game.engine.window_visible = false;
             self.mode = Mode::Running;
+            if stays {
+                // The screen stays until the script draws.
+                self.stale = true;
+            } else {
+                // The continue question puts the screen back as it was.
+                self.draw_scene();
+            }
         }
     }
 
@@ -1401,9 +1453,9 @@ enum Menu {
     Answer(Vec<i32>),
 }
 
-/// The entries of a screen, or its answer. The minigames' title and
-/// continue screens are lists; the rounds are won;
-/// the screens without an answer go by.
+/// The entries of a screen, or its answer. The typing game's continue
+/// screen is a list; the rounds are won; the screens without an answer
+/// go by.
 fn menu(screen: &Screen) -> Menu {
     let ask = |entries: &[(&str, i32)]| {
         Menu::Ask(
@@ -1413,17 +1465,7 @@ fn menu(screen: &Screen) -> Menu {
         )
     };
     match screen {
-        Screen::QuizTitle { .. } => ask(&[("Start", 1), ("Leave", 3)]),
-        Screen::QuizOpponents { mask, .. } => Menu::Ask(
-            (1..=9)
-                .filter(|n| mask & (1 << (n - 1)) == 0)
-                .map(|n| (format!("Opponent {n}"), vec![n]))
-                .chain([("Leave".to_string(), vec![10])])
-                .collect(),
-        ),
-        Screen::QuizContinue { .. } | Screen::TypingContinue { .. } => {
-            ask(&[("Yes", 1), ("No", 2)])
-        }
+        Screen::TypingContinue { .. } => ask(&[("Yes", 1), ("No", 2)]),
         Screen::QuizRound { .. } => Menu::Answer(vec![1]),
         Screen::TypingRound { gauges, .. } => Menu::Answer(vec![1, gauges.0, gauges.1]),
         _ => Menu::Answer(Vec::new()),
@@ -2319,6 +2361,157 @@ mod tests {
         assert_eq!(play.game.vm.variable(&mut play.game.engine, 12391), 5);
     }
 
+    #[test]
+    fn the_quiz_menus_pick() {
+        let Some(dir) = std::env::var_os("PBOX_GAME_DIR") else {
+            eprintln!("PBOX_GAME_DIR not set, skipping");
+            return;
+        };
+        let Ok(mut play) = Play::new(Path::new(&dir), String::new(), Some("quizp"), None) else {
+            eprintln!("no font, skipping");
+            return;
+        };
+        play.start(Start::NewGame).unwrap();
+        let mixer = Mixer::new(CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        let quiz = |p: &Play| match &p.mode {
+            Mode::Screen(s) if !s.busy() => match &s.kind {
+                Kinds::Quiz(m) => Some(m.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let settled = |p: &Play| p.transition.as_ref().is_none_or(|t| t.done(p.frame));
+        let on = |screen: &'static str| {
+            move |p: &Play| quiz(p).is_some_and(|m| format!("{m:?}").contains(screen)) && settled(p)
+        };
+        // The title, the pointer on its first entry.
+        let mut n = play_until(
+            &mut play,
+            &mixer,
+            &mut canvas,
+            0,
+            3000,
+            (-1, -1),
+            on("title"),
+        );
+        feed(&mut play, &mixer, &mut canvas, n, &[]);
+        n += 1;
+        shoot(&canvas, "quiz-title");
+        let title = quiz(&play).unwrap();
+        assert!(format!("{title:?}").contains("hover: 1"), "{title:?}");
+        // Options: new type, PONPON on, then EXIT.
+        let options = |p: &Play| play_options(p);
+        let (x, y) = title_centre(&play, 1);
+        feed(&mut play, &mixer, &mut canvas, n, &[click_at(x, y)]);
+        n += 1;
+        n = play_until(
+            &mut play,
+            &mixer,
+            &mut canvas,
+            n,
+            300,
+            (-1, -1),
+            on("options"),
+        );
+        feed(&mut play, &mixer, &mut canvas, n, &[]);
+        n += 1;
+        shoot(&canvas, "quiz-options");
+        for input in [click_at(644, 218), click_at(324, 498)] {
+            feed(&mut play, &mixer, &mut canvas, n, &[input]);
+            n += 1;
+        }
+        assert_eq!(options(&play), Some([0, 2, 0, 0]));
+        feed(&mut play, &mixer, &mut canvas, n, &[click_at(402, 558)]);
+        n += 1;
+        let engine = play.game.engine.options;
+        assert_eq!((engine.quiz_level, engine.quiz_ponpon), (2, 1));
+        // Back at the title; start: the questions, the greeting, the
+        // opponents.
+        n = play_until(
+            &mut play,
+            &mixer,
+            &mut canvas,
+            n,
+            300,
+            (-1, -1),
+            on("title"),
+        );
+        let (x, y) = title_centre(&play, 0);
+        feed(&mut play, &mixer, &mut canvas, n, &[click_at(x, y)]);
+        n += 1;
+        n = play_until(
+            &mut play,
+            &mixer,
+            &mut canvas,
+            n,
+            20000,
+            (600, 100),
+            on("opponents"),
+        );
+        feed(&mut play, &mixer, &mut canvas, n, &[]);
+        n += 1;
+        shoot(&canvas, "quiz-opponents");
+        // Down from the first goes to the second, which shows its look.
+        let before = canvas.rgba().to_vec();
+        feed(
+            &mut play,
+            &mixer,
+            &mut canvas,
+            n,
+            &[InputEvent::KeyDown(Key::Down)],
+        );
+        n += 1;
+        feed(&mut play, &mixer, &mut canvas, n, &[]);
+        n += 1;
+        assert_ne!(canvas.rgba(), &before[..]);
+        let quiz_now = quiz(&play).unwrap();
+        assert!(format!("{quiz_now:?}").contains("hover: 2"), "{quiz_now:?}");
+        // The continue question, over the screen as it is.
+        let old = canvas.clone();
+        let screen = Screen::QuizContinue { fade: 0 };
+        play.mode = play.wait_for(
+            Request::Screen {
+                screen,
+                variables: Vec::new(),
+            },
+            old,
+        );
+        feed(&mut play, &mixer, &mut canvas, n, &[]);
+        n += 1;
+        shoot(&canvas, "quiz-continue");
+        // Ten seconds later it says no.
+        for number in n..n + 11 * u64::from(vnr_core::FPS) {
+            feed(&mut play, &mixer, &mut canvas, number, &[]);
+            if !matches!(play.mode, Mode::Screen(_)) {
+                break;
+            }
+        }
+        assert!(!matches!(play.mode, Mode::Screen(_)), "{:?}", play.mode);
+    }
+
+    /// The quiz title's entry `i` centre.
+    fn title_centre(play: &Play, i: usize) -> (i32, i32) {
+        let Mode::Screen(s) = &play.mode else {
+            panic!("{:?}", play.mode)
+        };
+        let Kinds::Quiz(screens::quiz::QuizMenu::Title(t)) = &s.kind else {
+            panic!("{:?}", s.kind)
+        };
+        t.centre(i).unwrap()
+    }
+
+    /// The quiz options' values, while they are up.
+    fn play_options(play: &Play) -> Option<[usize; 4]> {
+        match &play.mode {
+            Mode::Screen(s) => match &s.kind {
+                Kinds::Quiz(screens::quiz::QuizMenu::Options(o)) => Some(o.values),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// `STAF.crgb`'s pixel at `(x, y)`.
     fn screens_room_pixel(play: &mut Play, x: u32, y: u32) -> vnr_core::Color {
         let room = play
@@ -2620,15 +2813,10 @@ mod tests {
 
     #[test]
     fn menus_answer_the_screens() {
-        let Menu::Ask(entries) = menu(&Screen::QuizOpponents {
-            fade: 0,
-            mask: 0b11,
-        }) else {
+        let Menu::Ask(entries) = menu(&Screen::TypingContinue { value: 0 }) else {
             panic!()
         };
-        assert_eq!(entries.len(), 8);
-        assert_eq!(entries[0].1, [3]);
-        assert_eq!(entries[7].1, [10]);
+        assert_eq!(entries.len(), 2);
         let Menu::Answer(values) = menu(&Screen::TypingRound {
             values: [0; 4],
             gauges: (5, 6),

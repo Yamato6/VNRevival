@@ -212,12 +212,14 @@ pub enum Screen {
     ToggleMenu { mask: i32 },
     /// `54` (`QuizTitleMenu`, `0x435360`): 1 start, 2 options, 3 exit.
     QuizTitle { fade: i32 },
-    /// `55` (`QuizOpponentMenu`, `0x434e50`): 1–9, 10 exit; bit *n* of
-    /// `mask` greys out entry *n* + 1.
+    /// `55` (`QuizOpponentMenu`, `0x434e50`): 1–8, 10 exit; bit *n* of
+    /// `mask` marks opponent *n* + 1 as beaten (not offered).
     QuizOpponents { fade: i32, mask: i32 },
-    /// `56` (`QuizContinue`, `0x435e40`): 1 yes, 2 no.
+    /// `56` (`QuizContinue`, `0x435e40`): 1 yes, 2 no (also after ten
+    /// seconds). `QuizContinue` ignores the number it is passed.
     QuizContinue { fade: i32 },
-    /// `57` (`QuizOptions`, `0x434390`); no answer.
+    /// `57` (`QuizOptions`, `0x434390`); no answer: it sets
+    /// [`MinigameOptions`]' quiz fields.
     QuizOptions { fade: i32 },
     /// `50` (`QuizRound`, `0x436310`): one question; 1 right, 0 wrong.
     /// `values` are the seven numbers passed besides the variable.
@@ -324,11 +326,11 @@ pub struct Typing {
 /// engine variables.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct MinigameOptions {
-    /// `0x153cb5e`, variable `0x11`: monkey, human, new type.
+    /// `0x153cb56`, variable `0x13`: 0 monkey, 1 human, 2 new type.
     pub quiz_level: i32,
-    /// `0x153cb5a`, variable `0x12`: continues.
+    /// `0x153cb5a`, variable `0x12`: continues, 0, 2, 5, 9 or 10 (free).
     pub quiz_continues: i32,
-    /// `0x153cb56`, variable `0x13`: PONPON mode.
+    /// `0x153cb5e`, variable `0x11`: PONPON mode, 1 on.
     pub quiz_ponpon: i32,
     /// `0x153cb62`, `0x153cb66`, `0x153cb6a`: variables `0x0f`, `0x25`,
     /// `0x10`.
@@ -462,9 +464,9 @@ impl Engine {
             0x0e => self.characters[4],
             0x0f => self.options.typing[0],
             0x10 => self.options.typing[2],
-            0x11 => self.options.quiz_level,
+            0x11 => self.options.quiz_ponpon,
             0x12 => self.options.quiz_continues,
-            0x13 => self.options.quiz_ponpon,
+            0x13 => self.options.quiz_level,
             0x14 => match self.hour.unwrap_or_else(|| chrono::Local::now().hour()) {
                 5..=10 => 1,
                 11..=17 => 2,
@@ -1218,8 +1220,10 @@ mod tests {
         // Ids with a computed value do not read the stored flag.
         e.set_engine_variable(0x11, 5);
         assert_eq!(e.flag(0x11), 0);
+        e.options.quiz_ponpon = 1;
+        assert_eq!(e.flag(0x11), 1);
         e.options.quiz_level = 2;
-        assert_eq!(e.flag(0x11), 2);
+        assert_eq!(e.flag(0x13), 2);
         e.set_engine_variable(0x24, 1);
         assert_eq!(e.flag(0x24), 1);
     }
