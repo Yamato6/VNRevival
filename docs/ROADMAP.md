@@ -69,6 +69,7 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
 - [x] Every engine function checked against the original program; its own history screen
 - [x] Scene replay in the extras (VNRevival's own, D21): every scene played by the tests
 - [x] Manual, developer notes and the supported games table
+- [x] Complete in 1.2.0
 
 ## Player
 
