@@ -1014,11 +1014,13 @@ mod tests {
         shoot(&canvas, "settings-game");
         vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::Escape))]);
         assert!(shell.in_game());
+        // The history is the original's, a screen of the game.
         let wheel = InputEvent::Wheel(1);
         let canvas = vnr_core::run_headless(&mut shell, &mixer, 2, &[(0, wheel)]);
         shoot(&canvas, "history");
-        assert!(!shell.in_game(), "history did not open");
+        assert!(shell.session().own_screen(), "history did not open");
         vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::Escape))]);
+        assert!(!shell.session().own_screen(), "history did not close");
         assert!(shell.in_game());
 
         // The extras: the gallery and the music room.
