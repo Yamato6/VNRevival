@@ -68,9 +68,9 @@ use vnr_adv2::vm::{Control, Host, Kind, Machine, Status, Value};
 use vnr_core::BackendError;
 
 use crate::names::Names;
-use crate::screens::typing;
 use crate::screens::typing_round::Record;
 use crate::screens::typing_tables::REMARKS;
+use crate::screens::{typing, typing_score};
 use crate::stage::{self, Audio, Label, Popup, Scene};
 use crate::window;
 
@@ -253,10 +253,9 @@ pub enum Screen {
         right: i32,
         pictures: [String; 4],
     },
-    /// `9c` (`0x40cfa0`): a round's score sheet; no answer.
-    RoundScore { values: Vec<i32> },
-    /// `7d` (`0x40cea0`): the total score; no answer.
-    TotalScore { values: Vec<i32> },
+    /// `9c` (`0x40cfa0`), a round's score sheet, or `7d` (`0x40cea0`),
+    /// the total; no answer.
+    Score(typing_score::Sheet),
 }
 
 /// What the engine waits for.
@@ -591,7 +590,10 @@ pub struct Word {
 #[derive(Debug, Clone)]
 pub struct Typing {
     pub words: Vec<Word>,
-    /// Totals added by the round score sheets (`sys 9c`).
+    /// Totals added by the round score sheets (`sys 9c`, `0x9b6148`);
+    /// `sys 9e` and the total sheet (`7d`) clear them. The program keeps
+    /// ten: an eleventh would overwrite their count (no script gets
+    /// there).
     pub scores: Vec<i32>,
     /// The last random step of the word pick (`0x9a1d68`) and of the
     /// remark pick (`0x9a1d6c`).
@@ -599,8 +601,9 @@ pub struct Typing {
     remark_step: i32,
     /// The remarks said (`0x45bbf0`'s first words).
     remarks_used: [bool; REMARKS.len()],
-    /// The last rounds (`0x9a1d84`), and the place of the next one
-    /// (`0x9b6144`).
+    /// The rounds' records (`0x9a1d84`, 40 places), and the place of the
+    /// next one (`0x9b6144`), which goes back to 0 after the last place
+    /// and with `sys 9b`.
     pub records: Vec<Record>,
     next_record: usize,
 }
@@ -688,14 +691,26 @@ impl Typing {
         Some(REMARKS[i].2)
     }
 
-    /// Keeps a round's record in the ring of the last 40.
+    /// Keeps a round's record in the next of the 40 places.
     pub fn keep(&mut self, record: Record) {
-        if self.records.len() < TYPING_RECORDS {
-            self.records.push(record);
-        } else {
+        if self.next_record < self.records.len() {
             self.records[self.next_record] = record;
+        } else {
+            self.records.push(record);
         }
         self.next_record = (self.next_record + 1) % TYPING_RECORDS;
+    }
+
+    /// `sys 9b` (`ClearTypingResults`, `0x40ce80`): the next round goes
+    /// into the first place.
+    pub fn clear_results(&mut self) {
+        self.next_record = 0;
+    }
+
+    /// The records the round score sheet reads: the places before the
+    /// next one.
+    pub fn results(&self) -> &[Record] {
+        &self.records[..self.next_record]
     }
 }
 
@@ -1479,10 +1494,17 @@ impl Host for Engine {
                 if values.first() == Some(&3) {
                     return Control::Continue;
                 }
-                if number == 0x9c {
-                    return self.screen(Screen::RoundScore { values }, Vec::new());
-                }
-                return self.screen(Screen::TotalScore { values }, Vec::new());
+                let sheet = if number == 0x9c {
+                    let level = self.options.typing[1];
+                    let (sheet, total) = typing_score::round(&values, self.typing.results(), level);
+                    self.typing.scores.push(total);
+                    sheet
+                } else {
+                    let sheet = typing_score::total(&self.typing.scores);
+                    self.typing.scores.clear();
+                    sheet
+                };
+                return self.screen(Screen::Score(sheet), Vec::new());
             }
 
             // The quiz table.
@@ -1516,7 +1538,7 @@ impl Host for Engine {
             0x97 => self.typing.words.clear(),
             0x92 => self.typing.words.iter_mut().for_each(|w| w.used = false),
             0x9e => self.typing.scores.clear(),
-            0x9b => {}
+            0x9b => self.typing.clear_results(),
 
             0xd8 => {
                 self.history_mode = args.numbers.last().copied().unwrap_or(values.len() as i32);
@@ -1800,17 +1822,18 @@ mod tests {
 
     #[test]
     fn typing_records_keep_the_last_forty() {
+        let record = |answer| Record {
+            ms: 0,
+            key_misses: Vec::new(),
+            misses: 0,
+            steps_left: 0,
+            right: 0,
+            guide_keys: 0,
+            answer,
+        };
         let mut typing = Typing::default();
         for answer in 0..42 {
-            typing.keep(Record {
-                ms: 0,
-                key_misses: Vec::new(),
-                misses: 0,
-                steps_left: 0,
-                right: 0,
-                guide_keys: 0,
-                answer,
-            });
+            typing.keep(record(answer));
         }
         assert_eq!(typing.records.len(), 40);
         assert_eq!(
@@ -1818,6 +1841,14 @@ mod tests {
             (40, 41)
         );
         assert_eq!(typing.records[2].answer, 2);
+        // The sheet reads the places before the next one.
+        assert_eq!(typing.results().len(), 2);
+        // `sys 9b`: the next round goes first, the rest stay.
+        typing.clear_results();
+        assert!(typing.results().is_empty());
+        typing.keep(record(7));
+        let answers: Vec<i32> = typing.results().iter().map(|r| r.answer).collect();
+        assert_eq!((answers, typing.records.len()), (vec![7], 40));
     }
 
     #[test]

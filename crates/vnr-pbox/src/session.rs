@@ -51,9 +51,8 @@
 //!   keys and sounds ([`crate::screens`]).
 //!
 //! * **Minigames**: the quiz and the typing game, their menus, rounds
-//!   and VS screens ([`crate::screens`]); a typing word takes every key
-//!   (D18). The typing game's score sheets come later and go by
-//!   meanwhile.
+//!   VS screens and the typing game's score sheets
+//!   ([`crate::screens`]); a typing word takes every key (D18).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -89,6 +88,7 @@ use crate::screens::switches::SwitchMenu;
 use crate::screens::typing::{self, TypingScreen};
 use crate::screens::typing_options;
 use crate::screens::typing_round::{self, TypingRound};
+use crate::screens::typing_score::ScoreScreen;
 use crate::screens::typing_word::WordScreen;
 use crate::screens::{self, Kinds, OwnScreen, PictureMenu};
 use crate::stage::{Audio, Label, Popup, PopupPlay, Scene};
@@ -974,9 +974,14 @@ impl Play {
                 let word = WordScreen::new(self.game.engine.assets(), round);
                 self.open_screen(OwnScreen::new(Kinds::Word(Box::new(word))), old, None)
             }
-            Request::Screen { screen, .. } => {
-                self.game.answer(&stand_in(&screen));
-                Mode::Running
+            Request::Screen {
+                screen: Screen::Score(sheet),
+                ..
+            } => {
+                // Over the screen halved, with a cross-fade (`0x40cfa0`,
+                // `0x40cea0`).
+                let screen = OwnScreen::new(Kinds::Score(ScoreScreen::new(sheet)));
+                self.open_screen(screen, old, Some(ScoreScreen::coming_in()))
             }
             Request::Movie(name) => self.play_movie(&name),
             Request::StaffRoll { seen } => {
@@ -1550,12 +1555,6 @@ impl Play {
     }
 }
 
-/// The answer to one of the game's screens the session does not show
-/// yet: the typing game's score sheets go by.
-fn stand_in(_screen: &Screen) -> Vec<i32> {
-    Vec::new()
-}
-
 /// What the typing game's key queue (`0x4202f0`) takes of `event`: a key
 /// by its place, as its JIS virtual key (with [`typing_round::SHIFT`]),
 /// the left and middle buttons, the wheel's steps.
@@ -1662,6 +1661,7 @@ fn draw_own_screen(
     match &screen.kind {
         Kinds::Round(round) => draw_round_text(canvas, gothic, mincho, round),
         Kinds::Word(word) => word.draw_text(canvas, gothic),
+        Kinds::Score(sheet) => sheet.draw(canvas, gothic),
         _ => {}
     }
 }
@@ -2827,6 +2827,77 @@ mod tests {
         shoot(&canvas, "typing-continue");
         feed(&mut play, &mixer, &mut canvas, n, &[click_at(x, y)]);
         assert!(!matches!(play.mode, Mode::Screen(_)), "{:?}", play.mode);
+    }
+
+    /// A typing match ends with its score sheet over the screen halved;
+    /// the total joins the scores, and a click turns the screen black
+    /// before the script goes on (needs `PBOX_GAME_DIR`).
+    #[test]
+    fn a_typing_match_ends_with_its_score_sheet() {
+        let Some(dir) = std::env::var_os("PBOX_GAME_DIR") else {
+            eprintln!("PBOX_GAME_DIR not set, skipping");
+            return;
+        };
+        let Ok(mut play) = Play::new(Path::new(&dir), String::new(), Some("pc1_ai"), None) else {
+            eprintln!("no font, skipping");
+            return;
+        };
+        play.start(Start::NewGame).unwrap();
+        for category in 0..0x22 {
+            play.game.engine.typing.words.push(crate::game::Word {
+                category,
+                text: "<字:じ>".into(),
+                voice: String::new(),
+                used: false,
+            });
+        }
+        let mixer = Mixer::new(CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        let sheet =
+            |p: &Play| matches!(&p.mode, Mode::Screen(s) if matches!(s.kind, Kinds::Score(_)));
+        let mut n = play_until(
+            &mut play,
+            &mixer,
+            &mut canvas,
+            0,
+            200_000,
+            (600, 100),
+            sheet,
+        );
+        let Mode::Screen(s) = &play.mode else {
+            unreachable!()
+        };
+        let Kinds::Score(score) = &s.kind else {
+            unreachable!()
+        };
+        let lines = &score.sheet.lines;
+        assert!(lines[0].text.contains("ＶＳ"), "{lines:?}");
+        let total = lines.last().unwrap().text.clone();
+        let scores = &play.game.engine.typing.scores;
+        assert_eq!(total, format!("スコア：{}", scores[0]), "{scores:?}");
+        // It comes in with a cross-fade.
+        assert!(play.transition.is_some());
+        while play
+            .transition
+            .as_ref()
+            .is_some_and(|t| !t.done(play.frame))
+        {
+            feed(&mut play, &mixer, &mut canvas, n, &[]);
+            n += 1;
+        }
+        feed(&mut play, &mixer, &mut canvas, n, &[]);
+        n += 1;
+        shoot(&canvas, "typing-round-score");
+        assert!(sheet(&play));
+        feed(&mut play, &mixer, &mut canvas, n, &[click_at(400, 300)]);
+        n += 1;
+        let end = n + 600;
+        while sheet(&play) {
+            feed(&mut play, &mixer, &mut canvas, n, &[]);
+            n += 1;
+            assert!(n < end, "the sheet does not end");
+        }
+        assert_eq!(lit(&canvas), 0);
     }
 
     /// A key by its place (USB HID usage), without Shift.

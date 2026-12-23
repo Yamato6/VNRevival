@@ -28,7 +28,7 @@
 //!   and lesson boards (`sys 96`, `9f`, [`pc`]), the quiz's title,
 //!   opponents, continue question and options (`sys 54`–`57`, [`quiz`]),
 //!   the typing game's VS and continue question (`sys 94`, `78`,
-//!   [`typing`]).
+//!   [`typing`]) and its score sheets (`sys 9c`, `7d`, [`typing_score`]).
 //!
 //! The start and greeting menus: the hit map is the pictures' drawn
 //! pixels (`0x423910`, the later entry winning); entering an entry plays
@@ -47,6 +47,7 @@ pub mod switches;
 pub mod typing;
 pub mod typing_options;
 pub mod typing_round;
+pub mod typing_score;
 pub mod typing_tables;
 pub mod typing_view;
 pub mod typing_word;
@@ -63,6 +64,7 @@ use quiz_round::QuizRound;
 use staff::StaffMenu;
 use switches::SwitchMenu;
 use typing::TypingScreen;
+use typing_score::ScoreScreen;
 use typing_word::WordScreen;
 
 /// The screen's size.
@@ -495,6 +497,7 @@ pub enum Kinds {
     Round(Box<QuizRound>),
     Typing(TypingScreen),
     Word(Box<WordScreen>),
+    Score(ScoreScreen),
 }
 
 /// One of the game's screens, with the wait after it came in.
@@ -560,7 +563,8 @@ impl OwnScreen {
                 | Kinds::Quiz(_)
                 | Kinds::Round(_)
                 | Kinds::Typing(_)
-                | Kinds::Word(_) => false,
+                | Kinds::Word(_)
+                | Kinds::Score(_) => false,
                 Kinds::Staff(s) => s.busy(),
                 Kinds::Switches(s) => s.busy(),
             }
@@ -582,6 +586,7 @@ impl OwnScreen {
             Kinds::Round(r) => r.tick(now),
             Kinds::Typing(t) => t.tick(now),
             Kinds::Word(w) => w.tick(now),
+            Kinds::Score(s) => s.tick(),
         }
     }
 
@@ -595,7 +600,7 @@ impl OwnScreen {
             Kinds::Quiz(m) => m.point(x, y),
             Kinds::Round(r) => r.point(x, y),
             Kinds::Typing(t) => t.point(x, y),
-            Kinds::Word(_) => Vec::new(),
+            Kinds::Word(_) | Kinds::Score(_) => Vec::new(),
         }
     }
 
@@ -610,6 +615,7 @@ impl OwnScreen {
             Kinds::Round(r) => r.step(direction),
             Kinds::Typing(t) => t.step(direction),
             Kinds::Word(_) => Vec::new(),
+            Kinds::Score(s) => s.leave(),
         }
     }
 
@@ -624,6 +630,7 @@ impl OwnScreen {
             Kinds::Round(r) => r.side(direction),
             Kinds::Typing(t) => t.side(direction),
             Kinds::Word(_) => Vec::new(),
+            Kinds::Score(s) => s.leave(),
         }
     }
 
@@ -633,6 +640,7 @@ impl OwnScreen {
             Kinds::Staff(s) => s.cancel(),
             Kinds::Pc(m) => m.other_key(),
             Kinds::Round(r) => r.cancel(),
+            Kinds::Score(s) => s.leave(),
             _ => Vec::new(),
         }
     }
@@ -648,6 +656,7 @@ impl OwnScreen {
             Kinds::Round(r) => r.pick(at),
             Kinds::Typing(t) => t.pick(at),
             Kinds::Word(_) => Vec::new(),
+            Kinds::Score(s) => s.leave(),
         }
     }
 
@@ -669,7 +678,7 @@ impl OwnScreen {
             // The question leaves the pointer where it is.
             Kinds::Round(_) => Vec::new(),
             Kinds::Typing(t) => t.pointer_to_start(),
-            Kinds::Word(_) => Vec::new(),
+            Kinds::Word(_) | Kinds::Score(_) => Vec::new(),
         }
     }
 
@@ -709,6 +718,8 @@ impl OwnScreen {
             Kinds::Round(r) => r.draw(canvas),
             Kinds::Typing(t) => t.draw(canvas),
             Kinds::Word(w) => w.draw(canvas),
+            // Its text needs the font: the session draws it.
+            Kinds::Score(_) => {}
         }
     }
 
@@ -727,6 +738,7 @@ impl OwnScreen {
             Kinds::Round(r) => r.pointer_at(1),
             Kinds::Typing(t) => t.onward(),
             Kinds::Word(_) => None,
+            Kinds::Score(_) => Some((400, 300)),
         }
     }
 }
