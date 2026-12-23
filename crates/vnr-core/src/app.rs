@@ -62,6 +62,15 @@ pub enum InputEvent {
     Wheel(i32),
     KeyDown(Key),
     KeyUp(Key),
+    /// A key pressed (not a repeat), by its place on the keyboard: the
+    /// USB HID usage, as SDL scancodes number them, and whether Shift
+    /// was held. Sent for every key, alongside [`KeyDown`](Self::KeyDown)
+    /// for the keys that have a [`Key`], for games that read the keys of
+    /// a keyboard layout rather than text.
+    KeyPosition {
+        code: u16,
+        shift: bool,
+    },
     /// Text typed while text input is on (see
     /// [`Shell::text_input`](crate::shell::Shell::text_input)): a key, or
     /// what an input method (IME) committed.

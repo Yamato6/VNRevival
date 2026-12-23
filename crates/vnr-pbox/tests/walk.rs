@@ -111,7 +111,7 @@ fn policy(entry: i32) -> impl FnMut(&Screen) -> Option<Vec<i32>> {
             Screen::QuizOpponents { .. } => vec![1],
             Screen::QuizContinue { .. } | Screen::TypingContinue { .. } => vec![2],
             Screen::QuizRound { .. } => vec![1],
-            Screen::TypingRound { gauges, .. } => vec![1, gauges.0, gauges.1],
+            Screen::TypingRound(word) => vec![1, word.gauges.0, word.gauges.1],
             Screen::PcMenu { set: 0, .. } => {
                 pc_titles += 1;
                 vec![if pc_titles == 1 { 1 } else { 4 }]

@@ -93,3 +93,16 @@ markup parser and the line and page breaker of `pleasure.exe`
 (`0x425a30`, `0x425560`, kinsoku tables included) are the ones of
 `OF_ADV3.EXE`, so `vnr-pbox` uses `vnr_adv3::text` instead of a copy;
 its windows, pictures and drawing stay in `vnr-pbox`.
+
+**D18. The typing game reads keys by position, not text.** `pleasure.exe`
+reads virtual-key codes and Shift and turns them into characters through a
+JIS-layout table (`0x40ebf0`), for romaji and kana input alike. The shell
+reports every key press as its physical position (the USB HID usage, as
+SDL scancodes are) with the Shift state (`InputEvent::KeyPosition`), and
+`vnr-pbox` maps the position to the JIS key and that through the
+program's table. Text input is not used: an input method would swallow
+the romaji keys, and text cannot tell the ろ and ￥ keys apart. The
+conversion tables (romaji, kana, katakana to hiragana, voiced marks) are
+program behaviour and live in the code, like the kinsoku tables; of the
+opponents' remarks only the voice names are kept, since the program never
+draws their text.

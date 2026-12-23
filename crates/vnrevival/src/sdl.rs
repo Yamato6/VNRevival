@@ -92,6 +92,22 @@ fn button(b: SdlButton) -> Option<MouseButton> {
     }
 }
 
+/// The place of a pressed key (not a repeat), with Shift.
+fn position(event: &Event) -> Option<InputEvent> {
+    match *event {
+        Event::KeyDown {
+            scancode: Some(code),
+            keymod,
+            repeat: false,
+            ..
+        } => Some(InputEvent::KeyPosition {
+            code: u16::try_from(code as i32).ok()?,
+            shift: keymod.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD),
+        }),
+        _ => None,
+    }
+}
+
 /// Translates an SDL event. Mouse coordinates are already in canvas
 /// pixels because the renderer has a logical size.
 fn translate(event: &Event) -> Option<InputEvent> {
@@ -300,7 +316,10 @@ pub fn run(app: &mut Shell, mixer: &Mixer, scale: u32) -> Result<(), String> {
                     };
                     window.set_fullscreen(mode)?;
                 }
-                other => pending.extend(translate(&other)),
+                other => {
+                    pending.extend(position(&other));
+                    pending.extend(translate(&other));
+                }
             }
         }
 

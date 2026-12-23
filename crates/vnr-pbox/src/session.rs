@@ -1483,7 +1483,7 @@ impl Play {
 /// yet: the typing game's rounds are won; its score sheets go by.
 fn stand_in(screen: &Screen) -> Vec<i32> {
     match screen {
-        Screen::TypingRound { gauges, .. } => vec![1, gauges.0, gauges.1],
+        Screen::TypingRound(word) => vec![1, word.gauges.0, word.gauges.1],
         _ => Vec::new(),
     }
 }
@@ -2630,6 +2630,15 @@ mod tests {
             return;
         };
         play.start(Start::NewGame).unwrap();
+        // The words come from pbox.obj, which a start at pc1_ai skips.
+        for category in 0..0x22 {
+            play.game.engine.typing.words.push(crate::game::Word {
+                category,
+                text: "<字:じ>".into(),
+                voice: String::new(),
+                used: false,
+            });
+        }
         let mixer = Mixer::new(CHANNELS);
         let mut canvas = Canvas::new(WIDTH, HEIGHT);
         let versus = |p: &Play| {
@@ -3176,10 +3185,19 @@ mod tests {
 
     #[test]
     fn stand_ins_answer_the_screens() {
-        let values = stand_in(&Screen::TypingRound {
-            values: [0; 4],
+        let values = stand_in(&Screen::TypingRound(crate::game::TypingWord {
+            text: "あ".into(),
+            voice: String::new(),
+            kind: 0,
+            category: 3,
+            speed: 0,
             gauges: (5, 6),
-        });
+            lesson: 0,
+            mode: 0,
+            flipped: false,
+            level: 0,
+            voiced: false,
+        }));
         assert_eq!(values, [1, 5, 6]);
     }
 

@@ -69,6 +69,8 @@ use vnr_core::BackendError;
 
 use crate::names::Names;
 use crate::screens::typing;
+use crate::screens::typing_round::Record;
+use crate::screens::typing_tables::REMARKS;
 use crate::stage::{self, Audio, Label, Popup, Scene};
 use crate::window;
 
@@ -87,6 +89,10 @@ const STEP_BUDGET: usize = 1_000_000;
 const QUIZ_SIZE: usize = 1000;
 /// Most words the typing table holds (`AddTypingWord`).
 const TYPING_SIZE: usize = 700;
+/// The typing round's pick lists hold this many (`0x40b0a0`, `0x40cd80`).
+const PICK_SLOTS: usize = 100;
+/// Typing rounds kept for the score sheets (`0x9a1d84`).
+const TYPING_RECORDS: usize = 40;
 /// Characters with a voice switch (`0x15696ce`); `sys 80` counts any
 /// number outside 3–20 as the last one.
 const VOICE_SWITCHES: usize = 0x16;
@@ -226,11 +232,8 @@ pub enum Screen {
     /// `50` (`QuizRound`, `0x436310`): one question; 0 right, 1 wrong.
     QuizRound(Round),
     /// `90` (`TypingRound`): one word. The answer is the result, then
-    /// the two values it updates (given here as they are).
-    TypingRound {
-        values: [i32; 4],
-        gauges: (i32, i32),
-    },
+    /// the two gauges ([`TypingWord::gauges`] as the round leaves them).
+    TypingRound(TypingWord),
     /// `78` (`TypingContinue`, `0x40fb30`): 1 yes, 2 no.
     TypingContinue { value: i32 },
     /// `9a` (`0x42e400`): the typing game's options; no answer.
@@ -585,11 +588,152 @@ pub struct Word {
 }
 
 /// The typing table and score list.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct Typing {
     pub words: Vec<Word>,
     /// Totals added by the round score sheets (`sys 9c`).
     pub scores: Vec<i32>,
+    /// The last random step of the word pick (`0x9a1d68`) and of the
+    /// remark pick (`0x9a1d6c`).
+    word_step: i32,
+    remark_step: i32,
+    /// The remarks said (`0x45bbf0`'s first words).
+    remarks_used: [bool; REMARKS.len()],
+    /// The last rounds (`0x9a1d84`), and the place of the next one
+    /// (`0x9b6144`).
+    pub records: Vec<Record>,
+    next_record: usize,
+}
+
+impl Default for Typing {
+    fn default() -> Self {
+        Self {
+            words: Vec::new(),
+            scores: Vec::new(),
+            word_step: 0,
+            remark_step: 0,
+            remarks_used: [false; REMARKS.len()],
+            records: Vec::new(),
+            next_record: 0,
+        }
+    }
+}
+
+/// The pick lists of `TypingRound` and `0x40cd80`: up to 100 places; the
+/// 101st takes the first place and the count starts again from 1.
+fn pick_slots(of: impl Iterator<Item = usize>) -> Vec<usize> {
+    let mut slots = Vec::new();
+    let mut n = 0;
+    for i in of {
+        if n < slots.len() {
+            slots[n] = i;
+        } else {
+            slots.push(i);
+        }
+        n = (n + 1) % PICK_SLOTS;
+    }
+    slots.truncate(n);
+    slots
+}
+
+impl Typing {
+    /// `TypingRound`: a word of `category` (0x21 takes those of 0x13) not
+    /// used yet, marked used; `None` without one (or with a multiple of
+    /// 100 of them).
+    pub fn pick(&mut self, category: i32, quiz: &mut Quiz) -> Option<usize> {
+        let category = if category == 0x21 { 0x13 } else { category };
+        let slots = pick_slots(
+            (self.words.iter().enumerate())
+                .filter(|(_, w)| w.category == category)
+                .map(|(i, _)| i),
+        );
+        if slots.is_empty() {
+            return None;
+        }
+        // As the quiz picks; all used, every word is free again.
+        let i = loop {
+            let used: Vec<bool> = slots.iter().map(|&i| self.words[i].used).collect();
+            if let Some(k) = quiz.pick_free(&mut self.word_step, &used) {
+                break slots[k];
+            }
+            self.words.iter_mut().for_each(|w| w.used = false);
+        };
+        self.words[i].used = true;
+        Some(i)
+    }
+
+    /// `0x40cd80`: the voice of a remark of the opponent `category` of
+    /// `kind` (`typing_round::REMARK_*`) not said yet, marked said (all
+    /// are free again once none is left).
+    pub fn remark(&mut self, category: i32, kind: u8, quiz: &mut Quiz) -> Option<&'static str> {
+        let slots = pick_slots(
+            (REMARKS.iter().enumerate())
+                .filter(|(_, r)| r.0 == category && r.1 == kind)
+                .map(|(i, _)| i),
+        );
+        if slots.is_empty() {
+            return None;
+        }
+        let i = loop {
+            let used: Vec<bool> = slots.iter().map(|&i| self.remarks_used[i]).collect();
+            if let Some(k) = quiz.pick_free(&mut self.remark_step, &used) {
+                break slots[k];
+            }
+            self.remarks_used = [false; REMARKS.len()];
+        };
+        self.remarks_used[i] = true;
+        Some(REMARKS[i].2)
+    }
+
+    /// Keeps a round's record in the ring of the last 40.
+    pub fn keep(&mut self, record: Record) {
+        if self.records.len() < TYPING_RECORDS {
+            self.records.push(record);
+        } else {
+            self.records[self.next_record] = record;
+        }
+        self.next_record = (self.next_record + 1) % TYPING_RECORDS;
+    }
+}
+
+/// A word of the typing game on screen (`sys 90`, `TypingRound`
+/// `0x40b0a0` → `0x40b8d0`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypingWord {
+    /// The word: kanji as `<漢字:かな>`.
+    pub text: String,
+    /// The word's voice, said first when [`Self::voiced`].
+    pub voice: String,
+    /// The script's first value (`$12388` in a match); 3 types without
+    /// punctuation at a speed of 16, with no MANIA gauge.
+    pub kind: i32,
+    /// The opponent (`$12295`); 0x21 plays the gag when lost.
+    pub category: i32,
+    /// The script's third value (`$12296`), times the level's speed over
+    /// 16 for the timer's step.
+    pub speed: i32,
+    /// The left and right gauges (`$12289`, `$12290` in a match).
+    pub gauges: (i32, i32),
+    /// 0 a match; lessons: 1 letters, 2 romaji, 3 kana.
+    pub lesson: i32,
+    /// Input mode: 0 romaji, 1 kana ([`MinigameOptions::typing`]),
+    /// flipped for opponents 9 and 0x20 from NORMAL up.
+    pub mode: i32,
+    /// The mode was flipped: its label blinks (`0x9b6178`).
+    pub flipped: bool,
+    /// [`MinigameOptions::typing`]'s level, 0 BABY … 4 MANIA.
+    pub level: i32,
+    /// The voice switch of the opponent is on: the word and the remarks
+    /// are said.
+    pub voiced: bool,
+}
+
+/// The voice switch of a typing opponent (`TypingRound`).
+fn typing_voice_switch(category: i32) -> usize {
+    match category {
+        0x21 => 0x13,
+        c => quiz_voice_switch(c),
+    }
 }
 
 /// The minigames' options, kept in engine globals and read back as
@@ -1289,12 +1433,33 @@ impl Host for Engine {
             0x90 => {
                 let r = |i| args.raw(i);
                 let (result, a, b) = (r(3) as u16, r(4) as u16, r(5) as u16);
-                let gauges = (vm.variable(self, a), vm.variable(self, b));
-                let screen = Screen::TypingRound {
-                    values: [r(0), r(1), r(2), r(6)],
-                    gauges,
+                let category = r(1);
+                let Some(i) = self.typing.pick(category, &mut self.quiz) else {
+                    // No word (`0x43f910` reports it): 0 at once.
+                    vm.set_variable(self, result, 0);
+                    return Control::Continue;
                 };
-                return self.screen(screen, vec![result, a, b]);
+                let [input, level, _] = self.options.typing;
+                let flipped = matches!(category, 9 | 0x20) && level > 1;
+                let word = &self.typing.words[i];
+                let word = TypingWord {
+                    text: word.text.clone(),
+                    voice: word.voice.clone(),
+                    kind: r(0),
+                    category,
+                    speed: r(2),
+                    gauges: (vm.variable(self, a), vm.variable(self, b)),
+                    lesson: r(6),
+                    mode: if flipped {
+                        i32::from(input == 0)
+                    } else {
+                        input
+                    },
+                    flipped,
+                    level,
+                    voiced: self.voices[typing_voice_switch(category)],
+                };
+                return self.screen(Screen::TypingRound(word), vec![result, a, b]);
             }
             0x94 => {
                 let (left, right) = (args.number(0), args.number(1));
@@ -1572,6 +1737,137 @@ mod tests {
         assert_eq!(quiz.voice(4, 0), None);
         assert_eq!(quiz_voice_switch(0x20), 9);
         assert_eq!(quiz_voice_switch(2), VOICE_SWITCHES - 1);
+    }
+
+    fn word(category: i32, text: &str) -> Word {
+        Word {
+            category,
+            text: text.into(),
+            voice: format!("V{text}"),
+            used: false,
+        }
+    }
+
+    #[test]
+    fn typing_words_are_picked_once_round() {
+        let mut quiz = quiz(&[]);
+        let mut typing = Typing {
+            words: vec![word(3, "a"), word(9, "b"), word(3, "c"), word(0x13, "d")],
+            ..Typing::default()
+        };
+        let mut picked: Vec<usize> = (0..2).map(|_| typing.pick(3, &mut quiz).unwrap()).collect();
+        picked.sort();
+        assert_eq!(picked, [0, 2]);
+        // All used: every word is free again.
+        assert!(matches!(typing.pick(3, &mut quiz), Some(0 | 2)));
+        assert_eq!(typing.words.iter().filter(|w| w.used).count(), 1);
+        // 0x21 reads the words of 0x13.
+        assert_eq!(typing.pick(0x21, &mut quiz), Some(3));
+        assert_eq!(typing.pick(4, &mut quiz), None);
+    }
+
+    #[test]
+    fn pick_lists_hold_a_hundred() {
+        assert_eq!(pick_slots(0..99), (0..99).collect::<Vec<_>>());
+        assert!(pick_slots(0..100).is_empty());
+        assert_eq!(pick_slots(0..102), [100, 101]);
+    }
+
+    #[test]
+    fn typing_remarks_go_round_their_kind() {
+        let mut quiz = quiz(&[]);
+        let mut typing = Typing::default();
+        let mut said: Vec<&str> = (0..5)
+            .map(|_| typing.remark(3, 0, &mut quiz).unwrap())
+            .collect();
+        said.sort();
+        assert_eq!(
+            said,
+            [
+                "V30560000",
+                "V30560002",
+                "V30560004",
+                "V30560006",
+                "V31560008"
+            ]
+        );
+        assert!(typing.remark(3, 0, &mut quiz).is_some());
+        assert_eq!(typing.remark(2, 0, &mut quiz), None);
+    }
+
+    #[test]
+    fn typing_records_keep_the_last_forty() {
+        let mut typing = Typing::default();
+        for answer in 0..42 {
+            typing.keep(Record {
+                ms: 0,
+                key_misses: Vec::new(),
+                misses: 0,
+                steps_left: 0,
+                right: 0,
+                guide_keys: 0,
+                answer,
+            });
+        }
+        assert_eq!(typing.records.len(), 40);
+        assert_eq!(
+            (typing.records[0].answer, typing.records[1].answer),
+            (40, 41)
+        );
+        assert_eq!(typing.records[2].answer, 2);
+    }
+
+    #[test]
+    fn a_typing_round_takes_its_word() {
+        let Some(mut game) = game() else {
+            eprintln!("PBOX_GAME_DIR not set, skipping");
+            return;
+        };
+        let e = &mut game.engine;
+        e.quiz.seed = 7;
+        e.typing.words = vec![word(9, "<漢:かん>")];
+        let mut vm = Machine::new();
+        vm.set_variable(e, 0x3001, 4);
+        vm.set_variable(e, 0x3002, 5);
+        let (n, v) = (|x| Value::new(0, 0, x), |x| Value::new(0, 1, x));
+        let values = [n(1), n(9), n(100), v(0x3000), v(0x3001), v(0x3002), n(0)];
+        for (level, flipped) in [(1, false), (2, true)] {
+            e.options.typing = [0, level, 0];
+            e.voices[9] = false;
+            e.sys(&mut vm, 0x90, &values);
+            let Some(Request::Screen {
+                screen: Screen::TypingRound(word),
+                variables,
+            }) = e.request().cloned()
+            else {
+                panic!("{:?}", e.request());
+            };
+            assert_eq!(variables, [0x3000, 0x3001, 0x3002]);
+            assert_eq!(
+                (word.text.as_str(), word.voice.as_str()),
+                ("<漢:かん>", "V<漢:かん>")
+            );
+            assert_eq!(
+                (word.kind, word.category, word.speed, word.lesson),
+                (1, 9, 100, 0)
+            );
+            assert_eq!(word.gauges, (4, 5));
+            assert_eq!(
+                (word.level, word.flipped, word.mode),
+                (level, flipped, i32::from(flipped))
+            );
+            assert!(!word.voiced);
+            e.request = None;
+            e.pending.clear();
+        }
+        // No word of the category: 0 at once.
+        e.sys(
+            &mut vm,
+            0x90,
+            &[n(1), n(4), n(100), v(0x3000), v(0x3001), v(0x3002), n(0)],
+        );
+        assert!(e.request().is_none());
+        assert_eq!(vm.variable(e, 0x3000), 0);
     }
 
     #[test]
