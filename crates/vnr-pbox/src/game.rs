@@ -15,7 +15,7 @@
 //! | `sys` | Handler | Here |
 //! |---|---|---|
 //! | `01`, `e8`, `ea`, `ec`–`ef`, `b4`–`b6` | `0x431d40` … `0x431dd0`: `ShowMessage` in window style 0–9 | [`Request::Message`] with the logged text and its voice |
-//! | `0a` | `0x431de0` | the logged text is dropped |
+//! | `0a` | `0x431de0` | the logged text is dropped and the speaker number becomes 1 (no name); a `05` always comes before the next message |
 //! | `07`, `09` | `0x432530`, `0x432430` | [`Request::Choice`] (style 0, 1); 1-based answer into the variable |
 //! | `10` | `0x432e50` | continue in another script |
 //! | `11` | `0x430a90` | clear the game variables (ids below `0x4000`); save mode 0 |
@@ -31,7 +31,7 @@
 //! | `91`, `92`, `97`, `9b`, `9e` | `0x431660`, `0x431640`, `0x431650`, `0x430f30`, `0x430f40` | the typing table ([`Typing`]) |
 //! | `d8` | `0x431880` | save mode ([`Engine::history_mode`], [`crate::save`]); 0 also clears the history |
 //! | `1b` | `0x430bd0` | stop skipping (until the next message read before) |
-//! | `9d` | `0x4314e0` | auto advance of the minigames (kept) |
+//! | `9d` | `0x4314e0` | auto mode: the messages' (`0x153d456`) and the rounds' (`0x156dc7a`, read by the typing and quiz rounds); kept for the typing round. Called once, with 0, before the start menu, which ends auto mode anyway |
 //! | `15` | `0x432710` | note from the script, printed on stderr |
 //! | `30`, `31`, `42`, `45`, `98`, `95` | `0x432f30`, `0x433280`, `0x433900`, `0x4339a0`, `0x431440`, `0x4313f0` | the staged [`Scene`]: background (`dummy` when missing), characters, cleared to black, plain colour, the typing board ([`stage::BOARD`]), the typing game's VS pictures |
 //! | `93` | `0x431350` | the typing game's gauges, on the scene on screen ([`Scene::gauges`]) |
@@ -41,7 +41,7 @@
 //! | `03`, `04`, `05`, `12`, `18`, `19` | | window off, history line, speaker, date, clear the history, chapter |
 //! | `1c` | `0x430af0` | opens the wallpaper the original installs in the gallery ([`extras::INSTALLED_WALLPAPER`], [`Engine::pictures`]); nothing is copied |
 //! | `13`, `14` | `0x430a20`, `0x430a30` | take or drop the save point: a save here is taken only at a message or choice, which take one too ([`crate::save`]) |
-//! | `32`, `a1`, `b1`, `c1` | | not kept (shortcuts, logs this game never fills) |
+//! | `32`, `a1`, `b1`, `c1` | `0x433420`, `b1` `0x432a30`, `c1` `0x432bc0` | not kept: `32` places shortcut icons only in `pbox.obj`'s function 50, which no script calls; the others reset counters of logs this game never fills |
 //!
 //! The other registered numbers (`02`, `08`, `16`, `22`, `23`, `61`,
 //! `62`, `84`, `88`, `99`, `a0`, `a2`–`a4`, `b0`, `b2`, `b3`, `c0`, `c2`,
@@ -858,6 +858,7 @@ pub struct Engine {
     pub pictures: SeenPictures,
     /// Names of the scripts loaded, by id, for the read marks.
     pub(crate) script_names: BTreeMap<u16, String>,
+    /// Auto mode of the rounds (`sys 9d`, `SetAutoAdvance` `0x40aa90`).
     pub auto_advance: i32,
     /// The hero's names (`$M0`, `$N0`…).
     pub names: Names,
@@ -1464,6 +1465,7 @@ impl Host for Engine {
             0xb4..=0xb6 => return self.message(vm, number - 0xb4 + 7),
             0x0a => {
                 vm.take_log_values();
+                self.speaker.0 = 1;
             }
             0x07 => return self.choice(vm, 0, &args),
             0x09 => return self.choice(vm, 1, &args),
@@ -1710,7 +1712,7 @@ impl Host for Engine {
                     self.history.clear();
                 }
             }
-            0x9d => self.auto_advance = args.last_number(),
+            0x9d => self.auto_advance = args.number(0),
             // Drawn on the screen (`DrawTypingGauge` `0x40b820`); a value
             // out of 0–51 draws nothing.
             0x93 => {

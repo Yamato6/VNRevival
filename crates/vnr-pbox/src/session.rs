@@ -2196,6 +2196,12 @@ impl Session for Play {
         self.auto = auto;
     }
 
+    /// The title picture with every light on (`TITL2`; `TITL0` and
+    /// `TITL1` are the same stage darker).
+    fn cover(&mut self) -> Option<Arc<Sprite>> {
+        self.game.engine.assets().picture("TITL2", &["crgb"])
+    }
+
     fn set_overlay(&mut self, on: bool) {
         self.overlay = on;
     }
@@ -2292,6 +2298,14 @@ mod tests {
             Err(e) if e.to_string().contains("no Japanese font") => None,
             Err(e) => panic!("{e}"),
         }
+    }
+
+    /// The library card shows the lit title (needs `PBOX_GAME_DIR`).
+    #[test]
+    fn the_cover_is_the_title() {
+        let Some(mut play) = open() else { return };
+        let cover = play.cover().expect("TITL2");
+        assert_eq!((cover.width, cover.height), (WIDTH, HEIGHT));
     }
 
     /// The player's full-screen setting is the script's variable 0x15
