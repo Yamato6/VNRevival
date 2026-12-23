@@ -70,7 +70,7 @@ pub const TRACKS: [(&str, u8); 55] = [
 ];
 
 /// Bit of a [`TRACKS`] entry's flags: a `.midd` version exists.
-const TRACK_MIDI: u8 = 2;
+pub(crate) const TRACK_MIDI: u8 = 2;
 
 /// How a pop-up of `sys 33` plays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

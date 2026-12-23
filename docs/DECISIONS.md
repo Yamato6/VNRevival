@@ -108,3 +108,14 @@ opponents' remarks only the voice names are kept, since the program never
 draws their text. While a word is on screen the game takes every input
 (`Session::own_screen`): Escape gives the word up as in the original, and
 the interface's shortcuts (pause, auto, history) wait for the word to end.
+
+**D19. Pleasure Box's extras are VNRevival's.** `pleasure.exe` still holds
+Pure Mail's CG and music modes (`sys d1`, `sys d0`), but no script calls
+them and their pictures are not in the game's packs, so they are left out.
+The gallery and music room of VNRevival's extras are filled instead: the
+music is the table `sys 70` plays from, the gallery holds the wallpapers of
+the extras folder (and the one the ending installs, `sys 1c`) and event
+pictures chosen from the scripts. The original records none of this, so
+what was seen and heard is VNRevival's own record. The desktop is never
+touched, and the Pure Mail Checker (a separate mail-checking program) is
+not part of the game.

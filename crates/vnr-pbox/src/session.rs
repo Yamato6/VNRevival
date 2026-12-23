@@ -64,7 +64,7 @@ use vnr_adv2::game::{DUCK_HOLD_FRAMES, fade_base, fade_frames};
 use vnr_adv2::ini::Settings;
 use vnr_adv2::movie::Movie;
 use vnr_adv2::pc;
-use vnr_adv2::system::{ChosenOptions, ReadMessages};
+use vnr_adv2::system::{ChosenOptions, HeardTracks, ReadMessages};
 use vnr_adv2::transition::{self, Effect, Transition};
 use vnr_core::midi::Song;
 use vnr_core::saves::Slots;
@@ -72,7 +72,7 @@ use vnr_core::ui::Surface;
 use vnr_core::{
     BackendError, Canvas, Color, Ducking, Font, FontChoice, FontFamily, Frame, GameOption,
     HistoryEntry, InputEvent, Key, Language, Mixer, MouseButton, Outline, SaveData, Session,
-    SessionEvent, Settings as PlayerSettings, Sprite, Start, TextStyle,
+    SessionEvent, Settings as PlayerSettings, Sprite, Start, Stream, TextStyle, Track,
 };
 
 use crate::choice::Choice;
@@ -91,7 +91,7 @@ use crate::screens::typing_round::{self, TypingRound};
 use crate::screens::typing_score::ScoreScreen;
 use crate::screens::typing_word::WordScreen;
 use crate::screens::{self, Kinds, OwnScreen, PictureMenu};
-use crate::stage::{Audio, Label, Popup, PopupPlay, Scene};
+use crate::stage::{Audio, Label, Popup, PopupPlay, Scene, TRACK_MIDI, TRACKS};
 use crate::window::{Button, Geometry, Look, Message, Piece, Skin, State};
 
 pub const WIDTH: u32 = 800;
@@ -192,6 +192,8 @@ pub struct Play {
     /// The music last asked for: its recording, its MIDI version and
     /// whether it plays once.
     music: Option<(String, Option<String>, bool)>,
+    /// The tracks of the music room, once looked up.
+    music_room: Option<Vec<RoomTrack>>,
     roll: Option<Roll>,
     /// The folder of the game's own data.
     data_dir: Option<PathBuf>,
@@ -219,6 +221,18 @@ pub struct Play {
     /// The staff room's page of each category, kept while the game runs
     /// (`0xe30a3c`).
     staff_pages: [i32; 8],
+}
+
+/// One track of the music room.
+#[derive(Debug, Clone)]
+struct RoomTrack {
+    /// Its entry in [`TRACKS`] (the number `sys 70` takes).
+    entry: usize,
+    name: &'static str,
+    /// The pack holds its `.ADPS` recording.
+    recording: bool,
+    /// Its `.MIDD` version, when the pack holds one.
+    midi: Option<String>,
 }
 
 impl Play {
@@ -266,6 +280,7 @@ impl Play {
             wipe_wait,
             options: GameOptions::default(),
             music: None,
+            music_room: None,
             roll: None,
             data_dir: None,
             movie: None,
@@ -287,8 +302,8 @@ impl Play {
 
     /// Sets the folder of the game's own data: the messages read
     /// (`read.json`), the options picked at choices (`chosen.json`,
-    /// first imported from the original's `SAVE/SAVESW99.SAV`) and its
-    /// options (`options.json`).
+    /// first imported from the original's `SAVE/SAVESW99.SAV`), the
+    /// music heard (`music.json`) and its options (`options.json`).
     pub fn set_data_dir(&mut self, dir: Option<PathBuf>) {
         self.data_dir = dir;
         if let Some(dir) = &self.data_dir {
@@ -296,6 +311,7 @@ impl Play {
             let original = vnr_core::resolve_ci(&self.root, "SAVE/SAVESW99.SAV");
             self.game.engine.chosen =
                 ChosenOptions::open(dir.join("chosen.json"), original.as_deref());
+            self.game.engine.heard = HeardTracks::open(dir.join("music.json"));
             self.options = GameOptions::load(dir);
         }
     }
@@ -316,9 +332,14 @@ impl Play {
 
     fn boot(&mut self, script: Option<&str>) -> Result<(), String> {
         self.stop_all();
-        let read = std::mem::take(&mut self.game.engine.read);
+        let engine = &mut self.game.engine;
+        let read = std::mem::take(&mut engine.read);
+        let chosen = std::mem::take(&mut engine.chosen);
+        let heard = std::mem::take(&mut engine.heard);
         self.game = Game::new(&self.root).map_err(|e| e.to_string())?;
         self.game.engine.read = read;
+        self.game.engine.chosen = chosen;
+        self.game.engine.heard = heard;
         self.game.engine.effect_anime = self.settings.int("EffectAnime") != Some(0);
         self.game.engine.skip_unread = self.player.skip_unread;
         if let Some(script) = script {
@@ -427,18 +448,10 @@ impl Play {
         let Some(mixer) = self.mixer.clone() else {
             return;
         };
-        if self.midi_music()
-            && let Some(file) = midi
-        {
-            let song = (self.game.engine.assets().sound_data(file)).and_then(|data| {
-                Song::from_smf(&data)
-                    .map_err(|e| eprintln!("{file}: {e}"))
-                    .ok()
-            });
-            if let Some(stream) = song.and_then(|s| vnr_core::midi::stream(Arc::new(s), !once)) {
-                mixer.play_stream(CHANNEL_MUSIC, stream, self.channel_volume(CHANNEL_MUSIC));
-                return;
-            }
+        let midi = midi.filter(|_| self.midi_music());
+        if let Some(stream) = midi.and_then(|file| self.midi_stream(file, !once)) {
+            mixer.play_stream(CHANNEL_MUSIC, stream, self.channel_volume(CHANNEL_MUSIC));
+            return;
         }
         let clip = self.game.engine.assets().sound(name);
         let clip = clip.map(|c| {
@@ -449,6 +462,38 @@ impl Play {
             }
         });
         self.play(CHANNEL_MUSIC, clip);
+    }
+
+    /// The MIDI version `file` of a track as a stream.
+    fn midi_stream(&mut self, file: &str, looping: bool) -> Option<Box<dyn Stream>> {
+        let data = self.game.engine.assets().sound_data(file)?;
+        let song = Song::from_smf(&data)
+            .map_err(|e| eprintln!("{file}: {e}"))
+            .ok()?;
+        vnr_core::midi::stream(Arc::new(song), looping)
+    }
+
+    /// The music room's tracks: the entries of [`TRACKS`] the sound pack
+    /// holds a file of: 39 of the 55 (the original plays nothing for the
+    /// others).
+    fn music_room(&mut self) -> &[RoomTrack] {
+        let assets = self.game.engine.assets();
+        self.music_room.get_or_insert_with(|| {
+            (TRACKS.iter().enumerate())
+                .filter_map(|(entry, &(name, flags))| {
+                    let recording = assets.has_sound(&format!("{name}.ADPS"));
+                    let midi = (flags & TRACK_MIDI != 0)
+                        .then(|| format!("{name}.MIDD"))
+                        .filter(|file| assets.has_sound(file));
+                    (recording || midi.is_some()).then_some(RoomTrack {
+                        entry,
+                        name,
+                        recording,
+                        midi,
+                    })
+                })
+                .collect()
+        })
     }
 
     /// A character with its picture, tint and mouth.
@@ -1924,6 +1969,35 @@ impl Session for Play {
         if self.overlay && self.movie.is_none() {
             self.draw_text(surface);
         }
+    }
+
+    /// The music room: the tracks of the table `sys 70` plays from that
+    /// the game ships, by file name, heard as VNRevival keeps it (D19).
+    fn tracks(&mut self) -> Vec<Track> {
+        let room = self.music_room().to_vec();
+        let heard = &self.game.engine.heard;
+        room.iter()
+            .map(|t| Track {
+                title: t.name.to_string(),
+                heard: i32::try_from(t.entry).is_ok_and(|n| heard.heard(n)),
+            })
+            .collect()
+    }
+
+    /// The recording, unless MIDI music is chosen and the track has a
+    /// MIDI version (as `PlayBgm` picks).
+    fn track(&mut self, index: usize) -> Option<Arc<vnr_core::Clip>> {
+        let track = self.music_room().get(index)?.clone();
+        if !track.recording || (track.midi.is_some() && self.midi_music()) {
+            return None;
+        }
+        self.game.engine.assets().sound(track.name)
+    }
+
+    /// The MIDI version, when [`Session::track`] gives none.
+    fn track_stream(&mut self, index: usize) -> Option<Box<dyn Stream>> {
+        let file = self.music_room().get(index)?.midi.clone()?;
+        self.midi_stream(&file, true)
     }
 
     fn freeze(&mut self, frozen: bool) {
@@ -3508,6 +3582,69 @@ mod tests {
         // Fading out, the music does not come back.
         play.fade_music(4);
         assert!(play.music.is_none());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// The music room lists the `sys 70` table and plays every recording
+    /// (needs `PBOX_GAME_DIR`).
+    #[test]
+    fn the_music_room_lists_every_track() {
+        let Some(mut play) = open() else {
+            eprintln!("PBOX_GAME_DIR not set or no font, skipping");
+            return;
+        };
+        play.set_option("music", "pcm").unwrap();
+        let tracks = play.tracks();
+        assert_eq!(tracks.len(), 39);
+        assert_eq!(
+            (tracks[0].title.as_str(), tracks[38].title.as_str()),
+            ("mm001", "pt101")
+        );
+        assert!(tracks.iter().all(|t| !t.heard));
+        let room = play.music_room().to_vec();
+        for (i, t) in room.iter().enumerate() {
+            match play.track(i) {
+                Some(clip) => assert!(clip.frames() > 0, "{}", t.name),
+                None => panic!("{}", t.name),
+            }
+        }
+        // With MIDI music the tracks that have a MIDI version are streams.
+        let (with_midi, without) = (
+            room.iter().position(|t| t.midi.is_some()).unwrap(),
+            room.iter().position(|t| t.midi.is_none()).unwrap(),
+        );
+        play.set_option("music", "midi").unwrap();
+        assert!(play.track(with_midi).is_none());
+        assert!(play.track(without).is_some());
+    }
+
+    /// A track `sys 70` plays is heard, kept in `music.json` and across a
+    /// new game (needs `PBOX_GAME_DIR`).
+    #[test]
+    fn played_music_is_heard() {
+        let Some(mut play) = open() else {
+            eprintln!("PBOX_GAME_DIR not set or no font, skipping");
+            return;
+        };
+        let data = std::env::temp_dir().join(format!("vnr-pbox-heard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        play.set_data_dir(Some(data.clone()));
+        play.start(Start::NewGame).unwrap();
+        let mixer = Mixer::new(CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        play_until(&mut play, &mixer, &mut canvas, 0, 20_000, (400, 300), |p| {
+            p.music.is_some()
+        });
+        let name = play.music.clone().unwrap().0;
+        let entry = TRACKS.iter().position(|&(n, _)| n == name).unwrap();
+        let index = (play.music_room().iter())
+            .position(|t| t.entry == entry)
+            .unwrap();
+        assert!(play.tracks()[index].heard, "{name}");
+        assert_eq!(play.tracks().iter().filter(|t| t.heard).count(), 1);
+        play.start(Start::NewGame).unwrap();
+        assert!(play.tracks()[index].heard, "{name} after a new game");
+        assert!(HeardTracks::open(data.join("music.json")).heard(entry as i32));
         let _ = std::fs::remove_dir_all(&data);
     }
 

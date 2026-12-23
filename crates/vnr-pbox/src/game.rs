@@ -63,7 +63,7 @@ use std::path::Path;
 use chrono::Timelike;
 use vnr_adv2::assets::Assets;
 use vnr_adv2::character::CharacterState;
-use vnr_adv2::system::{ChosenOptions, ReadMessages};
+use vnr_adv2::system::{ChosenOptions, HeardTracks, ReadMessages};
 use vnr_adv2::vm::{Control, Host, Kind, Machine, Status, Value};
 use vnr_core::BackendError;
 
@@ -808,6 +808,9 @@ pub struct Engine {
     /// Options picked at a `sys 07` choice in any playthrough (the
     /// original's `SAVE/SAVESW99.SAV`, `AddSwitchRecord` `0x404ff0`).
     pub chosen: ChosenOptions,
+    /// Music tracks played in any playthrough, by their `sys 70`
+    /// number: VNRevival's own record for its music room (D19).
+    pub heard: HeardTracks,
     /// Names of the scripts loaded, by id, for the read marks.
     script_names: BTreeMap<u16, String>,
     pub auto_advance: i32,
@@ -857,6 +860,7 @@ impl Engine {
             skip_unread: false,
             read: ReadMessages::default(),
             chosen: ChosenOptions::default(),
+            heard: HeardTracks::default(),
             script_names: BTreeMap::new(),
             auto_advance: 0,
             names: Names::default(),
@@ -1135,6 +1139,9 @@ impl Engine {
             if let Some(midi) = midi {
                 self.require_sound(midi);
             }
+        }
+        if let Err(e) = self.heard.hear(track) {
+            eprintln!("could not save the music heard: {e}");
         }
         self.cue(music);
     }
