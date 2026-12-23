@@ -603,7 +603,8 @@ pub struct MinigameOptions {
     /// `0x153cb5e`, variable `0x11`: PONPON mode, 1 on.
     pub quiz_ponpon: i32,
     /// `0x153cb62`, `0x153cb66`, `0x153cb6a`: variables `0x0f`, `0x25`,
-    /// `0x10`.
+    /// `0x10`: input mode (0 romaji, 1 kana), level (0 BABY … 4 MANIA),
+    /// continues (0, 3, 5, 7 or 10 = free).
     pub typing: [i32; 3],
 }
 

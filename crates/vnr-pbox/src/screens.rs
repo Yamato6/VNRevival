@@ -45,6 +45,7 @@ pub mod quiz_round;
 pub mod staff;
 pub mod switches;
 pub mod typing;
+pub mod typing_options;
 
 use std::sync::Arc;
 

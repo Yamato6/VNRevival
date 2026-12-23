@@ -85,6 +85,7 @@ use crate::screens::quiz_round::{self, Ink, QuizRound};
 use crate::screens::staff::StaffMenu;
 use crate::screens::switches::SwitchMenu;
 use crate::screens::typing::{self, TypingScreen};
+use crate::screens::typing_options;
 use crate::screens::{self, Kinds, OwnScreen, PictureMenu};
 use crate::stage::{Audio, Label, Popup, PopupPlay, Scene};
 use crate::window::{Button, Geometry, Look, Message, Piece, Skin, State};
@@ -947,6 +948,17 @@ impl Play {
                 let screen = OwnScreen::new(Kinds::Typing(TypingScreen::Continue(question)));
                 self.open_screen(screen, old, None)
             }
+            Request::Screen {
+                screen: Screen::TypingOptions { value },
+                ..
+            } => {
+                let options = self.game.engine.options;
+                let options = typing_options::Options::new(self.game.engine.assets(), &options);
+                let screen = TypingScreen::Options(options);
+                let (transition, hold) = screen.coming_in(value == 0);
+                let screen = OwnScreen::held(Kinds::Typing(screen), hold);
+                self.open_screen(screen, old, transition)
+            }
             Request::Screen { screen, .. } => {
                 self.game.answer(&stand_in(&screen));
                 Mode::Running
@@ -1360,7 +1372,13 @@ impl Play {
             if let Mode::Screen(screen) = &self.mode {
                 match &screen.kind {
                     Kinds::Staff(staff) => self.staff_pages = staff.pages,
-                    Kinds::Typing(typing) => stays = typing.stays(),
+                    Kinds::Typing(typing) => {
+                        stays = typing.stays();
+                        let options = &mut self.game.engine.options;
+                        if let Some(chosen) = typing.options_result(options) {
+                            *options = chosen;
+                        }
+                    }
                     Kinds::Quiz(quiz) => {
                         stays = quiz.stays();
                         if let Some(quiz) = quiz.options_result() {
@@ -1462,7 +1480,7 @@ impl Play {
 }
 
 /// The answer to one of the game's screens the session does not show
-/// yet: the typing game's rounds are won; the others go by.
+/// yet: the typing game's rounds are won; its score sheets go by.
 fn stand_in(screen: &Screen) -> Vec<i32> {
     match screen {
         Screen::TypingRound { gauges, .. } => vec![1, gauges.0, gauges.1],
@@ -2401,6 +2419,69 @@ mod tests {
         feed(&mut play, &mixer, &mut canvas, n, &[click_at(x, y)]);
         assert!(pc(&play).is_none(), "{:?}", play.mode);
         assert_eq!(play.game.vm.variable(&mut play.game.engine, 12391), 5);
+    }
+
+    /// The typing menu's third entry: the options take clicks and the
+    /// keys, EXIT stores them and the menu comes back (needs
+    /// `PBOX_GAME_DIR`).
+    #[test]
+    fn the_typing_options_keep_their_choice() {
+        let Some(dir) = std::env::var_os("PBOX_GAME_DIR") else {
+            eprintln!("PBOX_GAME_DIR not set, skipping");
+            return;
+        };
+        let Ok(mut play) = Play::new(Path::new(&dir), String::new(), Some("pchat"), None) else {
+            eprintln!("no font, skipping");
+            return;
+        };
+        play.start(Start::NewGame).unwrap();
+        let mixer = Mixer::new(CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        let pc = |p: &Play| match &p.mode {
+            Mode::Screen(s) => match &s.kind {
+                Kinds::Pc(m) => Some(m.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let options = |p: &Play| match &p.mode {
+            Mode::Screen(s) => match &s.kind {
+                Kinds::Typing(TypingScreen::Options(o)) if !s.busy() => Some((o.values, o.hover)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let settled = |p: &Play| p.transition.as_ref().is_none_or(|t| t.done(p.frame));
+        let title = |p: &Play| pc(p).is_some_and(|m| m.at_title()) && settled(p);
+        let mut n = play_until(&mut play, &mixer, &mut canvas, 0, 3000, (0, 0), title);
+        feed(&mut play, &mixer, &mut canvas, n, &[click_at(400, 300)]);
+        n += 1;
+        let menu = |p: &Play| pc(p).is_some_and(|m| !m.at_title()) && settled(p);
+        n = play_until(&mut play, &mixer, &mut canvas, n, 300, (-1, -1), menu);
+        let (x, y) = pc(&play).unwrap().centre(2).unwrap();
+        feed(&mut play, &mixer, &mut canvas, n, &[click_at(x, y)]);
+        n += 1;
+        let up = |p: &Play| options(p).is_some() && settled(p);
+        n = play_until(&mut play, &mixer, &mut canvas, n, 300, (-1, -1), up);
+        assert_eq!(options(&play).map(|o| o.0), Some([0; 4]));
+        // かな, MANIA, then the continues by the keys: Down to row 3 and
+        // Left round to FREE (the frames between click off the screen).
+        let inputs = [
+            click_at(514, 154),
+            click_at(680, 260),
+            InputEvent::KeyDown(Key::Down),
+            InputEvent::KeyDown(Key::Left),
+        ];
+        for input in inputs {
+            feed(&mut play, &mixer, &mut canvas, n, &[input]);
+            n = play_until(&mut play, &mixer, &mut canvas, n + 1, 100, (-1, -1), up);
+        }
+        assert_eq!(options(&play).map(|o| o.0), Some([0, 1, 4, 4]));
+        shoot(&canvas, "typing-options");
+        feed(&mut play, &mixer, &mut canvas, n, &[click_at(400, 460)]);
+        n += 1;
+        assert_eq!(play.game.engine.options.typing, [1, 4, 10]);
+        play_until(&mut play, &mixer, &mut canvas, n, 300, (-1, -1), menu);
     }
 
     #[test]

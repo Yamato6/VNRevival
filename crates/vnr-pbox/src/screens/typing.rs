@@ -28,11 +28,14 @@
 //!   Enter picks the entry under the pointer; Escape does nothing; no
 //!   sounds. With `MouseMove` the pointer starts on YES. The answer is 1
 //!   yes, 2 no; the screen then shows what it showed before.
+//! * **Options** (`sys 9a`): [`super::typing_options`].
 
 use vnr_adv2::assets::Assets;
 use vnr_core::Canvas;
 
-use super::{Cue, SCREEN, at, centre, mark};
+use super::typing_options::{self, Options};
+use super::{Cue, FADE_IN, SCREEN, at, centre, mark};
+use crate::game::MinigameOptions;
 use crate::window::Piece;
 
 /// The typing game's pictures (`0x40a1b0`), by their index in the table;
@@ -375,19 +378,41 @@ impl Continue {
 pub enum TypingScreen {
     Versus(Versus),
     Continue(Continue),
+    Options(Options),
 }
 
 impl TypingScreen {
     /// Whether what it drew stays on screen when it is done; the continue
     /// question puts back what was there.
     pub fn stays(&self) -> bool {
-        matches!(self, Self::Versus(_))
+        !matches!(self, Self::Continue(_))
+    }
+
+    /// The transition it comes in with and the wait after it; `first` is
+    /// the script's value 0. The VS and the continue come at once.
+    pub fn coming_in(&self, first: bool) -> (Option<(i32, i32, i32)>, u64) {
+        match self {
+            Self::Options(_) if first => {
+                (Some(typing_options::FIRST), typing_options::FIRST_WAIT_MS)
+            }
+            Self::Options(_) => (Some(FADE_IN), 0),
+            _ => (None, 0),
+        }
+    }
+
+    /// The options chosen, once the options screen is done.
+    pub fn options_result(&self, options: &MinigameOptions) -> Option<MinigameOptions> {
+        match self {
+            Self::Options(o) => Some(o.result(options)),
+            _ => None,
+        }
     }
 
     pub fn tick(&mut self, now: u64) -> Vec<Cue> {
         match self {
             Self::Versus(v) => v.tick(now),
             Self::Continue(c) => c.tick(now),
+            Self::Options(_) => Vec::new(),
         }
     }
 
@@ -395,6 +420,7 @@ impl TypingScreen {
         match self {
             Self::Versus(_) => Vec::new(),
             Self::Continue(c) => c.point(x, y),
+            Self::Options(o) => o.point(x, y),
         }
     }
 
@@ -403,12 +429,16 @@ impl TypingScreen {
         match self {
             Self::Versus(_) => Vec::new(),
             Self::Continue(c) => c.step(direction),
+            Self::Options(o) => o.step(direction),
         }
     }
 
     /// Left (`-1`) or Right (`1`).
     pub fn side(&mut self, direction: i32) -> Vec<Cue> {
-        self.step(-direction)
+        match self {
+            Self::Options(o) => o.side(direction),
+            _ => self.step(-direction),
+        }
     }
 
     /// A click at `at`, or Enter (`None`) on what is under the pointer.
@@ -416,10 +446,11 @@ impl TypingScreen {
         match self {
             Self::Versus(_) => Vec::new(),
             Self::Continue(c) => c.pick(at),
+            Self::Options(o) => o.pick(at),
         }
     }
 
-    /// With `MouseMove`: the pointer on YES.
+    /// With `MouseMove`: the pointer on YES (EXIT for the options).
     pub fn pointer_to_start(&mut self) -> Vec<Cue> {
         match self {
             Self::Versus(_) => Vec::new(),
@@ -427,15 +458,20 @@ impl TypingScreen {
                 Some((x, y)) => c.point(x, y),
                 None => Vec::new(),
             },
+            Self::Options(o) => {
+                let (x, y) = o.exit();
+                o.point(x, y)
+            }
         }
     }
 
-    /// Where a click picks the first entry (YES).
+    /// Where a click picks the first entry (YES, EXIT for the options).
     #[cfg(test)]
     pub fn onward(&self) -> Option<(i32, i32)> {
         match self {
             Self::Versus(_) => None,
             Self::Continue(c) => c.yes(),
+            Self::Options(o) => Some(o.exit()),
         }
     }
 
@@ -443,6 +479,7 @@ impl TypingScreen {
         match self {
             Self::Versus(v) => v.draw(canvas),
             Self::Continue(c) => c.draw(canvas),
+            Self::Options(o) => o.draw(canvas),
         }
     }
 
@@ -450,6 +487,7 @@ impl TypingScreen {
         match self {
             Self::Versus(_) => "versus",
             Self::Continue(_) => "continue",
+            Self::Options(_) => "options",
         }
     }
 }
