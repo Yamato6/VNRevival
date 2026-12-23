@@ -24,7 +24,7 @@
 //! | `e1` | `0x4318f0` | [`Request::LoadScreen`] (posts command `0xbba`) |
 //! | `f4` | `0x431300` | [`Request::DisplaySettings`] |
 //! | `35` | `0x4342d0` | [`Request::Movie`] |
-//! | `d3` | `0x431820` | the music, then [`Request::StaffRoll`] ([`crate::roll`]) |
+//! | `d3` | `0x431820` | the music, then [`Request::StaffRoll`] ([`crate::roll`]); its pictures are seen in the gallery ([`extras::EVENTS`]) |
 //! | `20`, `21`, `40`, `65`, `75`, `85` | `0x432c40`, `0x432cb0`, `0x433910`, `0x433bd0`, `0x434200`, `0x434180` | [`Request::Pause`]: a click, a time, a transition, the end of a sound, the music, a voice |
 //! | `d5`, `7a`, `7b`, `7c`, `54`–`57`, `78`, `96`, `9a`, `9f`, `50`, `90`, `94`, `9c`, `7d` | see [`Screen`] | [`Request::Screen`]; the answer goes into the handler's variables |
 //! | `51`, `52`, `53`, `58` | `0x4310a0`, `0x431070`, `0x431080`, `0x431090` | the quiz table ([`Quiz`]) |
@@ -36,7 +36,7 @@
 //! | `30`, `31`, `42`, `45`, `98`, `95` | `0x432f30`, `0x433280`, `0x433900`, `0x4339a0`, `0x431440`, `0x4313f0` | the staged [`Scene`]: background (`dummy` when missing), characters, cleared to black, plain colour, the typing board ([`stage::BOARD`]), the typing game's VS pictures |
 //! | `93` | `0x431350` | the typing game's gauges, on the scene on screen ([`Scene::gauges`]) |
 //! | `33`, `34`, `36` | `0x4334a0`, `0x433100`, `0x433080` | pop-ups ([`stage::POPUPS`]; kinds 0–18 wait with [`Pause::Popup`]), labels (the seventh number centres them or picks ＭＳ Ｐ明朝 bold, [`stage::Label`]), the PC clock |
-//! | `40`, `41`, `79` | `0x433910`, `0x4338e0`, `0x430ee0` | the staged scene goes on screen, with a transition ([`Pause::Transition`]) or at once; `79` drives the oden-stall scene ([`stage::Sanm`]) |
+//! | `40`, `41`, `79` | `0x433910`, `0x4338e0`, `0x430ee0` | the staged scene goes on screen, with a transition ([`Pause::Transition`]) or at once; `79` drives the oden-stall scene ([`stage::Sanm`]); an event picture shown is seen in the gallery ([`extras::event_shot`]) |
 //! | `60`, `63`, `64`, `70`, `73`, `74`, `80`, `83`, `89` | `0x433a20` … `0x433d50` | [`Audio`] cues ([`Engine::take_audio`]); skipping stops the effect or voice instead |
 //! | `03`, `04`, `05`, `12`, `18`, `19` | | window off, history line, speaker, date, clear the history, chapter |
 //! | `1c` | `0x430af0` | opens the wallpaper the original installs in the gallery ([`extras::INSTALLED_WALLPAPER`], [`Engine::pictures`]); nothing is copied |
@@ -1175,6 +1175,19 @@ impl Engine {
     /// The staged scene goes on screen (`sys 40`, `41`, `79 0`).
     fn show_staged(&mut self) {
         self.shown = self.staged.clone();
+        if let Some(background) = &self.shown.background {
+            let layer = self.shown.characters.last().map(|c| c.name.as_str());
+            if let Some(shot) = extras::event_shot(background, layer) {
+                self.see_picture(shot.key());
+            }
+        }
+    }
+
+    /// Records a picture of the gallery as seen.
+    fn see_picture(&mut self, name: &str) {
+        if let Err(e) = self.pictures.see(name) {
+            eprintln!("could not save the pictures seen: {e}");
+        }
     }
 
     fn transition(&mut self, kind: i32, mode: i32, speed: i32) -> Control {
@@ -1207,11 +1220,7 @@ impl Engine {
             0x19 => self.chapter = self.names.expand(&args.text(0)),
             0x15 => eprintln!("note from the script: {}", args.text(0)),
             0x18 => self.history.clear(),
-            0x1c => {
-                if let Err(e) = self.pictures.see(extras::INSTALLED_WALLPAPER) {
-                    eprintln!("could not save the pictures seen: {e}");
-                }
-            }
+            0x1c => self.see_picture(extras::INSTALLED_WALLPAPER),
             0x1b => {
                 self.on_read = false;
                 self.update_skipping();
@@ -1344,6 +1353,9 @@ impl Host for Engine {
                 self.play_music(args.number(1), false);
                 for file in crate::roll::files() {
                     self.require_graphic(&file);
+                }
+                for n in 0..crate::roll::PAGES + 4 {
+                    self.see_picture(&crate::roll::picture_file(n));
                 }
                 let seen = args.number(0) != 0;
                 return self.ask(Request::StaffRoll { seen }, Vec::new());
@@ -1947,6 +1959,36 @@ mod tests {
         assert_eq!(e.flag(0x13), 2);
         e.set_engine_variable(0x24, 1);
         assert_eq!(e.flag(0x24), 1);
+    }
+
+    /// A scene shown is recorded when it is an event picture of the
+    /// gallery, as it is on screen: an `h` layer replaces the plain one.
+    #[test]
+    fn shown_event_pictures_are_seen() {
+        let Some(mut game) = game() else {
+            eprintln!("PBOX_GAME_DIR not set, skipping");
+            return;
+        };
+        let e = &mut game.engine;
+        let layer = |name: &str| CharacterState {
+            id: 0,
+            name: name.to_string(),
+            x: 0,
+            y: 0,
+            tint: [256; 3],
+        };
+        e.staged.set_background("maya04_0".into());
+        e.staged.show_character(layer("maya04_1"));
+        e.staged.show_character(layer("maya04h_1"));
+        e.show_staged();
+        assert!(e.pictures.seen("maya04h_1"));
+        assert!(!e.pictures.seen("maya04_1"));
+        e.staged.set_background("midori".into());
+        e.show_staged();
+        assert!(e.pictures.seen("midori") && !e.pictures.seen("midorih"));
+        e.staged.set_background("bgsc03_0".into());
+        e.show_staged();
+        assert!(!e.pictures.seen("bgsc03_0"));
     }
 
     #[test]

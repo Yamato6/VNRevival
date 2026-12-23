@@ -11,6 +11,19 @@
 //!   roll) copies it into the Windows folder. Here it opens the picture
 //!   instead, and nothing is copied.
 //!
+//! - The event pictures ([`EVENTS`]), after the wallpapers. They are what
+//!   `usr 89 (number, variant)` of `pbox.obj` (0084–1516) draws, by the
+//!   scripts that call it, plus the staff roll's pictures
+//!   ([`crate::roll`]). Each is a background (`sys 30`) and at most one
+//!   full-screen layer at 0, 0 with id 0 (`sys 31`). The layers ending in
+//!   `h` are drawn only while the heroine's switch of the settings is on,
+//!   and `_p` pictures only with the quiz's ぽんぽん option; such an
+//!   `h` layer has the same id as the plain one, so it replaces it. The
+//!   cases of `usr 89` no script calls (30/0 and 31/0, `midori` again)
+//!   are left out, and so are the quiz's stage backgrounds (`qd*`), which
+//!   are scenery. A variant is seen when the scene on screen is it: its
+//!   background with its layer on top, or with no layer.
+//!
 //! What was seen is VNRevival's own record ([`SeenPictures`],
 //! `pictures.json`): the original keeps none.
 
@@ -160,6 +173,171 @@ pub fn wallpapers(root: &Path, assets: &Assets) -> Vec<Wallpaper> {
     all
 }
 
+/// One variant of an event picture: a background and the layer over it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shot {
+    pub background: &'static str,
+    pub layer: Option<&'static str>,
+}
+
+impl Shot {
+    /// The name it is recorded under: its layer, or its background when
+    /// it has none.
+    pub fn key(&self) -> &'static str {
+        self.layer.unwrap_or(self.background)
+    }
+
+    /// The picture, 800 × 600.
+    pub fn picture(&self, assets: &mut Assets) -> Option<Arc<Sprite>> {
+        let background = assets.picture(self.background, &["crgb"])?;
+        let Some(layer) = self.layer else {
+            return Some(background);
+        };
+        let layer = assets.picture(layer, &["char"])?;
+        let mut canvas = Canvas::new(background.width, background.height);
+        canvas.draw(&background, 0, 0, 255);
+        canvas.draw(&layer, 0, 0, 255);
+        let (w, h) = (canvas.width(), canvas.height());
+        Some(Arc::new(Sprite::from_rgba(w, h, canvas.rgba().to_vec())))
+    }
+
+    /// The picture scaled down for the gallery's grid.
+    pub fn thumbnail(&self, assets: &mut Assets) -> Option<Arc<Sprite>> {
+        Some(Arc::new(shrink(&*self.picture(assets)?, THUMBNAIL)))
+    }
+}
+
+const fn bg(background: &'static str) -> Shot {
+    Shot {
+        background,
+        layer: None,
+    }
+}
+
+const fn on(background: &'static str, layer: &'static str) -> Shot {
+    Shot {
+        background,
+        layer: Some(layer),
+    }
+}
+
+/// The event pictures, each with its variants, in the order of the
+/// gallery: ピュアチャッター (`pc*`), クイズDEぽんぽん (`qp*`), the main
+/// story (`pm09*`, `usr 89 20 n`), the staff roll.
+pub const EVENTS: &[&[Shot]] = &[
+    // ピュアチャッター: the heroines (3–9, 32 and 19, variant 0)…
+    &[bg("midori"), on("midori", "midorih")],
+    &[bg("miki"), on("miki", "mikih")],
+    &[bg("ryouka"), on("ryouka", "ryoukah")],
+    &[bg("ai"), on("ai", "aih")],
+    &[bg("eri"), on("eri", "erih")],
+    &[bg("yumi"), on("yumi", "yumih")],
+    &[bg("rin")],
+    &[bg("mrinn_2"), on("mrinn_2", "mrinnh_2")],
+    &[bg("mayo")],
+    // … and the endings of the four episodes (3, 30, 31, 32; variant 1).
+    &[bg("edmidori")],
+    &[bg("edslave")],
+    &[bg("edqueen")],
+    &[bg("edmagical")],
+    // クイズDEぽんぽん: the opponents (3/2, 11–16, 10/0)…
+    &[
+        bg("qmido"),
+        on("qmido", "qmido_h"),
+        bg("qmido_p"),
+        on("qmido_p", "qmido_ph"),
+    ],
+    &[
+        bg("qmisa"),
+        on("qmisa", "qmisa_h"),
+        bg("qmisa_p"),
+        on("qmisa_p", "qmisa_ph"),
+    ],
+    &[
+        bg("qtour"),
+        on("qtour", "qtour_h"),
+        bg("qtour_p"),
+        on("qtour_p", "qtour_ph"),
+    ],
+    &[
+        bg("qkaor"),
+        on("qkaor", "qkaor_h"),
+        bg("qkaor_p"),
+        on("qkaor_p", "qkaor_ph"),
+    ],
+    &[
+        bg("qyuka"),
+        on("qyuka", "qyuka_h"),
+        bg("qyuka_p"),
+        on("qyuka_p", "qyuka_ph"),
+    ],
+    &[
+        bg("qsatu"),
+        on("qsatu", "qsatu_h"),
+        bg("qsatu_p"),
+        on("qsatu_p", "qsatu_ph"),
+    ],
+    &[bg("qruri"), on("qruri", "qruri_h")],
+    &[bg("qkiri"), bg("qkiri_p")],
+    // … and its endings (10/1, 10/2).
+    &[bg("qed01")],
+    &[bg("qed02")],
+    // The main story (20/0–19).
+    &[on("maya01_0", "maya01_1"), on("maya01_0", "maya01_2")],
+    &[
+        on("maya02_0", "maya02_1"),
+        on("maya02_0", "maya02_2"),
+        on("maya02_0", "maya02_3"),
+        on("maya02_0", "maya02_4"),
+    ],
+    &[
+        on("maya03_0", "maya03_1"),
+        on("maya03_0", "maya03_2"),
+        on("maya03_0", "maya03_3"),
+        on("maya03_0", "maya03_4"),
+        on("maya03_0", "maya03_5"),
+        on("maya03_0", "maya03_6"),
+        on("maya03_0", "maya03_7"),
+        on("maya03_0", "maya03_8"),
+        on("maya03_0", "maya03_9"),
+        on("maya03_0", "maya03_a"),
+        on("maya03_0", "maya03h_a"),
+    ],
+    &[
+        on("maya04_0", "maya04_1"),
+        on("maya04_0", "maya04h_1"),
+        on("maya04_0", "maya04_2"),
+        on("maya04_0", "maya04h_2"),
+    ],
+    &[on("maya05_0", "maya05_1"), on("maya05_0", "maya05_2")],
+    // The staff roll (`sys d3`).
+    &[
+        bg("END01_00"),
+        bg("END01_01"),
+        bg("END01_02"),
+        bg("END01_03"),
+        bg("END01_04"),
+        bg("END01_05"),
+        bg("END01_06"),
+        bg("END01_07"),
+        bg("END01_08"),
+    ],
+];
+
+/// The variant of [`EVENTS`] a scene with `background` and `layer` on top
+/// shows, if any (names as the scripts write them, case aside).
+pub fn event_shot(background: &str, layer: Option<&str>) -> Option<Shot> {
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    EVENTS.iter().flat_map(|e| e.iter()).copied().find(|shot| {
+        same(shot.background, background)
+            && match (shot.layer, layer) {
+                (Some(a), Some(b)) => same(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    })
+}
+
 /// `sprite` scaled to `size`, halving it while it is twice as large so
 /// the bilinear scaling does not skip pixels.
 fn shrink(sprite: &Sprite, (w, h): (u32, u32)) -> Sprite {
@@ -196,6 +374,18 @@ mod tests {
         seen.see(INSTALLED_WALLPAPER).unwrap();
         assert!(SeenPictures::open(path).seen(INSTALLED_WALLPAPER));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scenes_match_their_variant() {
+        let key = |bg, layer| event_shot(bg, layer).map(|s| s.key());
+        assert_eq!(key("Mrinn_2", None), Some("mrinn_2"));
+        assert_eq!(key("mrinn_2", Some("mrinnh_2")), Some("mrinnh_2"));
+        assert_eq!(key("maya03_0", Some("maya03h_a")), Some("maya03h_a"));
+        assert_eq!(key("maya03_0", None), None);
+        assert_eq!(key("midori", Some("SThi01K8")), None);
+        assert_eq!(key("bgsc03_0", None), None);
+        assert_eq!(key("END01_04", None), Some("END01_04"));
     }
 
     #[test]

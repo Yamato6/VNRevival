@@ -1987,28 +1987,42 @@ impl Session for Play {
         }
     }
 
-    /// The gallery: the wallpapers (see [`extras`]), each one picture.
+    /// The gallery (see [`extras`]): the wallpapers, each one picture,
+    /// then the event pictures with their variants.
     fn gallery(&mut self) -> Vec<GalleryEntry> {
         self.wallpapers();
         let (wallpapers, seen) = (&self.wallpapers, &self.game.engine.pictures);
-        (wallpapers.iter().flatten())
-            .map(|w| GalleryEntry {
-                variants: vec![w.open(seen)],
-            })
-            .collect()
+        let wallpapers = (wallpapers.iter().flatten()).map(|w| GalleryEntry {
+            variants: vec![w.open(seen)],
+        });
+        let events = extras::EVENTS.iter().map(|shots| GalleryEntry {
+            variants: shots.iter().map(|s| seen.seen(s.key())).collect(),
+        });
+        wallpapers.chain(events).collect()
     }
 
     fn gallery_thumbnail(&mut self, index: usize) -> Option<Arc<Sprite>> {
-        let wallpaper = self.wallpapers().get(index)?.clone();
-        wallpaper.thumbnail(self.game.engine.assets())
+        let count = self.wallpapers().len();
+        if let Some(wallpaper) = self.wallpapers().get(index).cloned() {
+            return wallpaper.thumbnail(self.game.engine.assets());
+        }
+        let shots = extras::EVENTS.get(index - count)?;
+        let seen = &self.game.engine.pictures;
+        let shot = (shots.iter())
+            .find(|s| seen.seen(s.key()))
+            .unwrap_or(&shots[0]);
+        shot.thumbnail(self.game.engine.assets())
     }
 
     fn gallery_picture(&mut self, index: usize, variant: usize) -> Option<Arc<Sprite>> {
-        if variant != 0 {
-            return None;
+        let count = self.wallpapers().len();
+        if let Some(wallpaper) = self.wallpapers().get(index).cloned() {
+            return (variant == 0)
+                .then(|| wallpaper.picture(self.game.engine.assets()))
+                .flatten();
         }
-        let wallpaper = self.wallpapers().get(index)?.clone();
-        wallpaper.picture(self.game.engine.assets())
+        let shot = *extras::EVENTS.get(index - count)?.get(variant)?;
+        shot.picture(self.game.engine.assets())
     }
 
     /// The music room: the tracks of the table `sys 70` plays from that
@@ -3707,7 +3721,7 @@ mod tests {
             ("PB01_800", extras::INSTALLED_WALLPAPER, "tyuuou_800")
         );
         let gallery = play.gallery();
-        let locked: Vec<usize> = (0..gallery.len()).filter(|&i| !gallery[i].seen()).collect();
+        let locked: Vec<usize> = (0..26).filter(|&i| !gallery[i].seen()).collect();
         assert_eq!(locked, [16]);
         for i in [0, 16, 25] {
             let picture = play.gallery_picture(i, 0).unwrap();
@@ -3718,10 +3732,62 @@ mod tests {
         assert!(play.gallery_picture(0, 1).is_none());
         // The ending's `sys 1c` opens it, for good.
         play.game().engine.sys(&mut Machine::new(), 0x1c, &[]);
-        assert!(play.gallery().iter().all(GalleryEntry::seen));
+        assert!(play.gallery()[..26].iter().all(GalleryEntry::seen));
         play.start(Start::NewGame).unwrap();
         assert!(play.gallery()[16].seen());
         assert!(SeenPictures::open(data.join("pictures.json")).seen(extras::INSTALLED_WALLPAPER));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// The event pictures follow the wallpapers, locked, every part of
+    /// them in the pack and every variant 800 × 600; the staff roll opens
+    /// its own (needs `PBOX_GAME_DIR`).
+    #[test]
+    fn the_gallery_holds_the_event_pictures() {
+        use vnr_adv2::vm::{Host, Machine, Value};
+        let Some(mut play) = open() else {
+            eprintln!("PBOX_GAME_DIR not set or no font, skipping");
+            return;
+        };
+        let data = std::env::temp_dir().join(format!("vnr-pbox-events-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        play.set_data_dir(Some(data.clone()));
+        let gallery = play.gallery();
+        assert_eq!(gallery.len(), 26 + extras::EVENTS.len());
+        assert_eq!(extras::EVENTS.len(), 29);
+        assert!(gallery[26..].iter().all(|e| !e.seen()));
+        let mut keys = std::collections::BTreeSet::new();
+        for (i, shots) in extras::EVENTS.iter().enumerate() {
+            assert_eq!(gallery[26 + i].variants.len(), shots.len());
+            for (v, shot) in shots.iter().enumerate() {
+                assert!(keys.insert(shot.key()), "{} twice", shot.key());
+                let assets = play.game.engine.assets();
+                assert!(
+                    assets.has_graphic(&format!("{}.crgb", shot.background)),
+                    "{shot:?}"
+                );
+                if let Some(layer) = shot.layer {
+                    assert!(assets.has_graphic(&format!("{layer}.char")), "{shot:?}");
+                }
+                let picture = play.gallery_picture(26 + i, v);
+                let picture = picture.unwrap_or_else(|| panic!("{shot:?}"));
+                assert_eq!((picture.width, picture.height), (800, 600), "{shot:?}");
+            }
+            assert!(play.gallery_picture(26 + i, shots.len()).is_none());
+        }
+        let thumb = play.gallery_thumbnail(26).unwrap();
+        assert_eq!((thumb.width, thumb.height), (200, 150));
+        assert!(play.gallery_thumbnail(26 + extras::EVENTS.len()).is_none());
+        // The staff roll (`sys d3 seen track`) opens its pictures.
+        let n = |v| Value::new(0, 0, v);
+        play.game()
+            .engine
+            .sys(&mut Machine::new(), 0xd3, &[n(0), n(1)]);
+        let gallery = play.gallery();
+        let roll = gallery.len() - 1;
+        assert!(gallery[roll].variants.iter().all(|&v| v));
+        assert!(gallery[26..roll].iter().all(|e| !e.seen()));
+        assert!(SeenPictures::open(data.join("pictures.json")).seen("END01_08"));
         let _ = std::fs::remove_dir_all(&data);
     }
 
