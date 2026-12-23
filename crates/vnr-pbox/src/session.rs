@@ -1290,8 +1290,11 @@ impl Play {
         Mode::Screen(Box::new(screen))
     }
 
+    /// A screen's sound, played once: build 201's sounds are `.adps`,
+    /// which load looping like music.
     fn play_sound(&mut self, name: &str) {
-        let clip = self.game.engine.assets().sound(name);
+        let clip = (self.game.engine.assets().sound(name))
+            .map(|clip| Arc::new((*clip).clone().without_loop()));
         self.play(CHANNEL_SOUND, clip);
     }
 
@@ -4201,6 +4204,31 @@ mod tests {
         play.wipe_wait = 0;
         play.start_transition(old.clone(), 1, 0, 0);
         assert!(play.transition.is_none());
+    }
+
+    /// A menu's sound plays once, though its `.adps` loads looping
+    /// (needs `PBOX_GAME_DIR`).
+    #[test]
+    fn screen_sounds_play_once() {
+        let Some(mut play) = open() else {
+            eprintln!("PBOX_GAME_DIR not set or no font, skipping");
+            return;
+        };
+        assert!(
+            play.game
+                .engine
+                .assets()
+                .sound("se001")
+                .unwrap()
+                .is_looping()
+        );
+        let mixer = Mixer::new(CHANNELS);
+        play.mixer = Some(mixer.clone());
+        play.play_sound("se001");
+        assert!(mixer.is_playing(CHANNEL_SOUND));
+        // Ten seconds, far longer than the sound.
+        mixer.mix(&mut vec![0i16; 2 * 22_050 * 10]);
+        assert!(!mixer.is_playing(CHANNEL_SOUND));
     }
 
     #[test]
