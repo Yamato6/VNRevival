@@ -17,7 +17,7 @@
 //! | `c2` | add a letter paragraph | `0x423130` |
 //! | `c3` | show letter paragraph *n* on a white page | `0x413250` |
 //! | `c1` | close the letter | `0x423220` |
-//! | `33` | pop-up animation by number at x, y | `0x423960` (name table) |
+//! | `33` | pop-up animation by number at x, y, played once while the script waits | `0x42410c` (switch), `0x407360` |
 //! | `34` | text label: text, x, y, w, h, character size, line gap | `0x4235b0` (10 slots) |
 //! | `50` | taskbar clock, from the `MNUM` pictures | `0x423530`, `0x415440` |
 //!
@@ -76,8 +76,12 @@ pub const MAX_LABELS: usize = 10;
 pub const MAIL_FRAME: [&str; 3] = ["mailmes_u", "mailmes_c", "mailmes_d"];
 
 /// Pictures shown by `sys 33`, with their size, frame time in
-/// milliseconds, whether the script waits for them, and whether they loop
-/// (table in `0x423960`).
+/// milliseconds, whether a click cuts them short, and whether each frame
+/// is drawn on the background alone (else over the frames before it).
+/// Every one plays once while the script waits (`0x407360`, called from
+/// the switch at `0x42410c` with these as its last two arguments; the
+/// whole call is skipped when INI `EffectAnime` is off, and the game's
+/// INI has it on).
 pub const POPUPS: [(&str, u32, u32, u32, bool, bool); 19] = [
     ("osboot", 320, 240, 54, true, false),
     ("ikari", 67, 87, 125, false, true),
@@ -157,11 +161,13 @@ pub struct Popup {
     pub start: u64,
     /// Ticks (1/60 s) per frame.
     pub ticks: u64,
-    pub looping: bool,
+    /// Each frame on the background alone; without, over the frames
+    /// before it.
+    pub restore: bool,
 }
 
 impl Popup {
-    /// Ticks until a non-looping pop-up shows its last frame.
+    /// Ticks until the pop-up shows its last frame.
     pub fn length(&self) -> u64 {
         self.ticks * self.frames.len() as u64
     }
@@ -172,12 +178,16 @@ impl Popup {
             return;
         }
         let step = now.saturating_sub(self.start) / self.ticks.max(1);
-        let i = if self.looping {
-            step % n
+        let (first, last) = if step >= n - 1 {
+            (n - 1, n - 1)
+        } else if self.restore {
+            (step, step)
         } else {
-            step.min(n - 1)
+            (0, step)
         };
-        canvas.draw(&self.frames[i as usize], self.at.0, self.at.1, 255);
+        for frame in &self.frames[first as usize..=last as usize] {
+            canvas.draw(frame, self.at.0, self.at.1, 255);
+        }
     }
 }
 
@@ -470,9 +480,42 @@ mod tests {
             at: (0, 0),
             start: 10,
             ticks: 4,
-            looping: false,
+            restore: true,
         };
         assert_eq!(popup.length(), 12);
+    }
+
+    #[test]
+    fn popups_play_once_on_the_background_or_over_their_frames() {
+        // osboot alone is cut by a click and draws over its frames.
+        assert!(POPUPS[0].4 && !POPUPS[0].5);
+        assert!(POPUPS[1..].iter().all(|p| !p.4 && p.5));
+        // Frame k: pixel k lit, so what a draw shows tells the frames.
+        let frames: Vec<Sprite> = (0..3)
+            .map(|k| {
+                let mut rgba = vec![0u8; 3 * 4];
+                rgba[k * 4..k * 4 + 4].copy_from_slice(&[255, 255, 255, 255]);
+                Sprite::from_rgba(3, 1, rgba)
+            })
+            .collect();
+        let lit = |restore: bool, now: u64| {
+            let popup = Popup {
+                frames: Arc::new(frames.clone()),
+                at: (0, 0),
+                start: 0,
+                ticks: 2,
+                restore,
+            };
+            let mut canvas = Canvas::new(3, 1);
+            canvas.clear(Color::BLACK);
+            popup.draw(&mut canvas, now);
+            (0..3).map(|x| canvas.pixel(x, 0).r > 0).collect::<Vec<_>>()
+        };
+        assert_eq!(lit(true, 2), [false, true, false]);
+        assert_eq!(lit(false, 2), [true, true, false]);
+        // Once over, the last frame stays alone; it does not go round.
+        assert_eq!(lit(false, 100), [false, false, true]);
+        assert_eq!(lit(true, 6), [false, false, true]);
     }
 
     #[test]
