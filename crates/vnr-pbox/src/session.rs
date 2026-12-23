@@ -1161,7 +1161,8 @@ impl Play {
                 ..
             } => {
                 // Drawn at once over the scene (`0x436850`), no transition.
-                let round = QuizRound::new(self.game.engine.assets(), round);
+                let window = self.settings.message_window();
+                let round = QuizRound::new(self.game.engine.assets(), round, window);
                 self.open_screen(OwnScreen::new(Kinds::Round(Box::new(round))), old, None)
             }
             Request::Screen {
@@ -2092,7 +2093,7 @@ fn draw_own_screen(
 /// wrapped at its width (`0x425560`, the rows broken by the width
 /// justified), at most 20, a glyph's height and the gap apart, centred up
 /// and down as asked; a block after a label starts after the label's
-/// widest row.
+/// widest row, and the question's number sits on the question's first row.
 fn draw_round_text(
     canvas: &mut Canvas,
     gothic: &mut Font,
@@ -2103,6 +2104,8 @@ fn draw_round_text(
     let step = quiz_round::TEXT_SIZE + quiz_round::LINE_GAP;
     let texts = round.texts();
     let mut widths = vec![0i32; texts.len()];
+    let mut tops = vec![0i32; texts.len()];
+    let mut laid = Vec::with_capacity(texts.len());
     for (i, block) in texts.iter().enumerate() {
         let (mut x, y, mut w, h) = block.rect;
         if let Some(label) = block.after.and_then(|j| widths.get(j)) {
@@ -2125,10 +2128,18 @@ fn draw_round_text(
             })
             .max()
             .unwrap_or(0);
-        let top = if block.centre_y {
+        tops[i] = y + if block.centre_y {
             (h - step * rows.len() as i32) / 2
         } else {
             0
+        };
+        laid.push((x, w, rows.to_vec()));
+    }
+    for (i, (block, (x, w, rows))) in texts.iter().zip(laid).enumerate() {
+        let top = block.row_of.and_then(|j| tops.get(j)).unwrap_or(&tops[i]);
+        let font = match mincho {
+            Some(m) if block.mincho => m,
+            _ => &mut *gothic,
         };
         let color = match block.ink {
             Ink::Label | Ink::Plain => Color::rgb(240, 240, 232),
@@ -2139,7 +2150,7 @@ fn draw_round_text(
             ..TextStyle::plain(size, color)
         };
         for (k, (row, justify)) in rows.iter().enumerate() {
-            let at = (x as f32, (y + top + k as i32 * step) as f32);
+            let at = (x as f32, (top + k as i32 * step) as f32);
             pc::draw_row(canvas, font, at, row, justify.then_some(w as f32), style);
         }
     }
@@ -3985,6 +3996,9 @@ mod tests {
                         if asked.len() == 1 {
                             shoot(&canvas, "quiz-round");
                             assert!(red(&canvas, (164, 474, 217, 55)) > 50, "the lit answer");
+                            // The bubble in the window's colour, blue.
+                            let p = canvas.pixel(700, 420);
+                            assert!(p.b > p.r.saturating_add(40), "{p:?}");
                             // The question's text, light on the bubble.
                             let text = r.texts();
                             assert!(!text[1].text.is_empty());

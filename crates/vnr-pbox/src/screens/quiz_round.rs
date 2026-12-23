@@ -7,7 +7,8 @@
 //! - It draws its pictures at 0,0 (all 800×600 `.char` of the table at
 //!   `0xdaa0ec`, `LoadQuizImages` `0x435730`): the bubble, the frame with
 //!   the answer panel, the opponent's heading, lives, norma, continues and
-//!   level, over the scene.
+//!   level, over the scene. The bubble is tinted by the message window's
+//!   colour (`0x420af0` with `MesWin_R/G/B`), blue by default.
 //! - The opponent's voice for the question plays first ([`Cue::Voice`]),
 //!   and input waits for it (any input cuts the wait; the voice goes on).
 //!   The timer runs from the start: every `tick_ms` one more lamp lights
@@ -29,7 +30,7 @@
 //! from [`QuizRound::texts`].
 
 use vnr_adv2::assets::Assets;
-use vnr_core::Canvas;
+use vnr_core::{Canvas, Color};
 
 use super::Cue;
 use crate::game::Round;
@@ -122,6 +123,10 @@ pub struct TextBox {
     pub after: Option<usize>,
     /// Centred up and down in its box.
     pub centre_y: bool,
+    /// Drawn on another block's first row: the original draws the
+    /// number's glyphs at the question's (`0x436850` takes block 5's x
+    /// with block 0's y), so the number sits on the question's line.
+    pub row_of: Option<usize>,
     /// ＭＳ Ｐ明朝 bold (the labels); else ＭＳ Ｐゴシック.
     pub mincho: bool,
     pub ink: Ink,
@@ -161,9 +166,11 @@ pub struct QuizRound {
 }
 
 impl QuizRound {
-    pub fn new(assets: &mut Assets, round: Round) -> Self {
-        let pictures = (PICTURES.iter())
-            .map(|name| Piece::load(assets, name, None))
+    /// `window` is the message window's colour, which tints the bubble.
+    pub fn new(assets: &mut Assets, round: Round, window: Color) -> Self {
+        let tint = [window.r, window.g, window.b].map(i32::from);
+        let pictures = (PICTURES.iter().enumerate())
+            .map(|(i, name)| Piece::load(assets, name, (i == BUBBLE).then_some(tint)))
             .collect();
         Self {
             round,
@@ -442,6 +449,7 @@ impl QuizRound {
                 rect: (x, y, w, h),
                 after: None,
                 centre_y: false,
+                row_of: Some(1),
                 mincho: false,
                 ink: Ink::Plain,
             },
@@ -450,6 +458,7 @@ impl QuizRound {
                 rect: (QUESTION_LEFT, y, w, h),
                 after: Some(0),
                 centre_y: true,
+                row_of: None,
                 mincho: false,
                 ink: Ink::Plain,
             },
@@ -474,6 +483,7 @@ impl QuizRound {
                 rect: (sx + dx, sy + dy, w, h),
                 after: None,
                 centre_y: true,
+                row_of: None,
                 mincho: true,
                 ink: if touched { lit(slot) } else { Ink::Label },
             });
@@ -482,6 +492,7 @@ impl QuizRound {
                 rect: (sx + ANSWER_LEFT, sy + dy, w, h),
                 after: Some(label),
                 centre_y: true,
+                row_of: None,
                 mincho: false,
                 ink: lit(slot),
             });
@@ -687,7 +698,7 @@ mod tests {
             return;
         };
         let mut assets = Assets::open(std::path::Path::new(&dir)).unwrap();
-        let mut r = QuizRound::new(&mut assets, round(4, 2).round);
+        let mut r = QuizRound::new(&mut assets, round(4, 2).round, Color::rgb(0, 0, 150));
         assert!(
             r.pictures.iter().all(Option::is_some),
             "a picture is missing"

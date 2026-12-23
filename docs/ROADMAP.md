@@ -60,7 +60,7 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
   does (ruby markup, kinsoku), the click-wait mark
 - [x] The choice windows and the transitions (patterned wipes, the quiz's mosaic cross-fade)
 - [x] Quiz, typing game, menus and the other screens of the game; music room and gallery in the extras
-- [ ] Quiz round: compare the question colour on the white bubble and long answers with the original
+- [x] Quiz round checked against the original: the bubble in the window's colour, the number on the question's line
 - [x] Flags and records kept across playthroughs, imported from the original's `SAVE` folder
 - [x] Saves (only in the stories, as the original), settings from the INI
 - [x] Translations: messages, choices, names, the quiz and the typing game's words

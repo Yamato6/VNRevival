@@ -713,9 +713,12 @@ The known differences are deliberate or not yet settled:
 - 114 voice names in the scripts are not in `VOICE.DAT`; the original
   plays nothing for them, and so does VNRevival. The Indeo 3 copy of the
   movie is not read: `sys 35` plays the Indeo 5 file.
-- Open: the quiz writes its question in (240, 240, 232) on a white
-  bubble, which reads poorly; this still has to be compared with the
-  original running.
+- The quiz's bubble (`QFUK`) is tinted by the message window's colour
+  as it loads (`0x420af0`), so it is blue by default; the question's
+  number is drawn on the question's first row, since `0x436850` takes
+  the number's x with the question's y. With a font other than
+  ＭＳ Ｐゴシック the number and the answers' labels are wider, so the
+  question starts further right than in the original.
 
 The behaviour comes from reading the program, not from traces of the
 original running; a difference found by playing both side by side is
