@@ -18,7 +18,7 @@
 //! | `0a` | `0x431de0` | the logged text is dropped |
 //! | `07`, `09` | `0x432530`, `0x432430` | [`Request::Choice`] (style 0, 1); 1-based answer into the variable |
 //! | `10` | `0x432e50` | continue in another script |
-//! | `11` | `0x430a90` | clear the game variables (ids below `0x4000`) |
+//! | `11` | `0x430a90` | clear the game variables (ids below `0x4000`); save mode 0 |
 //! | `1a` | `0x430ae0` | [`Request::Quit`] |
 //! | `17` | `0x430a60` | [`Request::Names`] (the hero's name dialog) |
 //! | `e1` | `0x4318f0` | [`Request::LoadScreen`] (posts command `0xbba`) |
@@ -29,7 +29,7 @@
 //! | `d5`, `7a`, `7b`, `7c`, `54`–`57`, `78`, `96`, `9a`, `9f`, `50`, `90`, `94`, `9c`, `7d` | see [`Screen`] | [`Request::Screen`]; the answer goes into the handler's variables |
 //! | `51`, `52`, `53`, `58` | `0x4310a0`, `0x431070`, `0x431080`, `0x431090` | the quiz table ([`Quiz`]) |
 //! | `91`, `92`, `97`, `9b`, `9e` | `0x431660`, `0x431640`, `0x431650`, `0x430f30`, `0x430f40` | the typing table ([`Typing`]) |
-//! | `d8` | `0x431880` | history mode; 0 also clears the history |
+//! | `d8` | `0x431880` | save mode ([`Engine::history_mode`], [`crate::save`]); 0 also clears the history |
 //! | `1b` | `0x430bd0` | stop skipping (until the next message read before) |
 //! | `9d` | `0x4314e0` | auto advance of the minigames (kept) |
 //! | `15` | `0x432710` | note from the script, printed on stderr |
@@ -40,7 +40,8 @@
 //! | `60`, `63`, `64`, `70`, `73`, `74`, `80`, `83`, `89` | `0x433a20` … `0x433d50` | [`Audio`] cues ([`Engine::take_audio`]); skipping stops the effect or voice instead |
 //! | `03`, `04`, `05`, `12`, `18`, `19` | | window off, history line, speaker, date, clear the history, chapter |
 //! | `1c` | `0x430af0` | opens the wallpaper the original installs in the gallery ([`extras::INSTALLED_WALLPAPER`], [`Engine::pictures`]); nothing is copied |
-//! | `13`, `14`, `32`, `a1`, `b1`, `c1` | | not kept yet (restore points, shortcuts, logs this game never fills) |
+//! | `13`, `14` | `0x430a20`, `0x430a30` | take or drop the save point: a save here is taken only at a message or choice, which take one too ([`crate::save`]) |
+//! | `32`, `a1`, `b1`, `c1` | | not kept (shortcuts, logs this game never fills) |
 //!
 //! The other registered numbers (`02`, `08`, `16`, `22`, `23`, `61`,
 //! `62`, `84`, `88`, `99`, `a0`, `a2`–`a4`, `b0`, `b2`, `b3`, `c0`, `c2`,
@@ -62,8 +63,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use chrono::Timelike;
+use serde::{Deserialize, Serialize};
 use vnr_adv2::assets::Assets;
 use vnr_adv2::character::CharacterState;
+use vnr_adv2::ini::Settings;
 use vnr_adv2::system::{ChosenOptions, HeardTracks, ReadMessages, SystemData};
 use vnr_adv2::vm::{Control, Host, Kind, Machine, Status, Value};
 use vnr_core::BackendError;
@@ -162,7 +165,7 @@ impl Args {
 }
 
 /// A message to show, with the hero's names in place.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     /// Window style (`SetMessageWindowStyle`, `0x4243d0`).
     pub style: u8,
@@ -176,7 +179,7 @@ pub struct Message {
 }
 
 /// A line of the history (`sys 04` and every message).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Spoken {
     pub speaker: Option<String>,
     pub text: String,
@@ -755,8 +758,11 @@ fn typing_voice_switch(category: i32) -> usize {
 }
 
 /// The minigames' options, kept in engine globals and read back as
-/// engine variables.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+/// engine variables. The original reads them from its INI at start-up
+/// (`QuizLV`, `QuizCont`, `PonPonMode`, `CahterMode`, `CahterLV`,
+/// `CahterCont`, settings words `0x29c`–`0x2a1`, `0x41d4a0`) and writes
+/// them back when it closes.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MinigameOptions {
     /// `0x153cb56`, variable `0x13`: 0 monkey, 1 human, 2 new type.
     pub quiz_level: i32,
@@ -777,7 +783,8 @@ pub struct Engine {
     /// playthroughs (see [`crate::global`]).
     pub system: SystemData,
     /// Per-character switches of the settings (`0x015697be`, one word
-    /// per character), which pick picture variants.
+    /// per character: the INI's `CharNN_Hr`), which pick picture
+    /// variants.
     pub characters: [i32; 0x2e],
     pub options: MinigameOptions,
     /// The local hour, for variable `0x14`; `None` reads the clock.
@@ -788,9 +795,18 @@ pub struct Engine {
     pub wallpaper_setup: i32,
     pub quiz: Quiz,
     pub typing: Typing,
-    speaker: (i32, String),
-    /// History recording mode (`sys d8`).
+    pub(crate) speaker: (i32, String),
+    /// The save mode (`0xe2b2f0`, `sys d8`; `sys 11` and `d5` set it to
+    /// 0). Not 0: messages take no save point (`ShowMessage` `0x431e28`);
+    /// 1: no saving or loading (`0x437c10`, `0x437c80`). The menus and
+    /// minigames of `start.obj` set 1, the stories 0.
     pub history_mode: i32,
+    /// The music track playing and whether it plays once (`sys 70`), for
+    /// a save.
+    pub music: Option<(i32, bool)>,
+    /// The sound effect looping (`sys 60` with its loop flag), for a
+    /// save.
+    pub looped_sound: Option<String>,
     pub history: Vec<Spoken>,
     /// Whether the engine skips: the skip key is held and the message on
     /// screen was read before (see [`Engine::hold_skip`]).
@@ -801,7 +817,7 @@ pub struct Engine {
     skip_held: bool,
     /// The message on screen was read before (`0x153d45e`, set by
     /// `CheckReadMessage` `0x424d80`); the screens and `sys 1b` clear it.
-    on_read: bool,
+    pub(crate) on_read: bool,
     /// Every message counts as read (the option `0x153c0fe`).
     pub skip_unread: bool,
     /// Messages read in any playthrough (the original's
@@ -817,15 +833,16 @@ pub struct Engine {
     /// (D19).
     pub pictures: SeenPictures,
     /// Names of the scripts loaded, by id, for the read marks.
-    script_names: BTreeMap<u16, String>,
+    pub(crate) script_names: BTreeMap<u16, String>,
     pub auto_advance: i32,
     /// The hero's names (`$M0`, `$N0`…).
     pub names: Names,
-    /// Voice switches of the settings, one per character.
+    /// Voice switches of the settings, one per character (the INI's
+    /// `CharNN_Voice`).
     pub voices: [bool; VOICE_SWITCHES],
     /// The scene being built and the one on screen.
-    staged: Scene,
-    shown: Scene,
+    pub(crate) staged: Scene,
+    pub(crate) shown: Scene,
     /// Sound cues not yet taken by the interface.
     audio: Vec<Audio>,
     /// Whether the message window is up (`sys 03` takes it down).
@@ -835,9 +852,9 @@ pub struct Engine {
     pub chapter: String,
     /// Files the scripts asked for that the packs do not hold.
     missing: BTreeSet<String>,
-    request: Option<Request>,
+    pub(crate) request: Option<Request>,
     /// Variables the answer of the request goes into.
-    pending: Vec<u16>,
+    pub(crate) pending: Vec<u16>,
     unknown: BTreeSet<u8>,
     /// Scripts started so far, by name, oldest first.
     pub visited: Vec<String>,
@@ -857,6 +874,8 @@ impl Engine {
             typing: Typing::default(),
             speaker: (0, String::new()),
             history_mode: 0,
+            music: None,
+            looped_sound: None,
             history: Vec::new(),
             skipping: false,
             effect_anime: true,
@@ -939,7 +958,7 @@ impl Engine {
         self.update_skipping();
     }
 
-    fn update_skipping(&mut self) {
+    pub(crate) fn update_skipping(&mut self) {
         self.skipping = self.skip_held && (self.on_read || self.skip_unread);
     }
 
@@ -953,7 +972,7 @@ impl Engine {
 
     /// Records that script `id` runs under `name` (lowercase, with
     /// `.obj`).
-    fn loaded(&mut self, id: u16, name: &str) {
+    pub(crate) fn loaded(&mut self, id: u16, name: &str) {
         let mut name = name.to_ascii_lowercase();
         if !name.ends_with(".obj") {
             name.push_str(".obj");
@@ -1204,8 +1223,61 @@ impl Engine {
         self.ask(Request::Pause(pause), Vec::new())
     }
 
-    fn cue(&mut self, audio: Audio) {
+    pub(crate) fn cue(&mut self, audio: Audio) {
+        match &audio {
+            Audio::Music { track, once, .. } => self.music = Some((*track, *once)),
+            Audio::StopMusic | Audio::FadeMusic(_) => self.music = None,
+            Audio::Sound { name, looping } => {
+                self.looped_sound = looping.then(|| name.clone());
+            }
+            Audio::StopSound | Audio::FadeSound(_) => self.looped_sound = None,
+            _ => {}
+        }
         self.audio.push(audio);
+    }
+
+    /// Takes the settings the original reads from its INI
+    /// (`0x41d4a0`, applied by `0x41be60`): each character's voice switch
+    /// and picture switch (`CharNN_Voice`, `CharNN_Hr`; slots `0x17`–`0x2d`
+    /// take character 21's), and the minigames' options. Keys the INI
+    /// does not hold keep their value.
+    pub fn apply_settings(&mut self, settings: &Settings) {
+        let int = |key: &str| settings.int(key).map(|v| v as i32);
+        for k in 0..VOICE_SWITCHES {
+            if let Some(v) = int(&format!("Char{k:02}_Voice")) {
+                self.voices[k] = v != 0;
+            }
+            if let Some(v) = int(&format!("Char{k:02}_Hr")) {
+                self.characters[k] = v;
+            }
+        }
+        let last = self.characters[VOICE_SWITCHES - 1];
+        self.characters[VOICE_SWITCHES + 1..].fill(last);
+        let o = &mut self.options;
+        let fields = [
+            ("QuizLV", &mut o.quiz_level),
+            ("QuizCont", &mut o.quiz_continues),
+            ("PonPonMode", &mut o.quiz_ponpon),
+        ];
+        for (key, field) in fields {
+            if let Some(v) = int(key) {
+                *field = v;
+            }
+        }
+        for (key, field) in ["CahterMode", "CahterLV", "CahterCont"]
+            .into_iter()
+            .zip(&mut o.typing)
+        {
+            if let Some(v) = int(key) {
+                *field = v;
+            }
+        }
+    }
+
+    /// Whether the player may save or load (`0x437c80`): not in the
+    /// menus and minigames (save mode 1).
+    pub fn saves_allowed(&self) -> bool {
+        self.history_mode != 1
     }
 
     /// Scene, sound and text functions: they change what is seen or
@@ -1351,7 +1423,10 @@ impl Host for Engine {
             0x07 => return self.choice(vm, 0, &args),
             0x09 => return self.choice(vm, 1, &args),
             0x10 => return self.goto(vm, &args.text(0)),
-            0x11 => vm.clear_variables(GAME_VARIABLES_END),
+            0x11 => {
+                vm.clear_variables(GAME_VARIABLES_END);
+                self.history_mode = 0;
+            }
             0x1a => return self.ask(Request::Quit, Vec::new()),
             0x17 => return self.ask(Request::Names, Vec::new()),
             0xe1 => return self.ask(Request::LoadScreen, Vec::new()),
@@ -1400,6 +1475,7 @@ impl Host for Engine {
             // the last number.
             0xd5 => {
                 self.store_system();
+                self.history_mode = 0;
                 let how = args.last_number();
                 return self.screen(Screen::Title { how }, one(var));
             }
@@ -1968,6 +2044,29 @@ mod tests {
         assert_eq!(e.flag(0x13), 2);
         e.set_engine_variable(0x24, 1);
         assert_eq!(e.flag(0x24), 1);
+    }
+
+    /// The INI's character switches and minigame options reach the
+    /// engine variables; slots past 0x16 take character 21's switch.
+    #[test]
+    fn settings_come_from_the_ini() {
+        let Some(mut game) = game() else {
+            eprintln!("PBOX_GAME_DIR not set, skipping");
+            return;
+        };
+        let ini = "[OverflowADV2]\nChar00_Voice=0\nChar03_Hr=1\nChar04_Voice=1\n\
+                   Char09_Hr=1\nChar21_Hr=1\nQuizLV=2\nQuizCont=5\nPonPonMode=1\n\
+                   CahterMode=1\nCahterLV=4\nCahterCont=7\n";
+        let e = &mut game.engine;
+        e.apply_settings(&Settings::parse(ini));
+        assert_eq!((e.voices[0], e.voices[4], e.voices[5]), (false, true, true));
+        assert_eq!((e.flag(0x01), e.flag(0x0d), e.flag(0x0e)), (1, 1, 0));
+        assert_eq!(
+            (e.characters[0x16], e.characters[0x17], e.characters[0x2d]),
+            (0, 1, 1)
+        );
+        assert_eq!((e.flag(0x13), e.flag(0x12), e.flag(0x11)), (2, 5, 1));
+        assert_eq!((e.flag(0x0f), e.flag(0x25), e.flag(0x10)), (1, 4, 7));
     }
 
     /// A scene shown is recorded when it is an event picture of the

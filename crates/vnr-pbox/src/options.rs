@@ -1,7 +1,8 @@
 //! Options of ぷれじゃ〜ボックス itself, kept as `options.json` in the
-//! game's data folder: for now, whether the music plays from the
-//! recordings or as MIDI (the original's `BgmType`, in its settings
-//! dialog).
+//! game's data folder: whether the music plays from the recordings or as
+//! MIDI (the original's `BgmType`, in its settings dialog), and the
+//! minigames' options as their own screens last set them (the original
+//! writes those back to its INI when it closes).
 
 use std::fs;
 use std::io;
@@ -9,6 +10,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use vnr_core::{GameOption, Language};
+
+use crate::game::MinigameOptions;
 
 const FILE: &str = "options.json";
 /// The option's id, and its values.
@@ -22,6 +25,8 @@ const MIDI: &str = "midi";
 pub struct GameOptions {
     /// Music as MIDI; `None` follows the game's INI.
     pub midi_music: Option<bool>,
+    /// The minigames' options; `None` follows the game's INI.
+    pub minigames: Option<MinigameOptions>,
 }
 
 impl GameOptions {
@@ -103,6 +108,11 @@ mod tests {
             (RECORDED.into(), MIDI.into())
         );
         options.set(MUSIC, MIDI).unwrap();
+        options.minigames = Some(MinigameOptions {
+            quiz_level: 2,
+            typing: [1, 4, 10],
+            ..Default::default()
+        });
         assert!(options.set(MUSIC, "cd").is_err() && options.set("nope", MIDI).is_err());
         options.store(&dir).unwrap();
         assert_eq!(GameOptions::load(&dir), options);

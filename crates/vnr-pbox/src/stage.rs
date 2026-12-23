@@ -5,6 +5,7 @@
 //! keeps names and positions, and the interface decodes and draws them.
 //! Sound goes out as [`Audio`] cues, in order.
 
+use serde::{Deserialize, Serialize};
 use vnr_adv2::character::CharacterState;
 
 /// The music table at `0x449968` (24-byte entries: name, flags at
@@ -325,7 +326,7 @@ const SANM_START_TRACKS: [i32; 5] = [0, 4, 5, 6, 7];
 /// `0x43e5d0`): the text and seven numbers, the first six as in Pure Mail
 /// (`x, y, w, h`, size, gap); the seventh is a set of [`Label`] flags.
 /// Rows wrap at `w`, at most 10, each `size + gap` below the last.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Label {
     pub text: String,
     pub values: [i32; 7],
@@ -358,7 +359,7 @@ impl Label {
 }
 
 /// A pop-up animation (`sys 33`, see [`POPUPS`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Popup {
     pub kind: usize,
     pub x: i32,
@@ -384,7 +385,7 @@ impl Popup {
 /// switches. Tracks 0–9 run the animations of `.sanm` patches
 /// ([`crate::sanm`]); `0x14..=0x21` and `0x28..=0x35` show the two
 /// panels' pictures.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sanm {
     /// Track number and value, for every track set so far.
     pub tracks: Vec<(i32, i32)>,
@@ -426,7 +427,7 @@ impl Sanm {
 }
 
 /// What is on screen, or being built for it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scene {
     /// A plain colour (`sys 45`), under everything.
     pub fill: Option<[u8; 3]>,

@@ -82,6 +82,7 @@ use crate::global::{self, Original};
 use crate::options::GameOptions;
 use crate::roll::{self, Cue, Roll};
 use crate::sanm::SanmPlayer;
+use crate::save::SaveFile;
 use crate::screens::pc::PcMenu;
 use crate::screens::quiz::QuizMenu;
 use crate::screens::quiz_round::{self, Ink, QuizRound};
@@ -142,6 +143,9 @@ enum Mode {
     Movie,
     /// The staff roll ([`Play::roll`]).
     Roll,
+    /// The interface's load screen is open (`sys e1`); the game goes on
+    /// once it is closed without loading.
+    Paused,
     Ended(String),
 }
 
@@ -219,6 +223,9 @@ pub struct Play {
     /// Glyph size and line gap of the last window style (styles 1 and 6
     /// size their window from them).
     window_glyphs: (i32, i32),
+    /// [`Self::window_glyphs`] before the message or choice waiting, for
+    /// a save.
+    glyphs_before: (i32, i32),
     /// The picture shows a menu picked from, not the scene: the next
     /// request draws the scene again.
     stale: bool,
@@ -268,6 +275,7 @@ impl Play {
             game: {
                 let mut game = Game::new(root)?;
                 game.engine.effect_anime = effect_anime;
+                game.engine.apply_settings(&settings);
                 game
             },
             settings,
@@ -300,6 +308,7 @@ impl Play {
             skin: None,
             window_hover: None,
             window_glyphs: Geometry::START,
+            glyphs_before: Geometry::START,
             stale: false,
             staff_pages: [0; 8],
         })
@@ -332,6 +341,20 @@ impl Play {
             self.game.engine.heard = HeardTracks::open(dir.join("music.json"));
             self.game.engine.pictures = SeenPictures::open(dir.join("pictures.json"));
             self.options = GameOptions::load(dir);
+            if let Some(minigames) = self.options.minigames {
+                self.game.engine.options = minigames;
+            }
+        }
+    }
+
+    /// Keeps the minigames' options their screens just set, as the
+    /// original keeps them for its INI.
+    fn keep_minigame_options(&mut self) {
+        self.options.minigames = Some(self.game.engine.options);
+        if let Some(dir) = &self.data_dir
+            && let Err(e) = self.options.store(dir)
+        {
+            eprintln!("could not save the game options: {e}");
         }
     }
 
@@ -365,6 +388,10 @@ impl Play {
         self.game.engine.heard = heard;
         self.game.engine.pictures = pictures;
         self.game.engine.effect_anime = self.settings.int("EffectAnime") != Some(0);
+        self.game.engine.apply_settings(&self.settings);
+        if let Some(minigames) = self.options.minigames {
+            self.game.engine.options = minigames;
+        }
         self.game.engine.skip_unread = self.player.skip_unread;
         if let Some(script) = script {
             self.game.goto(script).map_err(|e| e.to_string())?;
@@ -849,6 +876,7 @@ impl Play {
                 }
                 self.message_done = None;
                 let speaker = message.speaker.1;
+                self.glyphs_before = self.window_glyphs;
                 let geometry = Geometry::of(message.style, self.window_glyphs);
                 self.window_glyphs = (geometry.size, geometry.gap);
                 let mut m = Message::new(
@@ -870,6 +898,7 @@ impl Play {
                 ..
             } => {
                 // `SetMessageWindowStyle(style)` first.
+                self.glyphs_before = self.window_glyphs;
                 let geometry = Geometry::of(style, self.window_glyphs);
                 self.window_glyphs = (geometry.size, geometry.gap);
                 let chosen = (refs.iter())
@@ -1065,7 +1094,12 @@ impl Play {
                 self.roll = Some(Roll::new(self.frame, seen));
                 Mode::Roll
             }
-            Request::LoadScreen | Request::DisplaySettings => Mode::Running,
+            // `sys e1` (`0x4318f0`): the load dialog.
+            Request::LoadScreen => {
+                self.event = Some(SessionEvent::OpenLoad);
+                Mode::Paused
+            }
+            Request::DisplaySettings => Mode::Running,
             Request::Names => Mode::Running,
             Request::Quit => {
                 self.stop_all();
@@ -1413,7 +1447,7 @@ impl Play {
                 }
             }
             Mode::Roll => roll = true,
-            Mode::Running | Mode::Ended(_) => {}
+            Mode::Running | Mode::Paused | Mode::Ended(_) => {}
         }
         if roll {
             self.tick_roll(advance);
@@ -1530,6 +1564,7 @@ impl Play {
                         let options = &mut self.game.engine.options;
                         if let Some(chosen) = typing.options_result(options) {
                             *options = chosen;
+                            self.keep_minigame_options();
                         }
                     }
                     Kinds::Quiz(quiz) => {
@@ -1539,6 +1574,7 @@ impl Play {
                             options.quiz_level = quiz.quiz_level;
                             options.quiz_continues = quiz.quiz_continues;
                             options.quiz_ponpon = quiz.quiz_ponpon;
+                            self.keep_minigame_options();
                         }
                     }
                     _ => {}
@@ -1918,16 +1954,62 @@ impl Session for Play {
         matches!(&self.mode, Mode::Screen(menu) if menu.is_start_menu())
     }
 
+    /// While a message or a choice waits, outside the menus and
+    /// minigames (see [`crate::save`]).
     fn can_save(&self) -> bool {
-        false
+        matches!(self.mode, Mode::Message(_) | Mode::Choice(_)) && self.game.can_save()
     }
 
     fn save(&self) -> Result<SaveData, String> {
-        Err("this game keeps its own state; saving comes later".into())
+        if !self.can_save() {
+            return Err("the game can only be saved while it waits for you".into());
+        }
+        let mut save = self.game.save_state()?;
+        save.window_glyphs = self.glyphs_before;
+        // Music that played once and ended is not started again.
+        if matches!(save.engine.music, Some((_, true))) && !self.playing(CHANNEL_MUSIC) {
+            save.engine.music = None;
+        }
+        let e = &save.engine;
+        let chapter = [&e.chapter, &e.date]
+            .into_iter()
+            .find(|t| !t.is_empty())
+            .map(|t| e.names.expand(t))
+            .unwrap_or_default();
+        let excerpt = e.waiting.excerpt();
+        Ok(SaveData {
+            payload: serde_json::to_value(&save).map_err(|e| e.to_string())?,
+            chapter,
+            excerpt,
+        })
     }
 
-    fn load(&mut self, _data: &SaveData) -> Result<(), String> {
-        Err("this game keeps its own state; loading comes later".into())
+    fn load(&mut self, data: &SaveData) -> Result<(), String> {
+        let save: SaveFile = serde_json::from_value(data.payload.clone())
+            .map_err(|e| format!("this save cannot be read: {e}"))?;
+        let request = self.game.restore(&save)?;
+        self.stop_all();
+        self.movie = None;
+        self.roll = None;
+        self.transition = None;
+        self.music = None;
+        self.hidden = false;
+        self.overlay = false;
+        self.stale = false;
+        self.shown = Shown::default();
+        self.window_glyphs = save.window_glyphs;
+        let old = self.canvas.clone();
+        self.play_cues();
+        self.sync_scene();
+        self.mode = self.wait_for(request, old);
+        Ok(())
+    }
+
+    /// The load screen of `sys e1` closed without loading.
+    fn dismissed(&mut self) {
+        if self.mode == Mode::Paused {
+            self.mode = Mode::Running;
+        }
     }
 
     fn history(&self) -> Vec<HistoryEntry> {
@@ -2764,6 +2846,8 @@ mod tests {
             return;
         };
         play.start(Start::NewGame).unwrap();
+        // From the screens' first values, whatever this INI holds.
+        play.game.engine.options = Default::default();
         let mixer = Mixer::new(CHANNELS);
         let mut canvas = Canvas::new(WIDTH, HEIGHT);
         let pc = |p: &Play| match &p.mode {
@@ -2824,6 +2908,8 @@ mod tests {
             return;
         };
         play.start(Start::NewGame).unwrap();
+        // From the screens' first values, whatever this INI holds.
+        play.game.engine.options = Default::default();
         let mixer = Mixer::new(CHANNELS);
         let mut canvas = Canvas::new(WIDTH, HEIGHT);
         let quiz = |p: &Play| match &p.mode {
@@ -3945,6 +4031,112 @@ mod tests {
             }
         }
         Err(play.mode)
+    }
+
+    /// Loads `data` into a new game started from `start.obj` and checks
+    /// it waits for `request` with `scene`, `history` and `machine`; then
+    /// both games go on to the next message alike.
+    fn loads_into_a_new_game(dir: &Path, data: &SaveData, from: &mut Play) {
+        let title = "ぷれじゃ〜ボックス".to_string();
+        let mut play = Play::new(dir, title, None, None).unwrap();
+        play.start(Start::NewGame).unwrap();
+        let mixer = Mixer::new(CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        play_until(&mut play, &mixer, &mut canvas, 0, 600, (0, 0), |p| {
+            matches!(p.mode, Mode::Message(_))
+        });
+        play.load(data).unwrap();
+        let (e, saved) = (&play.game.engine, &from.game.engine);
+        assert_eq!(e.request(), saved.request());
+        assert_eq!((e.scene(), e.staged()), (saved.scene(), saved.staged()));
+        assert_eq!(e.history, saved.history);
+        assert_eq!(play.game.vm.snapshot(), from.game.vm.snapshot());
+        assert_eq!(
+            std::mem::discriminant(&play.mode),
+            std::mem::discriminant(&from.mode)
+        );
+        // The same picture once the text is out.
+        let other = Mixer::new(CHANNELS);
+        let mut theirs = Canvas::new(WIDTH, HEIGHT);
+        let n = from.frame + 1;
+        for (p, m, c) in [
+            (&mut play, &mixer, &mut canvas),
+            (from, &other, &mut theirs),
+        ] {
+            for i in 0..120 {
+                feed(p, m, c, n + i, &[]);
+            }
+        }
+        // Above the page mark, whose turn depends on when the text ended.
+        let above = (WIDTH * 4 * 560) as usize;
+        assert!(
+            canvas.rgba()[..above] == theirs.rgba()[..above],
+            "the loaded game looks different"
+        );
+        // And the same next stop.
+        let next = |p: &Play| matches!(&p.mode, Mode::Choice(_) | Mode::Message(_));
+        let advance = |p: &mut Play, m: &Mixer, c: &mut Canvas| {
+            let click = match &p.mode {
+                Mode::Choice(ch) => {
+                    let (x, y, w, h) = ch.slot(0);
+                    click_at(x + w / 2, y + h / 2)
+                }
+                _ => click_at(400, 100),
+            };
+            feed(p, m, c, n + 200, &[click]);
+            play_until(p, m, c, n + 201, 3000, (400, 100), next);
+            p.game.engine.request().cloned()
+        };
+        assert_eq!(
+            advance(&mut play, &mixer, &mut canvas),
+            advance(from, &other, &mut theirs)
+        );
+    }
+
+    /// A save taken at a message of the story and one at its choice load
+    /// into a new game; the menus of `start.obj` (save mode 1) cannot be
+    /// saved (needs `PBOX_GAME_DIR`).
+    #[test]
+    fn saves_and_loads() {
+        let Some(dir) = std::env::var_os("PBOX_GAME_DIR") else {
+            eprintln!("PBOX_GAME_DIR not set, skipping");
+            return;
+        };
+        let dir = Path::new(&dir);
+        let at_message = |p: &Play| {
+            matches!(&p.mode, Mode::Message(m) if m.at_end()) && p.game.engine.history.len() >= 3
+        };
+        let (mut play, _) = reach(dir, "pm0907g", at_message).unwrap();
+        assert!(play.can_save());
+        let data = play.save().unwrap();
+        assert!(!data.excerpt.is_empty() && !data.chapter.is_empty());
+        loads_into_a_new_game(dir, &data, &mut play);
+
+        let at_choice = |p: &Play| matches!(&p.mode, Mode::Choice(_));
+        let (mut play, _) = reach(dir, "pm0907g", at_choice).unwrap();
+        let data = play.save().unwrap();
+        assert!(data.excerpt.contains(" / "), "{}", data.excerpt);
+        loads_into_a_new_game(dir, &data, &mut play);
+
+        let (play, _) = reach(dir, "start", |p| p.at_title()).unwrap();
+        assert_eq!(play.game.engine.history_mode, 1);
+        assert!(!play.can_save() && play.save().is_err());
+    }
+
+    /// `sys e1` opens the interface's load screen; closing it lets the
+    /// script go on (needs `PBOX_GAME_DIR`).
+    #[test]
+    fn the_load_screen_waits_until_closed() {
+        let Some(mut play) = open() else {
+            eprintln!("PBOX_GAME_DIR not set, skipping");
+            return;
+        };
+        play.mode = play.wait_for(Request::LoadScreen, Canvas::new(WIDTH, HEIGHT));
+        assert_eq!(play.mode, Mode::Paused);
+        assert_eq!(play.event.take(), Some(SessionEvent::OpenLoad));
+        assert!(!play.can_save());
+        play.dismissed();
+        assert_eq!(play.mode, Mode::Running);
     }
 
     /// The choices of the story (`sys 07`) and of the quiz (`sys 09`) in

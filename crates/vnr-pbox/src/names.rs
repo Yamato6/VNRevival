@@ -16,6 +16,7 @@
 //! The table also holds the hero's readings (ふるや, ショウ), which no
 //! letter reaches.
 
+use serde::{Deserialize, Serialize};
 use vnr_adv2::names::{CHAT_USERS, Names as PureMailNames};
 
 /// The hero's default surname and given name (`$Y`, `$S`).
@@ -25,7 +26,7 @@ pub const HERO: (&str, &str) = ("古谷", "奨");
 const DIGIT_USERS: [usize; 7] = [7, 0, 1, 2, 9, 10, 11];
 
 /// The names of the texts.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Names {
     pub surname: String,
     pub given: String,
