@@ -1342,6 +1342,10 @@ impl Play {
                 screens::Cue::Fade(transition) => fade = Some(transition),
                 screens::Cue::Answer(value) => answer = Some(vec![value]),
                 screens::Cue::Voice(kind) => voices.push(kind),
+                screens::Cue::Music(track) => {
+                    self.game.engine.play_music(track, false);
+                    self.play_cues();
+                }
             }
         }
         sounds.dedup();

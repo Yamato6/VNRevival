@@ -1107,7 +1107,7 @@ impl Engine {
     }
 
     /// `PlayBgm` (`0x4067e0`): plays music track `track`.
-    fn play_music(&mut self, track: i32, once: bool) {
+    pub(crate) fn play_music(&mut self, track: i32, once: bool) {
         let Some(music) = Audio::music(track, once) else {
             self.require(false, "SOUND.DAT", &format!("music track {track}"));
             return;

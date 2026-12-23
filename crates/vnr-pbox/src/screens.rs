@@ -48,6 +48,7 @@ pub mod typing;
 pub mod typing_options;
 pub mod typing_round;
 pub mod typing_tables;
+pub mod typing_view;
 
 use std::sync::Arc;
 
@@ -109,6 +110,8 @@ pub enum Cue {
     /// A battle voice of the quiz's opponent, of this kind
     /// (`quiz_round::VOICE_*`).
     Voice(u8),
+    /// `PlayBgm(track, loop)` (`0x4067e0`).
+    Music(i32),
 }
 
 /// One entry of a menu.

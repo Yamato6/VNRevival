@@ -86,6 +86,74 @@ const AUTO_MS: u64 = 200;
 /// pace.
 const BLINKS: u32 = 5;
 const BLINK_MS: u64 = 34;
+/// A match's first word: the music (`PlayBgm(47, loop)`), then
+/// `battle.anim`, a frame every 66 ms (`0x408eb0`, not cut by input).
+pub const BATTLE_MUSIC: i32 = 47;
+pub const BATTLE_FRAMES: u32 = 43;
+const BATTLE_MS: u64 = 66;
+
+/// `0x40e5b0`: the lessons board's square (1–48) of a key character;
+/// `0xff` none.
+#[rustfmt::skip]
+const SQUARES: [u8; 256] = [
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x24, 0x23, 0x2d, 0x0b, 0x2e, 0x2f,
+    0x0a, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x24, 0x23, 0x2d, 0x0b, 0x2e, 0x2f,
+    0x18, 0x1a, 0x2a, 0x28, 0x1c, 0x10, 0x1d, 0x1e, 0x1f, 0x15, 0x20, 0x21, 0x22, 0x2c, 0x2b, 0x16,
+    0x17, 0x0e, 0x11, 0x1b, 0x12, 0x14, 0x29, 0x0f, 0x27, 0x13, 0x26, 0x19, 0x0d, 0x25, 0x0c, 0x30,
+    0x0c, 0x1a, 0x2a, 0x28, 0x1c, 0x10, 0x1d, 0x1e, 0x1f, 0x15, 0x20, 0x21, 0x22, 0x2c, 0x2b, 0x16,
+    0x17, 0x0e, 0x11, 0x1b, 0x12, 0x14, 0x29, 0x0f, 0x27, 0x13, 0x26, 0x19, 0x0d, 0x25, 0x22, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0x2e, 0x19, 0x25, 0x2d, 0x2f, 0x0a, 0x03, 0x10, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x26,
+    0x0d, 0x03, 0x10, 0x04, 0x05, 0x06, 0x12, 0x1e, 0x1f, 0x24, 0x2a, 0x27, 0x1c, 0x11, 0x17, 0x28,
+    0x0e, 0x1a, 0x26, 0x0f, 0x1b, 0x14, 0x15, 0x01, 0x2d, 0x21, 0x1d, 0x29, 0x02, 0x0c, 0x0b, 0x20,
+    0x2b, 0x25, 0x2f, 0x2c, 0x07, 0x08, 0x09, 0x16, 0x18, 0x2e, 0x23, 0x30, 0x0a, 0x13, 0x18, 0x19,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+];
+
+/// `0x460f10`: each square's top left (`0x40ac20`); 60×60 each.
+#[rustfmt::skip]
+const SQUARE_AT: [(i32, i32); 48] = [
+    (13, 31), (71, 33), (129, 33), (188, 30), (248, 32), (306, 31), (363, 31), (424, 32),
+    (482, 32), (541, 32), (604, 31), (665, 34), (722, 33), (39, 91), (97, 92), (153, 91),
+    (212, 91), (271, 90), (333, 92), (387, 90), (448, 93), (505, 90), (565, 91), (629, 91),
+    (686, 92), (56, 151), (114, 151), (174, 151), (230, 148), (291, 150), (349, 150), (406, 150),
+    (465, 150), (524, 150), (583, 149), (644, 151), (700, 151), (74, 210), (131, 210), (189, 208),
+    (249, 210), (307, 209), (366, 210), (422, 209), (482, 210), (539, 211), (601, 210), (665, 208),
+];
+pub const SQUARE_SIZE: i32 = 60;
+
+/// `DrawMapSquare` (`0x40aad0`) for key character `key`: its square's
+/// place, and whether it has one: for a key without a square, lit or put
+/// out, the board is put back at (0, 0).
+fn square(key: u8) -> ((i32, i32), bool) {
+    let n = SQUARES[usize::from(key)];
+    match (usize::from(n).checked_sub(1)).and_then(|i| SQUARE_AT.get(i)) {
+        Some(&at) => (at, true),
+        None => ((0, 0), false),
+    }
+}
+
+/// The board's square at `at`: lit (the board picture with `pcpoint`
+/// over it) or put back as the board was when the round began.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Square {
+    pub at: (i32, i32),
+    pub lit: bool,
+}
+
+/// Part of the guide (`0x40d9c0`): kana of the plan typed together over
+/// the glyphs of the word they read, the shortest run of whole segments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Group {
+    /// Places in the plan.
+    pub kana: std::ops::Range<usize>,
+    /// Glyphs of [`Word::shown`] under it.
+    pub glyphs: std::ops::Range<usize>,
+}
 /// The MANIA gauge's end.
 pub const MANIA_LIMIT: i32 = 50;
 
@@ -190,6 +258,50 @@ pub fn key_char(code: u16) -> u8 {
         (0xdf | 0xe2, true) => b'_',
         _ => 0,
     }
+}
+
+/// Shift-JIS `0x8140` on (`0x40f920` maps the characters of `0x461ec0` to
+/// `0x8140` plus their place); `0x817f` is not a character.
+const SJIS_8140: &str = "　、。，．・：；？！゛゜´｀¨＾￣＿ヽヾゝゞ〃仝々〆〇ー―‐／＼～∥｜…‥‘’“”（）〔〕［］｛｝〈〉《》「」『』【】＋－±×÷＝≠＜＞≦≧∞∴♂♀°′″℃￥＄￠￡％＃＆＊＠";
+/// `0x461ec0`: the single-byte characters `0x40f920` widens that way.
+const NARROW_8140: &[u8; 88] = b" \xa4\xa1,.\xa5:;?!\xde\xdf   ^ _         \xb0  / ~ |  `' \"()  []{}    \xa2\xa3    +-    = <>          \\$  %#&*@";
+
+/// `0x40f920`: a key character as the guide shows it, full-width: digits
+/// and letters, the symbols of `0x461ec0`; `None` for the rest (the
+/// tables hold no other keys).
+pub fn wide(key: u8) -> Option<char> {
+    let shifted = |base: char, from: u8| char::from_u32(base as u32 + u32::from(key - from));
+    match key {
+        b'0'..=b'9' => shifted('０', b'0'),
+        b'A'..=b'Z' => shifted('Ａ', b'A'),
+        b'a'..=b'z' => shifted('ａ', b'a'),
+        _ => {
+            let i = NARROW_8140.iter().position(|&c| c == key)?;
+            // The rows of Shift-JIS skip `0x7f`.
+            let i = if i >= 0x3f { i - 1 } else { i };
+            SJIS_8140.chars().nth(i)
+        }
+    }
+}
+
+/// `0x40e450` with `0x461e00`, `0x461d30` and `0x461d98`: a voiced kana as
+/// its base and ゛ (or ゜); other characters as they are.
+fn split_voiced(c: char, out: &mut String) {
+    const VOICED: &str =
+        "がぎぐげござじずぜぞだぢづでどばびぶべぼヴガギグゲゴザジズゼゾダヂヅデドバビブベボ";
+    const SEMI: &str = "ぱぴぷぺぽパピプペポ";
+    let (base, mark) = if let Some(i) = VOICED.chars().position(|v| v == c) {
+        let bases =
+            "かきくけこさしすせそたちつてとはひふへほウカキクケコサシスセソタチツテトハヒフヘホ";
+        (bases.chars().nth(i), '゛')
+    } else if let Some(i) = SEMI.chars().position(|v| v == c) {
+        ("はひふへほハヒフヘホ".chars().nth(i), '゜')
+    } else {
+        out.push(c);
+        return;
+    };
+    out.extend(base);
+    out.push(mark);
 }
 
 /// `0x461c60` as `0x40d900` reads it: katakana as hiragana; ヴ stays,
@@ -385,8 +497,10 @@ pub struct Matcher {
     n_rule: bool,
     /// Keys typed for this kana.
     typed: usize,
-    /// The guide's plan and the kana of it typed.
+    /// The guide's plan, where each of its kana starts in the reading,
+    /// and the kana of it typed.
     plan: Vec<Planned>,
+    starts: Vec<usize>,
     done: usize,
     /// Keys that matched, in the whole word.
     pub right: u32,
@@ -405,6 +519,7 @@ impl Matcher {
             n_rule: false,
             typed: 0,
             plan: Vec::new(),
+            starts: Vec::new(),
             done: 0,
             right: 0,
         };
@@ -423,6 +538,18 @@ impl Matcher {
     /// The guide's plan, each kana with its entry, from the start.
     pub fn plan(&self) -> &[Planned] {
         &self.plan
+    }
+
+    /// Where each kana of the plan starts in the reading. A plan made
+    /// again counts from the kana kept, not from characters skipped
+    /// before them (as `0x40d9c0` does).
+    pub fn starts(&self) -> &[usize] {
+        &self.starts
+    }
+
+    /// Kana of the plan typed.
+    pub fn done(&self) -> usize {
+        self.done
     }
 
     /// Characters of the reading typed.
@@ -458,6 +585,7 @@ impl Matcher {
     /// preference list (the first kana by [`N`] when `n` and it fits).
     fn replan(&mut self, n: bool) {
         self.plan.truncate(self.done);
+        self.starts.truncate(self.done);
         let mut at: usize = (self.plan.iter())
             .map(|&p| self.entry(p).kana.chars().count())
             .sum();
@@ -473,6 +601,7 @@ impl Matcher {
             };
             match pick {
                 Some(p) => {
+                    self.starts.push(at);
                     at += self.entry(p).kana.chars().count();
                     self.plan.push(p);
                 }
@@ -601,6 +730,8 @@ pub struct Record {
 enum Phase {
     /// The mode label blinks (step `n` of `2 × BLINKS`).
     Blink(u32),
+    /// `battle.anim` shows this frame.
+    Battle(u32),
     /// The opponent's first remark plays.
     Opening,
     Typing,
@@ -616,7 +747,7 @@ pub struct TypingRound {
     pub text: Word,
     pub matcher: Matcher,
     phase: Phase,
-    /// The next blink, auto key or timer step.
+    /// The next blink or battle frame, auto key or timer step.
     next_blink: Option<u64>,
     next_auto: Option<u64>,
     next_step: Option<u64>,
@@ -634,6 +765,8 @@ pub struct TypingRound {
     record: Option<Record>,
     /// Auto mode (`sys 9d`).
     pub auto: bool,
+    /// The lessons board's squares drawn, in order, one per place.
+    squares: Vec<Square>,
     sound_on: bool,
     voice_on: bool,
     /// Whether the wait started this tick (the audio has not begun yet).
@@ -648,11 +781,11 @@ impl TypingRound {
         let matcher = Matcher::new(table(word.lesson, word.mode), romaji, text.reading.clone());
         let guide_keys = matcher.guide_keys();
         let tick_ms = tick_ms(&word, guide_keys);
-        let first = word.gauges == (0, 0);
-        let phase = if word.lesson == 0 && first && word.flipped {
-            Phase::Blink(0)
-        } else {
-            Phase::Opening
+        let first = word.lesson == 0 && word.gauges == (0, 0);
+        let phase = match (first, word.flipped) {
+            (true, true) => Phase::Blink(0),
+            (true, false) => Phase::Battle(0),
+            (false, _) => Phase::Opening,
         };
         TypingRound {
             mania: word.level == 4 && word.lesson == 0 && word.kind != 3,
@@ -673,6 +806,7 @@ impl TypingRound {
             answer: None,
             record: None,
             auto: false,
+            squares: Vec::new(),
             sound_on: false,
             voice_on: false,
             fresh: true,
@@ -697,6 +831,111 @@ impl TypingRound {
     /// Whether the mode label shows (it blinks while the round starts).
     pub fn label_shown(&self) -> bool {
         !matches!(self.phase, Phase::Blink(n) if n % 2 == 0)
+    }
+
+    /// The frame of `battle.anim` shown, while it plays.
+    pub fn battle_frame(&self) -> Option<u32> {
+        match self.phase {
+            Phase::Battle(n) => Some(n),
+            _ => None,
+        }
+    }
+
+    /// A match (not a lesson).
+    pub fn is_a_match(&self) -> bool {
+        self.is_match()
+    }
+
+    /// The lessons board's squares lit or put back, in the order to draw
+    /// them.
+    pub fn squares(&self) -> &[Square] {
+        &self.squares
+    }
+
+    /// `DrawMapSquare` for key character `key`.
+    fn light(&mut self, key: u8, lit: bool) {
+        let (at, has) = square(key);
+        let square = Square {
+            at,
+            lit: lit && has,
+        };
+        self.squares.retain(|s| s.at != at);
+        self.squares.push(square);
+    }
+
+    /// The segment that holds character `at` of the reading.
+    fn segment_at(&self, at: usize) -> Option<usize> {
+        (self.text.segments.iter()).position(|s| s.reading.contains(&at))
+    }
+
+    /// `0x40d9c0` (and `0x40d6d0`): the plan's kana gathered until they
+    /// read the same as the segments from the first one's on; a group
+    /// lies over the glyphs from the last group's end to its last
+    /// segment's end. Kana that never read the same make no group.
+    pub fn groups(&self) -> Vec<Group> {
+        let m = &self.matcher;
+        let segments = &self.text.segments;
+        let mut groups = Vec::new();
+        let (mut kana, mut read) = (Vec::<char>::new(), Vec::<char>::new());
+        let mut last: Option<usize> = None;
+        let (mut from_kana, mut from_glyph) = (0, 0);
+        for (k, (&planned, &start)) in m.plan().iter().zip(m.starts()).enumerate() {
+            kana.extend(m.entry(planned).kana.chars());
+            if let Some(s) = self.segment_at(start).filter(|&s| last != Some(s)) {
+                let mut j = s;
+                read.extend(&self.text.reading[segments[j].reading.clone()]);
+                while read.len() < kana.len() && j + 1 < segments.len() {
+                    j += 1;
+                    read.extend(&self.text.reading[segments[j].reading.clone()]);
+                }
+                last = Some(j);
+            }
+            let same =
+                kana.len() <= read.len() && kana.iter().zip(&read).all(|(&a, &b)| same_kana(a, b));
+            if !same || kana.len() != read.len() {
+                continue;
+            }
+            let Some(s) = last else { continue };
+            let end = segments[s].shown.end.max(from_glyph);
+            groups.push(Group {
+                kana: from_kana..k + 1,
+                glyphs: from_glyph..end,
+            });
+            (from_kana, from_glyph) = (k + 1, end);
+            kana.clear();
+            read.clear();
+        }
+        groups
+    }
+
+    /// Glyphs of the word drawn red (`0x34`, `0x40d6d0`): those of the
+    /// groups whose kana are all typed.
+    pub fn red_glyphs(&self, groups: &[Group]) -> usize {
+        (groups.iter())
+            .filter(|g| g.kana.end <= self.matcher.done())
+            .map(|g| g.glyphs.end)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The guide's text over `group`: the keys as full-width characters
+    /// (`0x40e010`), or with kana input the kana with ゛ and ゜ apart
+    /// (`0x40e450`); and how many bytes its keys take.
+    pub fn guide_text(&self, group: &Group) -> (String, usize) {
+        let m = &self.matcher;
+        let entries = m.plan()[group.kana.clone()].iter().map(|&p| m.entry(p));
+        let kana_input = matches!((self.word.lesson, self.word.mode), (0, 1) | (3, _));
+        let mut text = String::new();
+        let mut bytes = 0;
+        for e in entries {
+            bytes += e.keys.len();
+            if kana_input {
+                e.kana.chars().for_each(|c| split_voiced(c, &mut text));
+            } else {
+                text.extend(e.keys.iter().filter_map(|&k| wide(k)));
+            }
+        }
+        (text, bytes)
     }
 
     /// The timer's step.
@@ -737,11 +976,29 @@ impl TypingRound {
                 }
                 self.next_blink = Some(now + BLINK_MS);
                 if n + 1 == 2 * BLINKS {
-                    self.phase = Phase::Opening;
-                    self.fresh = true;
-                    return Vec::new();
+                    self.phase = Phase::Battle(0);
+                    self.next_blink = None;
+                    return self.tick(now);
                 }
                 self.phase = Phase::Blink(n + 1);
+                vec![Cue::Redraw]
+            }
+            Phase::Battle(n) => {
+                let Some(next) = self.next_blink else {
+                    self.next_blink = Some(now + BATTLE_MS);
+                    return vec![Cue::Music(BATTLE_MUSIC), Cue::Redraw];
+                };
+                if now < next {
+                    return Vec::new();
+                }
+                self.next_blink = Some(now + BATTLE_MS);
+                if n + 1 == BATTLE_FRAMES {
+                    self.phase = Phase::Opening;
+                    self.fresh = true;
+                    // The last frame is empty: the screen is as before.
+                    return vec![Cue::Redraw];
+                }
+                self.phase = Phase::Battle(n + 1);
                 vec![Cue::Redraw]
             }
             Phase::Opening if fresh && self.is_match() => vec![Cue::Voice(REMARK_START)],
@@ -760,6 +1017,12 @@ impl TypingRound {
         self.started = Some(now);
         self.next_step = Some(now + self.tick_ms);
         self.next_auto = Some(now + AUTO_MS);
+        // A lesson lights the first key once (`0x40c54f`).
+        if !self.is_match()
+            && let Some(key) = self.matcher.auto_key()
+        {
+            self.light(key, true);
+        }
         if self.matcher.finished() {
             return self.finish(now, TYPED);
         }
@@ -801,7 +1064,7 @@ impl TypingRound {
     /// and the wheel as [`LEFT_BUTTON`] and the rest).
     pub fn key(&mut self, now: u64, code: u16) -> Vec<Cue> {
         match self.phase {
-            Phase::Blink(_) | Phase::Done => return Vec::new(),
+            Phase::Blink(_) | Phase::Battle(_) | Phase::Done => return Vec::new(),
             // A key cuts the waits and counts.
             Phase::Opening => {
                 let mut cues = self.begin(now);
@@ -823,7 +1086,18 @@ impl TypingRound {
     fn typed(&mut self, now: u64, key: u8, code: Option<u16>) -> Vec<Cue> {
         match self.matcher.key(key) {
             Typed::Word => self.finish(now, TYPED),
-            Typed::Hit | Typed::Kana => vec![Cue::Redraw],
+            Typed::Hit => {
+                // The key's square goes out and the first candidate's
+                // next lights; a kana typed changes neither.
+                if !self.is_match() {
+                    self.light(key, false);
+                    if let Some(next) = self.matcher.next_key() {
+                        self.light(next, true);
+                    }
+                }
+                vec![Cue::Redraw]
+            }
+            Typed::Kana => vec![Cue::Redraw],
             Typed::Miss => {
                 let mut cues = vec![Cue::Sound(SOUND_MISS)];
                 if self.mania {
@@ -864,6 +1138,51 @@ impl TypingRound {
             answer,
         });
         vec![Cue::Redraw, Cue::Answer(answer)]
+    }
+}
+
+/// The gag after a word of opponent 0x21 is lost (`TypingRound`
+/// `0x40b0a0`): on a black screen `stmy07` falls from 576 pixels up, or
+/// `stmy06` crosses from 600 pixels left, 32 pixels every 40 ms until it
+/// is off the screen; then the screen is as before. Input does not cut
+/// it. Which one is the game's random number (even: falls).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gag {
+    /// `stmy07` falls; else `stmy06` crosses.
+    pub falls: bool,
+    /// How far it is moved (down or right).
+    pub offset: i32,
+    next: Option<u64>,
+}
+
+const GAG_STEP: i32 = 32;
+const GAG_MS: u64 = 40;
+
+impl Gag {
+    pub fn new(falls: bool) -> Self {
+        Gag {
+            falls,
+            offset: if falls { -576 } else { -600 },
+            next: None,
+        }
+    }
+
+    /// Whether it is over.
+    pub fn done(&self) -> bool {
+        self.offset >= if self.falls { 600 } else { 800 }
+    }
+
+    pub fn tick(&mut self, now: u64) -> Vec<Cue> {
+        let Some(next) = self.next else {
+            self.next = Some(now + GAG_MS);
+            return vec![Cue::Redraw];
+        };
+        if now < next || self.done() {
+            return Vec::new();
+        }
+        self.next = Some(now + GAG_MS);
+        self.offset += GAG_STEP;
+        vec![Cue::Redraw]
     }
 }
 
@@ -1235,18 +1554,52 @@ mod tests {
         assert!(r.first());
         assert!(!r.label_shown());
         let mut shown = Vec::new();
-        let mut opening = None;
+        let mut music = None;
         for now in 0..20 * BLINK_MS {
             let cues = r.tick(now);
+            if cues.contains(&Cue::Music(BATTLE_MUSIC)) {
+                music = Some(now);
+                break;
+            }
             if cues == [Cue::Redraw] {
                 shown.push(r.label_shown());
-            } else if cues == [Cue::Voice(REMARK_START)] {
-                opening = Some(now);
-                break;
             }
         }
         assert_eq!(shown, [false, true].repeat(5));
-        assert_eq!(opening, Some(10 * BLINK_MS + 1));
+        // The music and the first battle frame right after the blinks.
+        assert_eq!(music, Some(10 * BLINK_MS));
+        assert_eq!(r.battle_frame(), Some(0));
+    }
+
+    #[test]
+    fn a_first_word_shows_the_battle_before_the_remark() {
+        let mut w = word("あ");
+        w.gauges = (0, 0);
+        let mut r = TypingRound::new(w);
+        assert!(r.label_shown());
+        assert_eq!(r.tick(0), [Cue::Music(BATTLE_MUSIC), Cue::Redraw]);
+        let mut frames = vec![r.battle_frame()];
+        let mut opening = None;
+        for now in 1..10_000 {
+            // Keys are dropped while it plays.
+            if r.battle_frame().is_some() {
+                assert!(r.key(now, 0x41).is_empty());
+            }
+            let cues = r.tick(now);
+            if cues == [Cue::Voice(REMARK_START)] {
+                opening = Some(now);
+                break;
+            }
+            if cues == [Cue::Redraw] {
+                frames.push(r.battle_frame());
+            }
+        }
+        let shown: Vec<u32> = frames.iter().flatten().copied().collect();
+        assert_eq!(shown, (0..BATTLE_FRAMES).collect::<Vec<_>>());
+        assert_eq!(opening, Some(BATTLE_FRAMES as u64 * BATTLE_MS + 1));
+        // Later words go straight to the remark.
+        let mut r = TypingRound::new(word("あ"));
+        assert_eq!(r.tick(0), [Cue::Voice(REMARK_START)]);
     }
 
     #[test]
@@ -1268,5 +1621,108 @@ mod tests {
         assert_eq!(r.answer(), Some(TYPED));
         // Six keys (ka nn zi), one every 200 ms from the start at 1.
         assert_eq!(end, 1 + 6 * 200);
+    }
+
+    #[test]
+    fn lessons_light_the_next_key() {
+        let mut w = word("かさ");
+        w.lesson = 2;
+        let mut r = TypingRound::new(w);
+        r.tick(0);
+        let lit = |r: &TypingRound| -> Vec<((i32, i32), bool)> {
+            r.squares().iter().map(|s| (s.at, s.lit)).collect()
+        };
+        // k is square 0x21, a 0x1a, s 0x1b.
+        let (k, a, s) = (SQUARE_AT[0x20], SQUARE_AT[0x19], SQUARE_AT[0x1a]);
+        assert_eq!(lit(&r), [(k, true)]);
+        r.key(1, 0x4b);
+        assert_eq!(lit(&r), [(k, false), (a, true)]);
+        // A kana typed changes nothing: a stays lit, s is not lit yet.
+        r.key(2, 0x41);
+        assert_eq!(lit(&r), [(k, false), (a, true)]);
+        r.key(3, 0x53);
+        assert_eq!(lit(&r), [(k, false), (s, false), (a, true)]);
+        // A key without a square puts the board back at (0, 0).
+        assert_eq!(square(b' '), ((0, 0), false));
+        assert_eq!(square(b'0'), (SQUARE_AT[9], true));
+    }
+
+    #[test]
+    fn the_guide_groups_kana_over_whole_segments() {
+        let r = TypingRound::new(word("<漢字:かんじ>のテスト"));
+        let groups = r.groups();
+        let spans: Vec<_> = (groups.iter())
+            .map(|g| (g.kana.clone(), g.glyphs.clone()))
+            .collect();
+        assert_eq!(
+            spans,
+            [
+                (0..3, 0..2),
+                (3..4, 2..3),
+                (4..5, 3..4),
+                (5..6, 4..5),
+                (6..7, 5..6)
+            ]
+        );
+        assert_eq!(r.guide_text(&groups[0]), ("ｋａｎｎｚｉ".into(), 6));
+        assert_eq!(r.red_glyphs(&groups), 0);
+        // A kana across two segments joins them.
+        let r = TypingRound::new(word("<切:き>って"));
+        let spans: Vec<_> = (r.groups().iter())
+            .map(|g| (g.kana.clone(), g.glyphs.clone()))
+            .collect();
+        assert_eq!(spans, [(0..1, 0..1), (1..2, 1..3)]);
+    }
+
+    #[test]
+    fn typed_segments_turn_red() {
+        let mut r = TypingRound::new(word("<漢字:かんじ>の"));
+        r.tick(0);
+        r.tick(1);
+        for (i, k) in [0x4b, 0x41, 0x4e, 0x4e, 0x4a].into_iter().enumerate() {
+            r.key(2 + i as u64, k);
+        }
+        // かん typed, じ not: the kanji stay white.
+        assert_eq!(r.red_glyphs(&r.groups()), 0);
+        r.key(10, 0x49);
+        assert_eq!(r.red_glyphs(&r.groups()), 2);
+        assert_eq!(r.matcher.right, 6);
+    }
+
+    #[test]
+    fn kana_input_shows_kana_with_their_marks() {
+        let mut w = word("がぱ");
+        w.mode = 1;
+        let r = TypingRound::new(w);
+        let groups = r.groups();
+        let text: Vec<_> = groups.iter().map(|g| r.guide_text(g)).collect();
+        assert_eq!(text, [("か゛".into(), 2), ("は゜".into(), 2)]);
+        assert_eq!(wide(b'-'), Some('－'));
+        assert_eq!(wide(b'@'), Some('＠'));
+        assert_eq!(wide(b'='), Some('＝'));
+        assert_eq!(wide(b'Z'), Some('Ｚ'));
+        assert!(
+            ROMAJI
+                .iter()
+                .chain(&LETTERS)
+                .all(|e| e.keys.iter().all(|&k| wide(k).is_some()))
+        );
+    }
+
+    #[test]
+    fn the_gag_moves_off_the_screen() {
+        for (falls, frames) in [(true, 37), (false, 44)] {
+            let mut g = Gag::new(falls);
+            let mut shown = 0;
+            let mut now = 0;
+            while !g.done() {
+                if g.tick(now) == [Cue::Redraw] && !g.done() {
+                    shown += 1;
+                }
+                now += 1;
+            }
+            assert_eq!(shown, frames);
+            assert_eq!(now, frames as u64 * GAG_MS + 1);
+        }
     }
 }
