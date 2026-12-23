@@ -2,7 +2,8 @@
 //! game's data folder: whether the music plays from the recordings or as
 //! MIDI (the original's `BgmType`, in its settings dialog), and the
 //! minigames' options as their own screens last set them (the original
-//! writes those back to its INI when it closes).
+//! writes those back to its INI when it closes), and the translation in
+//! use (see [`crate::mods`]).
 
 use std::fs;
 use std::io;
@@ -27,6 +28,9 @@ pub struct GameOptions {
     pub midi_music: Option<bool>,
     /// The minigames' options; `None` follows the game's INI.
     pub minigames: Option<MinigameOptions>,
+    /// The mod whose translation is used (its folder name); `None` shows
+    /// the original text.
+    pub translation: Option<String>,
 }
 
 impl GameOptions {
@@ -113,6 +117,7 @@ mod tests {
             typing: [1, 4, 10],
             ..Default::default()
         });
+        options.translation = Some("es".into());
         assert!(options.set(MUSIC, "cd").is_err() && options.set("nope", MIDI).is_err());
         options.store(&dir).unwrap();
         assert_eq!(GameOptions::load(&dir), options);

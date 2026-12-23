@@ -23,7 +23,6 @@ use serde::{Deserialize, Serialize};
 use vnr_adv2::vm::{Machine, Snapshot};
 
 use crate::game::{Game, LIBRARIES, Message, Request, Spoken};
-use crate::names::Names;
 use crate::stage::{Audio, Scene};
 
 /// Format version written to every save.
@@ -53,11 +52,12 @@ pub struct EngineState {
     /// Sound effect looping.
     pub sound: Option<String>,
     pub speaker: (i32, String),
+    #[serde(default)]
+    pub speaker_translated: bool,
     pub window_visible: bool,
     pub date: String,
     pub chapter: String,
     pub history: Vec<Spoken>,
-    pub names: Names,
     pub history_mode: i32,
     pub auto_advance: i32,
     /// The message waiting was read before (skipping goes on past it).
@@ -72,6 +72,8 @@ pub enum Waiting {
     Choice {
         style: u8,
         options: Vec<String>,
+        #[serde(default)]
+        translated: Vec<bool>,
         refs: Vec<(u16, u16)>,
         variable: Option<u16>,
         current: i32,
@@ -82,7 +84,7 @@ impl Waiting {
     /// The text for the slot list.
     pub fn excerpt(&self) -> String {
         match self {
-            Self::Message(m) => crate::window::plain(&m.text),
+            Self::Message(m) => crate::window::plain(&m.text, m.translated),
             Self::Choice { options, .. } => options.join(" / "),
         }
     }
@@ -93,6 +95,7 @@ impl Waiting {
             Self::Choice {
                 style,
                 options,
+                translated,
                 refs,
                 variable,
                 current,
@@ -100,6 +103,7 @@ impl Waiting {
                 Request::Choice {
                     style,
                     options,
+                    translated,
                     refs,
                     variable,
                     current,
@@ -132,12 +136,14 @@ impl Game {
             Some(Request::Choice {
                 style,
                 options,
+                translated,
                 refs,
                 variable,
                 current,
             }) => Waiting::Choice {
                 style: *style,
                 options: options.clone(),
+                translated: translated.clone(),
                 refs: refs.clone(),
                 variable: *variable,
                 current: *current,
@@ -162,11 +168,11 @@ impl Game {
                 music: e.music,
                 sound: e.looped_sound.clone(),
                 speaker: e.speaker.clone(),
+                speaker_translated: e.speaker_translated,
                 window_visible: e.window_visible,
                 date: e.date.clone(),
                 chapter: e.chapter.clone(),
                 history: e.history.clone(),
-                names: e.names.clone(),
                 history_mode: e.history_mode,
                 auto_advance: e.auto_advance,
                 read: e.on_read,
@@ -233,11 +239,11 @@ impl Game {
             });
         }
         e.speaker = state.speaker;
+        e.speaker_translated = state.speaker_translated;
         e.window_visible = state.window_visible;
         e.date = state.date;
         e.chapter = state.chapter;
         e.history = state.history;
-        e.names = state.names;
         e.history_mode = state.history_mode;
         e.auto_advance = state.auto_advance;
         e.on_read = state.read;

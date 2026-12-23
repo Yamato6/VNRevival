@@ -11,6 +11,7 @@ pub mod choice;
 pub mod extras;
 pub mod game;
 pub mod global;
+pub mod mods;
 pub mod names;
 pub mod options;
 pub mod roll;
@@ -106,6 +107,7 @@ impl Backend for Pbox {
             options.font.clone(),
         )?;
         play.set_data_dir(options.saves.clone().or_else(|| vnr_core::save_dir(game)));
+        play.set_mods_dir(options.mods.clone().or_else(|| vnr_core::mods_dir(game)));
         Ok(Box::new(play))
     }
 }

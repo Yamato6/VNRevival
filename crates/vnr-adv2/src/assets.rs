@@ -79,18 +79,17 @@ impl Assets {
     }
 
     /// Translates the scripts read from now on with the texts of mod
-    /// `id`, or stops translating them (`None`). `library` names the
-    /// script with the shared functions.
+    /// `id`, or stops translating them (`None`). The text parameters of
+    /// the shared functions are learnt from every script of the pack, as
+    /// `vntools adv2 text export` learns them.
     pub fn set_translation(
         &mut self,
         translation: Option<(String, Translation)>,
-        library: &str,
     ) -> Result<(), BackendError> {
         self.translation = None;
         let Some((id, translation)) = translation else {
             return Ok(());
         };
-        let shared = self.script(library)?;
         let names: Vec<String> = self
             .script
             .entries()
@@ -101,10 +100,17 @@ impl Assets {
             &id,
             &translation.unknown_scripts(names.iter().map(String::as_str)),
         );
+        let mut scripts = Vec::with_capacity(names.len());
+        for name in &names {
+            if name.to_ascii_lowercase().ends_with(".obj") {
+                scripts.push(self.script(name)?);
+            }
+        }
+        let library = Library::from_scripts_in(&scripts, self.script.layout());
         self.translation = Some(Translated {
             id,
             translation,
-            library: Library::from_scripts([&shared]),
+            library,
             reported: HashSet::new(),
         });
         Ok(())

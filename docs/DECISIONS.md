@@ -119,3 +119,15 @@ pictures chosen from the scripts. The original records none of this, so
 what was seen and heard is VNRevival's own record. The desktop is never
 touched, and the Pure Mail Checker (a separate mail-checking program) is
 not part of the game.
+
+**D20. Translated text in build 201 has no markup, and translated typing
+words are typed letter by letter.** `pleasure.exe` reads every
+single-byte character of a text as markup (as Snow Radish's engine does),
+so a translation in Latin letters would draw nothing. A text a mod gives
+is laid out without markup instead (`vnr_adv3::text::parse_plain`, words
+kept whole, only `\n` breaks a line); the names a mod gives go in
+full-width into the original's texts. A translated word of the typing
+game is shown as written and typed letter by letter through the letters
+lesson's table (an accented letter as its base letter, characters with no
+key shown but not typed); `<shown:かな>` ruby is still typed as its
+reading. The original has no such words: this is VNRevival's own rule.

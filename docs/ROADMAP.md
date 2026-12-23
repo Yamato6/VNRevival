@@ -63,7 +63,7 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
 - [ ] Quiz round: compare the question colour on the white bubble and long answers with the original
 - [x] Flags and records kept across playthroughs, imported from the original's `SAVE` folder
 - [x] Saves (only in the stories, as the original), settings from the INI
-- [ ] Translations
+- [x] Translations: messages, choices, names, the quiz and the typing game's words
 - [ ] Walkthrough and interface tour
 
 ## Player

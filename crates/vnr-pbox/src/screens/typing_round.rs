@@ -17,6 +17,9 @@
 //!   splits the text into segments: `<漢字:かな>` shows the kanji and is
 //!   typed as the reading; any other double-byte character is its own
 //!   segment, typed as itself; single-byte characters are dropped.
+//!   A word a translation gives is split by [`Word::parse_translated`]
+//!   instead and typed letter by letter, with the letters lesson's table
+//!   added to the round's ([`with_letters`]); not in the original.
 //! - **Tables.** [`table`]: romaji or kana input, or a lesson's table
 //!   ([`super::typing_tables`]). Each round starts with the table's own
 //!   order as the preference list (MRU, `0x93c1b0`).
@@ -46,6 +49,8 @@
 //! - **Record** ([`Record`]): what the score sheets (`sys 9c`, `7d`) read.
 
 use super::Cue;
+use std::sync::LazyLock;
+
 use super::typing_tables::{KANA, LETTERS, ROMAJI};
 use crate::game::TypingWord;
 
@@ -422,6 +427,85 @@ impl Word {
         }
         word
     }
+
+    /// The split of a word a translation gives, which has no markup but
+    /// `<shown:かな>` (typed as its reading, as in [`Self::parse`]): every
+    /// other character is its own segment, typed as the letters lesson
+    /// types its key ([`letter`]: an accented letter as its base letter).
+    /// Characters with no key are shown but not typed.
+    pub fn parse_translated(text: &str) -> Word {
+        let mut word = Word {
+            shown: Vec::new(),
+            reading: Vec::new(),
+            segments: Vec::new(),
+        };
+        let mut rest = text;
+        while let Some(c) = rest.chars().next() {
+            let ruby = (c == '<')
+                .then(|| rest[1..].split_once('>'))
+                .flatten()
+                .and_then(|(inner, after)| Some((inner.split_once(':')?, after)));
+            if let Some(((shown, reading), after)) = ruby {
+                let (r, s) = (word.reading.len(), word.shown.len());
+                word.shown.extend(shown.chars());
+                word.reading.extend(reading.chars());
+                if !reading.is_empty() {
+                    word.segments.push(Segment {
+                        reading: r..word.reading.len(),
+                        shown: s..word.shown.len(),
+                    });
+                }
+                rest = after;
+                continue;
+            }
+            let (r, s) = (word.reading.len(), word.shown.len());
+            word.shown.push(c);
+            if let Some(typed) = letter(c) {
+                word.reading.push(typed);
+                word.segments.push(Segment {
+                    reading: r..r + 1,
+                    shown: s..s + 1,
+                });
+            }
+            rest = &rest[c.len_utf8()..];
+        }
+        word
+    }
+}
+
+/// What the letters lesson types for character `c` of a translated word:
+/// the entry of its key (`a` and `A` both give `Ａ`), an accented letter
+/// as its base; a character a table types (kana, say) as itself.
+pub fn letter(c: char) -> Option<char> {
+    const ACCENTED: &str = "ÀÁÂÃÄÅàáâãäåÇçÈÉÊËèéêëÌÍÎÏìíîïÑñÒÓÔÕÖØòóôõöøÙÚÛÜùúûüÝýÿ";
+    const BASE: &str = "AAAAAAaaaaaaCcEEEEeeeeIIIIiiiiNnOOOOOOooooooUUUUuuuuYyy";
+    let base =
+        (ACCENTED.chars().position(|a| a == c)).map_or(c, |i| BASE.chars().nth(i).unwrap_or(c));
+    if !base.is_ascii() {
+        let typed = (ROMAJI.iter().chain(&KANA).chain(&LETTERS)).any(|e| e.kana.starts_with(base));
+        return typed.then_some(base);
+    }
+    let key = base.to_ascii_lowercase() as u8;
+    (LETTERS.iter())
+        .find(|e| e.keys == [key])
+        .and_then(|e| e.kana.chars().next())
+}
+
+/// `base` with the letters lesson's entries after its own, for a
+/// translated word: a reading's character picks its entries, so the two
+/// tables never compete.
+pub fn with_letters(base: &'static [Entry]) -> &'static [Entry] {
+    static ROMAJI_LETTERS: LazyLock<Vec<Entry>> =
+        LazyLock::new(|| [&ROMAJI[..], &LETTERS[..]].concat());
+    static KANA_LETTERS: LazyLock<Vec<Entry>> =
+        LazyLock::new(|| [&KANA[..], &LETTERS[..]].concat());
+    if std::ptr::eq(base, &ROMAJI[..]) {
+        &ROMAJI_LETTERS
+    } else if std::ptr::eq(base, &KANA[..]) {
+        &KANA_LETTERS
+    } else {
+        base
+    }
 }
 
 /// The table of a round: by lesson (0 a match, 1 letters, 2 romaji, 3
@@ -784,9 +868,14 @@ pub struct TypingRound {
 impl TypingRound {
     pub fn new(word: TypingWord) -> Self {
         let stripped = strip(&word.text, word.level, word.kind, word.lesson);
-        let text = Word::parse(&stripped);
+        let (text, table) = if word.translated {
+            let table = with_letters(table(word.lesson, word.mode));
+            (Word::parse_translated(&stripped), table)
+        } else {
+            (Word::parse(&stripped), table(word.lesson, word.mode))
+        };
         let romaji = word.mode == 0;
-        let matcher = Matcher::new(table(word.lesson, word.mode), romaji, text.reading.clone());
+        let matcher = Matcher::new(table, romaji, text.reading.clone());
         let guide_keys = matcher.guide_keys();
         let tick_ms = tick_ms(&word, guide_keys);
         let first = word.lesson == 0 && word.gauges == (0, 0);
@@ -1205,6 +1294,7 @@ mod tests {
     fn word(text: &str) -> TypingWord {
         TypingWord {
             text: text.into(),
+            translated: false,
             voice: String::new(),
             kind: 0,
             category: 3,
@@ -1305,6 +1395,23 @@ mod tests {
         assert_eq!(vk_of_usage(0x39), None, "nor Caps Lock");
     }
 
+    /// A translated word is typed letter by letter, its ruby in romaji,
+    /// with the romaji table and the letters lesson's together.
+    #[test]
+    fn a_translated_word_types_its_letters() {
+        let w = Word::parse_translated("Sí, <星:ほし>");
+        let mut m = Matcher::new(with_letters(&ROMAJI), true, w.reading);
+        assert_eq!(guide(&m), "s i ,   ho si");
+        use Typed::{Hit, Kana, Word as Done};
+        assert_eq!(
+            type_all(&mut m, "si, hosi"),
+            [Kana, Kana, Kana, Kana, Hit, Kana, Hit, Done]
+        );
+        let mut m = Matcher::new(with_letters(&ROMAJI), true, vec!['Ａ']);
+        assert_eq!(m.key(b'b'), Typed::Miss);
+        assert_eq!(m.key(b'a'), Done);
+    }
+
     #[test]
     fn text_splits_into_segments() {
         let w = Word::parse("<漢字:かんじ>のテストA");
@@ -1325,6 +1432,14 @@ mod tests {
                 (6..7, 5..6)
             ]
         );
+        let w = Word::parse_translated("¡Sí, <星:ほし>!");
+        assert_eq!(w.shown.iter().collect::<String>(), "¡Sí, 星!");
+        assert_eq!(w.reading.iter().collect::<String>(), "ＳＩ、　ほし！");
+        assert_eq!(w.segments.len(), 6, "¡ is shown, not typed");
+        assert_eq!(letter('ñ'), Some('Ｎ'));
+        assert_eq!(letter('あ'), Some('あ'));
+        assert_eq!(with_letters(table(0, 0)).len(), 589 + 69);
+        assert_eq!(with_letters(table(1, 0)).len(), 69);
         assert_eq!(strip("あ、い。う・え", 0, 0, 0), "あいうえ");
         assert_eq!(strip("あ、い。う・え", 2, 0, 0), "あ、い。うえ");
         assert_eq!(strip("あ、い。う・え", 3, 3, 0), "あいうえ");

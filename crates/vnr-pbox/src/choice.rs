@@ -61,6 +61,8 @@ pub struct Choice {
     /// 0 for `sys 07`, 1 for `sys 09`.
     pub style: u8,
     pub options: Vec<String>,
+    /// Which options come from a translation (no markup).
+    pub translated: Vec<bool>,
     /// Each option's pool entry (script id, index), which the records
     /// keep.
     pub refs: Vec<(u16, u16)>,
@@ -83,7 +85,7 @@ impl Choice {
     /// `start` is the slot the pointer starts on.
     pub fn new(
         style: u8,
-        options: Vec<String>,
+        (options, translated): (Vec<String>, Vec<bool>),
         refs: Vec<(u16, u16)>,
         chosen: Vec<bool>,
         geometry: Geometry,
@@ -93,6 +95,7 @@ impl Choice {
         Self {
             style,
             options,
+            translated,
             refs,
             chosen,
             hover: start,
@@ -139,9 +142,10 @@ impl Choice {
         let size = look.size(g.size);
         let style = settings.char_style(OPTION_STYLE);
         let mut buf = [0u8; 4];
-        self.lines = (self.options.iter())
-            .map(|option| {
-                let (pages, _) = window::cells(option, &style, frame, size, &g, font, mincho);
+        self.lines = (self.options.iter().enumerate())
+            .map(|(i, option)| {
+                let text = (option.as_str(), self.translated.get(i) == Some(&true));
+                let (pages, _) = window::cells(text, &style, frame, size, &g, font, mincho);
                 let cells: Vec<Cell> = pages.into_iter().flatten().collect();
                 let f = font_for(font, mincho, style.family);
                 let right = (cells.iter())
@@ -255,7 +259,7 @@ mod tests {
         let options = (0..count).map(|i| format!("option {i}")).collect();
         Choice::new(
             style,
-            options,
+            (options, Vec::new()),
             Vec::new(),
             vec![false; count],
             Geometry::of(0, Geometry::START),
@@ -288,7 +292,7 @@ mod tests {
         assert_eq!(c.hover, Some(0));
         let started = Choice::new(
             0,
-            vec!["a".into(), "b".into()],
+            (vec!["a".into(), "b".into()], Vec::new()),
             Vec::new(),
             vec![false; 2],
             Geometry::of(0, Geometry::START),

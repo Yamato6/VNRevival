@@ -302,6 +302,16 @@ impl Machine {
         self.scripts.get(&value.script())?.text(value.low())
     }
 
+    /// Whether the string a [`Kind::Text`] value points at is shown
+    /// translated: a translation gave it a text of its own.
+    pub fn translated(&self, value: Value) -> bool {
+        value.kind() == Kind::Text
+            && self.scripts.get(&value.script()).is_some_and(|s| {
+                let index = value.low();
+                s.text(index) != s.original_text(index)
+            })
+    }
+
     /// The number a value stands for: numbers are sign-extended 16-bit,
     /// variable references are read.
     pub fn number(&self, host: &mut dyn Host, value: Value) -> i32 {

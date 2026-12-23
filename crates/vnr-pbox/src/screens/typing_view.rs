@@ -433,6 +433,7 @@ mod tests {
     fn word(text: &str) -> TypingWord {
         TypingWord {
             text: text.into(),
+            translated: false,
             voice: String::new(),
             kind: 0,
             category: 3,

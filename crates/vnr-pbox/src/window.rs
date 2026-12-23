@@ -273,6 +273,10 @@ pub struct Message {
     /// window style.
     pub text: String,
     pub speaker: Option<String>,
+    /// The text and the name come from a translation: they have no
+    /// markup ([`text::parse_plain`]).
+    pub translated: bool,
+    pub speaker_translated: bool,
     pub speaker_style: usize,
     pub window: u8,
     pub geometry: Geometry,
@@ -287,8 +291,8 @@ pub struct Message {
 
 impl Message {
     pub fn new(
-        text: String,
-        speaker: Option<String>,
+        (text, translated): (String, bool),
+        (speaker, speaker_translated): (Option<String>, bool),
         speaker_style: usize,
         window: u8,
         geometry: Geometry,
@@ -297,6 +301,8 @@ impl Message {
         Self {
             text,
             speaker,
+            translated,
+            speaker_translated,
             speaker_style,
             window,
             geometry,
@@ -342,6 +348,7 @@ impl Message {
         self.name.clear();
         if let Some(name) = self.speaker.as_ref().filter(|_| self.speaker_style != 1) {
             let style = settings.char_style(NAME_STYLE);
+            let name = (name.as_str(), self.speaker_translated);
             let (pages, end) = cells(name, &style, frame, size, g, font, mincho);
             self.name = pages.into_iter().next().unwrap_or_default();
             top = end;
@@ -352,7 +359,8 @@ impl Message {
             top,
             ..frame
         };
-        let (pages, _) = cells(&self.text, &style, frame, size, g, font, mincho);
+        let text = (self.text.as_str(), self.translated);
+        let (pages, _) = cells(text, &style, frame, size, g, font, mincho);
         self.pages = pages;
         self.look = Some(*look);
         self.page = self.page.min(self.pages.len().saturating_sub(1));
@@ -411,10 +419,22 @@ impl Message {
     }
 }
 
+/// Splits a text into glyphs: with its markup, or as a translation gives
+/// it (`translated`), every character drawn and words kept whole
+/// ([`text::layout_words`] lays those out).
+fn glyphs(text: &str, translated: bool, size: i32) -> Vec<Glyph> {
+    if translated {
+        text::parse_plain(text, size, 0)
+    } else {
+        text::parse(text, size, 0)
+    }
+}
+
 /// Lays `text` out in `frame` (window pixels) at glyph size `size`, as
-/// screen cells, page by page, with the top of the line after the last.
+/// screen cells, page by page, with the top of the line after the last;
+/// a `translated` text has no markup.
 pub(crate) fn cells(
-    text: &str,
+    (text, translated): (&str, bool),
     style: &CharStyle,
     frame: Frame,
     size: i32,
@@ -422,7 +442,7 @@ pub(crate) fn cells(
     font: &mut Font,
     mincho: &mut Option<Font>,
 ) -> (Vec<Vec<Cell>>, i32) {
-    let glyphs: Vec<Glyph> = text::parse(text, size, 0);
+    let glyphs = glyphs(text, translated, size);
     let font = font_for(font, mincho, style.family);
     let mut buf = [0u8; 4];
     let sizes: Vec<(i32, i32)> = glyphs
@@ -432,7 +452,11 @@ pub(crate) fn cells(
             (w.round() as i32, g.size)
         })
         .collect();
-    let layout = text::layout(&glyphs, frame, &sizes);
+    let layout = if translated {
+        text::layout_words(&glyphs, frame, &sizes)
+    } else {
+        text::layout(&glyphs, frame, &sizes)
+    };
     let pages = (layout.pages.iter())
         .map(|page| {
             (page.iter())
@@ -450,9 +474,10 @@ pub(crate) fn cells(
     (pages, layout.end)
 }
 
-/// The text of a message without its markup (for the history).
-pub fn plain(text: &str) -> String {
-    text::parse(text, 0, 0).iter().map(|g| g.ch).collect()
+/// The text of a message without its markup (for the history); a
+/// `translated` one has none, only its line breaks.
+pub fn plain(text: &str, translated: bool) -> String {
+    glyphs(text, translated, 0).iter().map(|g| g.ch).collect()
 }
 
 /// A picture cut to its visible part, with its place on the screen.
@@ -846,7 +871,14 @@ mod tests {
         };
         let settings = Settings::load(None);
         let g = Geometry::of(0, Geometry::START);
-        let mut m = Message::new("あ".repeat(100), Some("【奨】".into()), 0, 0, g, 0);
+        let mut m = Message::new(
+            ("あ".repeat(100), false),
+            (Some("【奨】".into()), false),
+            0,
+            0,
+            g,
+            0,
+        );
         m.lay_out(&settings, &Look::default(), &mut font, &mut None);
         assert!(m.pages.len() >= 2, "{} pages", m.pages.len());
         let cells = m.cells();
@@ -863,15 +895,29 @@ mod tests {
         m.next_page();
         assert_eq!(m.cells()[0].y, 440 + 16);
         // Speakers of style 1 have no name line.
-        let mut m = Message::new("あ".into(), Some("【奨】".into()), 1, 0, g, 0);
+        let mut m = Message::new(
+            ("あ".into(), false),
+            (Some("【奨】".into()), false),
+            1,
+            0,
+            g,
+            0,
+        );
         m.lay_out(&settings, &Look::default(), &mut font, &mut None);
         assert_eq!(m.cells().len(), 1);
     }
 
     #[test]
     fn the_history_drops_the_markup() {
-        assert_eq!(plain("<星:ほし>のワルオブラザーズ"), "星のワルオブラザーズ");
-        assert_eq!(plain("『あ』ならＡx0,26のキー"), "『あ』ならＡのキー");
-        assert_eq!(plain("あい\\nう"), "あい\nう");
+        assert_eq!(
+            plain("<星:ほし>のワルオブラザーズ", false),
+            "星のワルオブラザーズ"
+        );
+        assert_eq!(
+            plain("『あ』ならＡx0,26のキー", false),
+            "『あ』ならＡのキー"
+        );
+        assert_eq!(plain("あい\\nう", false), "あい\nう");
+        assert_eq!(plain("<Sí>, x0\\ny", true), "<Sí>, x0\ny");
     }
 }

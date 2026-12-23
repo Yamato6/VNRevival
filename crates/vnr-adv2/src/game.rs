@@ -2278,7 +2278,7 @@ impl Game {
             NameDefaults::with(&m.entry.info.names)
         }));
         e.assets
-            .set_translation(loaded.map(|m| (m.entry.id, m.translation)), LIBRARY)
+            .set_translation(loaded.map(|m| (m.entry.id, m.translation)))
             .map_err(|e| e.to_string())?;
         e.options.names.set_defaults(defaults.clone());
         e.names.set_defaults(defaults);

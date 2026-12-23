@@ -116,6 +116,8 @@ pub struct Args {
     pub raw: Vec<u16>,
     /// The text values themselves, for the pool entries after them.
     pub text_values: Vec<Value>,
+    /// Which texts a translation gave (they have no markup).
+    pub translated: Vec<bool>,
 }
 
 impl Args {
@@ -134,6 +136,7 @@ impl Args {
                 Kind::Text => {
                     out.texts.push(vm.text(value).unwrap_or_default());
                     out.text_values.push(value);
+                    out.translated.push(vm.translated(value));
                 }
                 Kind::Other(_) => {}
             }
@@ -147,6 +150,11 @@ impl Args {
 
     pub fn text(&self, i: usize) -> String {
         self.texts.get(i).cloned().unwrap_or_default()
+    }
+
+    /// Whether text `i` comes from a translation.
+    pub fn translated(&self, i: usize) -> bool {
+        self.translated.get(i).copied().unwrap_or(false)
     }
 
     fn raw(&self, i: usize) -> i32 {
@@ -172,6 +180,11 @@ pub struct Message {
     /// Speaker set by `sys 05` (style, name).
     pub speaker: (i32, String),
     pub text: String,
+    /// The text and the speaker come from a translation: no markup.
+    #[serde(default)]
+    pub translated: bool,
+    #[serde(default)]
+    pub speaker_translated: bool,
     /// The voice file: of the two pool entries after the text, the plain
     /// one or the one saying the hero's default name ([`Names::pick_voice`]).
     /// `None` while skipping.
@@ -270,6 +283,8 @@ pub enum Request {
     Choice {
         style: u8,
         options: Vec<String>,
+        /// Which options come from a translation (no markup).
+        translated: Vec<bool>,
         refs: Vec<(u16, u16)>,
         variable: Option<u16>,
         current: i32,
@@ -585,6 +600,9 @@ fn quiz_voice_switch(category: i32) -> usize {
 pub struct Word {
     pub category: i32,
     pub text: String,
+    /// A translation gave the text: it is typed letter by letter
+    /// ([`typing_round::Word::parse_translated`](crate::screens::typing_round::Word::parse_translated)).
+    pub translated: bool,
     pub voice: String,
     pub used: bool,
 }
@@ -723,6 +741,8 @@ impl Typing {
 pub struct TypingWord {
     /// The word: kanji as `<漢字:かな>`.
     pub text: String,
+    /// The word comes from a translation ([`Word::translated`]).
+    pub translated: bool,
     /// The word's voice, said first when [`Self::voiced`].
     pub voice: String,
     /// The script's first value (`$12388` in a match); 3 types without
@@ -778,7 +798,7 @@ pub struct MinigameOptions {
 
 /// The engine side of the machine.
 pub struct Engine {
-    assets: Assets,
+    pub(crate) assets: Assets,
     /// The 4096 flags behind the engine variables, kept across
     /// playthroughs (see [`crate::global`]).
     pub system: SystemData,
@@ -796,6 +816,8 @@ pub struct Engine {
     pub quiz: Quiz,
     pub typing: Typing,
     pub(crate) speaker: (i32, String),
+    /// The speaker's name comes from a translation.
+    pub(crate) speaker_translated: bool,
     /// The save mode (`0xe2b2f0`, `sys d8`; `sys 11` and `d5` set it to
     /// 0). Not 0: messages take no save point (`ShowMessage` `0x431e28`);
     /// 1: no saving or loading (`0x437c10`, `0x437c80`). The menus and
@@ -873,6 +895,7 @@ impl Engine {
             quiz: Quiz::default(),
             typing: Typing::default(),
             speaker: (0, String::new()),
+            speaker_translated: false,
             history_mode: 0,
             music: None,
             looped_sound: None,
@@ -1013,6 +1036,7 @@ impl Engine {
     fn message(&mut self, vm: &mut Machine, style: u8) -> Control {
         let logged = vm.take_log_values();
         let mut text = String::new();
+        let mut translated = false;
         let mut voice = None;
         // The pool entry of the text, which `AddReadRecord` records.
         let key = logged
@@ -1022,12 +1046,13 @@ impl Engine {
         for value in logged {
             if let Some(t) = vm.text(value) {
                 text.push_str(&t);
+                translated |= vm.translated(value);
                 let entry =
                     |offset: u16| vm.pool_text(value.script(), value.low().wrapping_add(offset));
                 voice = self.names.pick_voice(entry(1), entry(2)).or(voice);
             }
         }
-        let text = self.names.expand(&text);
+        let text = self.names.expand_in(&text, translated);
         if text.trim().is_empty() {
             return Control::Continue;
         }
@@ -1042,11 +1067,15 @@ impl Engine {
         }
         // Skipping plays no voice.
         let voice = voice.filter(|v| !self.skipping && self.has_voice(v));
-        let speaker = (self.speaker.0, self.names.expand(&self.speaker.1));
+        let speaker_translated = self.speaker_translated;
+        let speaker = (
+            self.speaker.0,
+            (self.names).expand_in(&self.speaker.1, speaker_translated),
+        );
         self.history.push(Spoken {
-            speaker: (!speaker.1.is_empty()).then(|| window::plain(&speaker.1)),
+            speaker: (!speaker.1.is_empty()).then(|| window::plain(&speaker.1, speaker_translated)),
             // Without its markup (ruby, the tutorial's key calls).
-            text: window::plain(&text),
+            text: window::plain(&text, translated),
             voice: voice.clone(),
         });
         self.window_visible = true;
@@ -1054,6 +1083,8 @@ impl Engine {
             style,
             speaker,
             text,
+            translated,
+            speaker_translated,
             voice,
         };
         self.ask(Request::Message(message), Vec::new())
@@ -1083,13 +1114,22 @@ impl Engine {
     }
 
     fn choice(&mut self, vm: &mut Machine, style: u8, args: &Args) -> Control {
-        let (options, refs) = (vm.take_log_values().into_iter())
-            .filter_map(|v| Some((self.names.expand(&vm.text(v)?), (v.script(), v.low()))))
-            .unzip();
+        let mut options = Vec::new();
+        let mut translated = Vec::new();
+        let mut refs = Vec::new();
+        for v in vm.take_log_values() {
+            if let Some(text) = vm.text(v) {
+                let t = vm.translated(v);
+                options.push(self.names.expand_in(&text, t));
+                translated.push(t);
+                refs.push((v.script(), v.low()));
+            }
+        }
         let variable = args.variable();
         let request = Request::Choice {
             style,
             options,
+            translated,
             refs,
             variable,
             current: variable.map_or(0, |v| vm.variable(self, v)),
@@ -1295,7 +1335,10 @@ impl Engine {
                     voice,
                 });
             }
-            0x05 => self.speaker = (args.number(0), args.text(0)),
+            0x05 => {
+                self.speaker = (args.number(0), args.text(0));
+                self.speaker_translated = args.translated(0);
+            }
             0x12 => self.date = self.names.expand(&args.text(0)),
             0x19 => self.chapter = self.names.expand(&args.text(0)),
             0x15 => eprintln!("note from the script: {}", args.text(0)),
@@ -1579,6 +1622,7 @@ impl Host for Engine {
                 let word = &self.typing.words[i];
                 let word = TypingWord {
                     text: word.text.clone(),
+                    translated: word.translated,
                     voice: word.voice.clone(),
                     kind: r(0),
                     category,
@@ -1647,6 +1691,7 @@ impl Host for Engine {
                     self.typing.words.push(Word {
                         category: args.number(0),
                         text: args.text(0),
+                        translated: args.translated(0),
                         voice: args.text(1),
                         used: false,
                     });
@@ -1730,7 +1775,18 @@ impl Game {
     /// Loads the libraries and starts `start.obj`, as `pleasure.exe`
     /// does.
     pub fn new(root: &Path) -> Result<Self, BackendError> {
-        let mut assets = Assets::open(root)?;
+        Self::with_assets(Assets::open(root)?)
+    }
+
+    /// Starts over from `start.obj` with the same packs, so the
+    /// translation in use and the pictures read stay.
+    pub fn restart(&mut self, root: &Path) -> Result<(), BackendError> {
+        let assets = std::mem::replace(&mut self.engine.assets, Assets::open(root)?);
+        *self = Self::with_assets(assets)?;
+        Ok(())
+    }
+
+    fn with_assets(mut assets: Assets) -> Result<Self, BackendError> {
         let mut vm = Machine::new();
         let mut loaded = Vec::new();
         for name in LIBRARIES {
@@ -1883,6 +1939,7 @@ mod tests {
         Word {
             category,
             text: text.into(),
+            translated: false,
             voice: format!("V{text}"),
             used: false,
         }
