@@ -884,4 +884,152 @@ mod tests {
         shoot(&canvas, "replay");
         let _ = std::fs::remove_dir_all(scratch);
     }
+
+    /// Goes through the interface with ぷれじゃ〜ボックス: the start menu,
+    /// the typing game's and the quiz's menus, the side story with the
+    /// game's options and the history, and the extras (needs
+    /// `PBOX_GAME_DIR`; screenshots go to `$VNR_SHOT_DIR` as `pbox-*.png`).
+    #[test]
+    fn pbox_interface_tour() {
+        let Some(dir) = std::env::var_os("PBOX_GAME_DIR") else {
+            eprintln!("PBOX_GAME_DIR not set, skipping");
+            return;
+        };
+        let scratch = std::env::temp_dir().join(format!("vnr-pbox-tour-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        let options = LaunchOptions {
+            saves: Some(scratch.join("saves")),
+            mods: Some(scratch.join("mods")),
+            ..LaunchOptions::default()
+        };
+        let (info, session) = open(Path::new(&dir), &options).unwrap();
+        assert_eq!(info.engine, "pbox");
+        std::fs::create_dir_all(scratch.join("data")).unwrap();
+        vnr_core::GameSettings { unlock_all: true }
+            .store(&scratch.join("saves"))
+            .unwrap();
+        let Ok(font) = vnr_core::shell::load_font(None) else {
+            eprintln!("no font, skipping");
+            return;
+        };
+        let mut shell = Shell::new(
+            session,
+            font,
+            ShellOptions {
+                data_dir: Some(scratch.join("data")),
+                saves: options.saves.clone(),
+                font_file: None,
+            },
+        );
+        let mixer = Mixer::new(MIXER_CHANNELS);
+        let shots = std::env::var_os("VNR_SHOT_DIR");
+        let shoot = |canvas: &Canvas, name: &str| {
+            if let Some(out) = &shots {
+                canvas
+                    .save_png(&Path::new(out).join(format!("pbox-{name}.png")))
+                    .unwrap();
+            }
+        };
+        let click = |x, y| InputEvent::MouseDown {
+            button: MouseButton::Left,
+            x,
+            y,
+        };
+        let key = InputEvent::KeyDown;
+        // The game's menus go round their ends; Up from the first entry
+        // (where the INI's `MouseMove` puts the pointer) or from none goes
+        // to the last one.
+        //
+        // A new game from VNRevival's menu, through the greeting, to the
+        // game's start menu: Up and Enter take the greeting menu's second
+        // entry.
+        let to_start_menu = |shell: &mut Shell| {
+            vnr_core::run_headless(shell, &mixer, 1, &[(0, click(600, 260))]);
+            assert!(shell.in_game());
+            let go = [(0, key(Key::Up)), (1, key(Key::Enter))];
+            let mut frames = 0;
+            while !shell.session().at_title() {
+                vnr_core::run_headless(shell, &mixer, 20, &go);
+                frames += 20;
+                assert!(frames < 20_000, "no start menu");
+            }
+            // The menu's cross-fade.
+            vnr_core::run_headless(shell, &mixer, 60, &[])
+        };
+        // Up to the last entry, Down `n` times round the end: entry `n - 1`.
+        let to_entry = |n: u64| {
+            let mut keys = vec![(0, key(Key::Up))];
+            keys.extend((1..=n).map(|f| (f, key(Key::Down))));
+            keys
+        };
+        let pick = |shell: &mut Shell, n: u64| {
+            let mut keys = to_entry(n);
+            keys.push((n + 1, key(Key::Enter)));
+            vnr_core::run_headless(shell, &mixer, n + 2, &keys);
+        };
+        let to_main_menu = |shell: &mut Shell| {
+            vnr_core::run_headless(shell, &mixer, 1, &[(0, key(Key::Escape))]);
+            vnr_core::run_headless(shell, &mixer, 1, &[(0, click(600, 530))]);
+            assert!(!shell.in_game());
+        };
+
+        let canvas = vnr_core::run_headless(&mut shell, &mixer, 3, &[]);
+        shoot(&canvas, "menu");
+        let canvas = to_start_menu(&mut shell);
+        shoot(&canvas, "start-menu");
+        // Under the pointer, the quiz fills the big screen.
+        let canvas = vnr_core::run_headless(&mut shell, &mixer, 30, &to_entry(2));
+        shoot(&canvas, "start-menu-quiz");
+
+        // The typing game (first entry) and the quiz (second).
+        for (name, n) in [("typing", 1), ("quiz", 2)] {
+            to_main_menu(&mut shell);
+            to_start_menu(&mut shell);
+            pick(&mut shell, n);
+            let canvas = vnr_core::run_headless(&mut shell, &mixer, 300, &[]);
+            assert!(!shell.session().at_title(), "{name} did not open");
+            shoot(&canvas, name);
+        }
+
+        // The side story (third entry): its title, then its first
+        // message that can be saved.
+        to_main_menu(&mut shell);
+        to_start_menu(&mut shell);
+        pick(&mut shell, 3);
+        let canvas = vnr_core::run_headless(&mut shell, &mixer, 300, &[]);
+        shoot(&canvas, "side-title");
+        pick(&mut shell, 1);
+        let mut frames = 0;
+        while !shell.session().can_save() {
+            vnr_core::run_headless(&mut shell, &mixer, 20, &[(0, key(Key::Enter))]);
+            frames += 20;
+            assert!(frames < 6000, "no message to save");
+        }
+        let canvas = vnr_core::run_headless(&mut shell, &mixer, 60, &[]);
+        shoot(&canvas, "game");
+
+        // The game's own options, and the history.
+        vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::F(4)))]);
+        let canvas = vnr_core::run_headless(&mut shell, &mixer, 2, &[(0, click(980, 160))]);
+        shoot(&canvas, "settings-game");
+        vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::Escape))]);
+        assert!(shell.in_game());
+        let wheel = InputEvent::Wheel(1);
+        let canvas = vnr_core::run_headless(&mut shell, &mixer, 2, &[(0, wheel)]);
+        shoot(&canvas, "history");
+        assert!(!shell.in_game(), "history did not open");
+        vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::Escape))]);
+        assert!(shell.in_game());
+
+        // The extras: the gallery and the music room.
+        to_main_menu(&mut shell);
+        for (name, x, y) in [("gallery", 600, 390), ("viewer", 150, 250)] {
+            let canvas = vnr_core::run_headless(&mut shell, &mixer, 2, &[(0, click(x, y))]);
+            shoot(&canvas, name);
+        }
+        vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::Escape))]);
+        let canvas = vnr_core::run_headless(&mut shell, &mixer, 2, &[(0, click(350, 160))]);
+        shoot(&canvas, "music");
+        let _ = std::fs::remove_dir_all(scratch);
+    }
 }
