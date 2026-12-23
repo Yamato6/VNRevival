@@ -276,6 +276,11 @@ enum Mode {
     },
     /// Waiting until a frame number.
     Wait(u64),
+    /// A pop-up plays until a frame number; when `cut`, a click ends it
+    /// on its last frame (the program then fades to it, `0x40c3a0(1, 0,
+    /// 0)`; here the pop-up is drawn over any fade, so it just jumps).
+    /// Skipping does not shorten it.
+    Popup { until: u64, cut: bool },
     /// Waiting for a click.
     Click,
     /// The staff roll of an ending.
@@ -1605,7 +1610,7 @@ impl Host for Engine {
             0x33 => {
                 let kind = num(vm, self, 0);
                 let at = (num(vm, self, 1), num(vm, self, 2));
-                if let Some(&(name, w, h, ms, wait, looping)) =
+                if let Some(&(name, w, h, ms, cut, restore)) =
                     usize::try_from(kind).ok().and_then(|k| pc::POPUPS.get(k))
                     && let Some(frames) = self.assets.animation(name, w, h)
                 {
@@ -1615,14 +1620,12 @@ impl Host for Engine {
                         at,
                         start: self.frame,
                         ticks: (u64::from(ms) * 60).div_ceil(1000).max(1),
-                        looping,
+                        restore,
                     };
-                    let end = self.frame + popup.length();
+                    let until = self.frame + popup.length();
                     self.popups.push(popup);
-                    if wait && !self.skipping {
-                        self.mode = Mode::Wait(end);
-                        return Control::Yield;
-                    }
+                    self.mode = Mode::Popup { until, cut };
+                    return Control::Yield;
                 }
             }
             0x34 => {
@@ -2708,6 +2711,16 @@ impl Game {
             }
             Mode::Wait(until) => {
                 if frame.number >= *until || advance || skip {
+                    e.mode = Mode::Running;
+                }
+            }
+            Mode::Popup { until, cut } => {
+                if frame.number >= *until {
+                    e.mode = Mode::Running;
+                } else if *cut && advance {
+                    if let Some(popup) = e.popups.last_mut() {
+                        popup.start = frame.number.saturating_sub(popup.length());
+                    }
                     e.mode = Mode::Running;
                 }
             }
@@ -3866,17 +3879,23 @@ mod tests {
             return;
         };
         assert!(read >= 5, "only {read} messages read");
+        let texts: Vec<String> = first.history().into_iter().map(|e| e.text).collect();
         drop(first);
         assert!(dir.join("read.json").is_file());
 
         // Second: Ctrl from the start passes what was read and stops at
-        // the first new message.
+        // the first new message (chat and backlog lines between do not
+        // stop it).
         let (game, reached) = play(1, 3_000, false).unwrap();
         assert!(!game.engine.skipping, "still skipping");
-        assert_eq!(
-            reached,
-            read + 1,
-            "stopped elsewhere than the first new message"
+        assert!(matches!(game.engine.mode, Mode::Message { .. }));
+        let history = game.history();
+        assert!(reached > read, "stopped before the new text");
+        let again: Vec<&String> = history[..read].iter().map(|e| &e.text).collect();
+        assert!(again.iter().copied().eq(texts.iter()), "a different way");
+        assert!(
+            !texts.contains(&history[reached - 1].text),
+            "stopped at a message read before"
         );
         drop(game);
 

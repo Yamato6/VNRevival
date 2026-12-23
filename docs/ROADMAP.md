@@ -17,8 +17,8 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
 - [x] Every engine function and effect, checked against the original program
 - [x] Original window, choices, history, title; opening movie; translations
 - [x] Complete in 0.7.0
-- [ ] Pop-ups: check against the original program whether the last number means loops or restoring the
-  background, and whether kinds 1–18 hold the script until they end
+- [x] Pop-ups checked against the original program: each plays once and holds the script; only the boot
+  animation is cut by a click
 
 ### Large PonPon — Overflow `MAIN.EXE` (`vnr-lpp`)
 - [x] Every engine function, checked against the original program; MIDI music
