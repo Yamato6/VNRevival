@@ -664,7 +664,10 @@ impl Typing {
 
     /// `0x40cd80`: the voice of a remark of the opponent `category` of
     /// `kind` (`typing_round::REMARK_*`) not said yet, marked said (all
-    /// are free again once none is left).
+    /// are free again once none is left). With none of that category and
+    /// kind the program plays its voice buffer as it was (uninitialised,
+    /// or the round's last remark); no category the scripts give a match
+    /// lacks a kind, so `None` (no voice) never differs.
     pub fn remark(&mut self, category: i32, kind: u8, quiz: &mut Quiz) -> Option<&'static str> {
         let slots = pick_slots(
             (REMARKS.iter().enumerate())

@@ -22,7 +22,9 @@
 //!   over its glyphs, from the first's left to the last's right, 10 pixels
 //!   above them and 11 high; glyphs of 10 pixels centred across. A guide
 //!   with more key bytes than two per glyph under it widens by 5 pixels
-//!   each side per byte more. The first glyphs of the whole guide, as many
+//!   each side per byte more. A guide wider than its slot wraps like the
+//!   word, rows 10 apart going down, all moved across by what centres the
+//!   first ([`guide_rows`]). The first glyphs of the whole guide, as many
 //!   as the keys that matched, are red.
 //! * **Gag** ([`GagView`]): black, and the picture moved.
 
@@ -34,6 +36,7 @@ use vnr_core::{Canvas, Color, Font, Sprite, TextStyle};
 use super::typing::{GAUGE_LEFT, GAUGE_MAX, GAUGE_RIGHT_X, PICTURES, gauge_picture};
 use super::typing_round::{Gag, Group, SQUARE_SIZE, Square, TypingRound};
 use crate::window::Piece;
+use vnr_adv2::pc;
 
 /// Places of the pictures.
 const WINDOW: (i32, i32) = (145, 475);
@@ -339,17 +342,42 @@ impl TypingView {
         }
         let mut right = round.matcher.right as usize;
         for slot in guide_slots(round, &groups, &glyphs) {
-            let (x, y, w, _) = slot.rect;
-            let width = font.measure(&slot.text, GUIDE_SIZE).ceil() as i32;
-            let mut pen = (x + (w - width) / 2) as f32;
-            for c in slot.text.chars() {
-                let color = if right > 0 { RED } else { WHITE };
-                right = right.saturating_sub(1);
-                let style = TextStyle::plain(GUIDE_SIZE, color);
-                pen = font.draw_line(canvas, pen, y as f32, c.encode_utf8(&mut buf), style);
+            for (x, y, row, justify) in guide_rows(font, &slot) {
+                let n = row.chars().count() as f32;
+                let left = justify.map_or(0.0, |w| (w - font.measure(&row, GUIDE_SIZE)).max(0.0));
+                let mut pen = x as f32;
+                for (k, c) in row.chars().enumerate() {
+                    let color = if right > 0 { RED } else { WHITE };
+                    right = right.saturating_sub(1);
+                    let style = TextStyle::plain(GUIDE_SIZE, color);
+                    let shift = (k as f32 * left / n).floor();
+                    let c = c.encode_utf8(&mut buf);
+                    pen = font.draw_line(canvas, pen + shift, y as f32, c, style) - shift;
+                }
             }
         }
     }
+}
+
+/// A guide slot's rows as text slot `0x40e090` lays them out with flag 1:
+/// wrapped at the slot's width (`0x40e260` → `0x425560`, rows broken by
+/// the width justified), a glyph's height apart, every row moved across
+/// by what centres the first. Each row is (x, y, text, justified width).
+pub fn guide_rows(font: &mut Font, slot: &GuideSlot) -> Vec<(i32, i32, String, Option<f32>)> {
+    let (x, y, w, _) = slot.rect;
+    let rows = pc::justified_rows(font, &slot.text, GUIDE_SIZE, w as f32);
+    let first = match rows.first() {
+        Some((_, true)) => w,
+        Some((row, false)) => font.measure(row, GUIDE_SIZE).ceil() as i32,
+        None => return Vec::new(),
+    };
+    let across = (w - first) / 2;
+    (rows.into_iter().enumerate())
+        .map(|(k, (row, justify))| {
+            let top = y + k as i32 * GUIDE_SIZE as i32;
+            (x + across, top, row, justify.then_some(w as f32))
+        })
+        .collect()
 }
 
 /// The `w` × `w` pixels of `canvas` at `(x, y)` (black off the canvas).
@@ -448,6 +476,36 @@ mod tests {
         assert_eq!(glyphs[16].x, 164.0);
         // Two rows of 38 in 91: 7 down.
         assert_eq!((glyphs[0].y, glyphs[16].y), (493, 531));
+    }
+
+    #[test]
+    fn a_guide_wider_than_its_slot_wraps() {
+        let mut font = vnr_core::FontChoice::default()
+            .load(vnr_core::FontFamily::Gothic)
+            .unwrap();
+        let text = "ｋｙｏｕ";
+        let wide = font.measure(text, GUIDE_SIZE).ceil() as i32;
+        let slot = |w: i32| GuideSlot {
+            rect: (100, 50, w, 11),
+            text: text.into(),
+        };
+        // It fits: one row, centred.
+        let rows = guide_rows(&mut font, &slot(wide + 20));
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].0, rows[0].1), (110, 50));
+        assert_eq!(rows[0].3, None);
+        // Half as wide: rows going down, the first spread across the slot.
+        let narrow = wide / 2 + 1;
+        let rows = guide_rows(&mut font, &slot(narrow));
+        assert!(rows.len() >= 2, "{rows:?}");
+        assert_eq!(rows[0].0, 100);
+        assert_eq!(rows[0].3, Some(narrow as f32));
+        assert_eq!(rows[1].1, 50 + GUIDE_SIZE as i32);
+        assert!(rows.iter().all(|r| r.0 == 100));
+        let all: String = rows.iter().map(|r| r.2.as_str()).collect();
+        assert_eq!(all, text);
+        // A slot narrower than a glyph still takes one a row.
+        assert_eq!(guide_rows(&mut font, &slot(-5)).len(), 4);
     }
 
     #[test]

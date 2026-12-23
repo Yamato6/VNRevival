@@ -9,7 +9,10 @@
 //!   the left (`1`) and middle (`4`) buttons and the wheel (`0x100` up,
 //!   `0x101` down), which type nothing: in a round they are misses.
 //!   Shift, Ctrl, Caps Lock and the kana key are not queued. Escape gives
-//!   up at once (answer 2).
+//!   up at once (answer 2). The queue is emptied after the blink and the
+//!   battle, before the opening remark (`0x43f700` at `0x40c3bd`), so keys
+//!   typed during them are lost; a key during the remark or `SE044` cuts
+//!   the wait (the voice goes on) and is typed.
 //! - **Text.** [`strip`] drops punctuation by level, then [`Word::parse`]
 //!   splits the text into segments: `<漢字:かな>` shows the kanji and is
 //!   typed as the reading; any other double-byte character is its own
@@ -32,7 +35,8 @@
 //! - **Guide** ([`Matcher::plan`]): the reading cut into the entries the
 //!   preference list fits first (the "n" entry first after ん by "n"); the
 //!   kana already typed keep theirs.
-//! - **Timer** (matches only, [`tick_ms`]): 40 steps; at step 20 the
+//! - **Timer** (matches only, [`tick_ms`]): counted from the start of
+//!   the opening remark; 40 steps; at step 20 the
 //!   opponent's remark of kind 1, at 30 `SE045`; after the 40th the time
 //!   is up: the remark of kind 2 and answer 1.
 //! - **Misses**: `SE044` (the round waits for it; a key cuts the wait);
@@ -771,6 +775,10 @@ pub struct TypingRound {
     voice_on: bool,
     /// Whether the wait started this tick (the audio has not begun yet).
     fresh: bool,
+    /// When the opening remark began: the timer counts from there
+    /// (`0x40c33e`), so a remark longer than a step brings the first step
+    /// as soon as it ends.
+    timer_from: Option<u64>,
 }
 
 impl TypingRound {
@@ -810,6 +818,7 @@ impl TypingRound {
             sound_on: false,
             voice_on: false,
             fresh: true,
+            timer_from: None,
         }
     }
 
@@ -1001,7 +1010,10 @@ impl TypingRound {
                 self.phase = Phase::Battle(n + 1);
                 vec![Cue::Redraw]
             }
-            Phase::Opening if fresh && self.is_match() => vec![Cue::Voice(REMARK_START)],
+            Phase::Opening if fresh && self.is_match() => {
+                self.timer_from = Some(now);
+                vec![Cue::Voice(REMARK_START)]
+            }
             Phase::Opening if !self.is_match() || !self.voice_on => self.begin(now),
             Phase::Typing => self.step(now),
             Phase::Missed if !fresh && !self.sound_on => {
@@ -1015,7 +1027,7 @@ impl TypingRound {
     fn begin(&mut self, now: u64) -> Vec<Cue> {
         self.phase = Phase::Typing;
         self.started = Some(now);
-        self.next_step = Some(now + self.tick_ms);
+        self.next_step = Some(self.timer_from.unwrap_or(now) + self.tick_ms);
         self.next_auto = Some(now + AUTO_MS);
         // A lesson lights the first key once (`0x40c54f`).
         if !self.is_match()
@@ -1497,13 +1509,29 @@ mod tests {
     fn the_time_runs_out() {
         let mut r = TypingRound::new(word("あ"));
         let (end, cues) = run(&mut r, 0, 10_000);
-        // 40 steps of 100 ms after the start, then one more.
-        assert_eq!(end, 1 + 41 * 100);
+        // 40 steps of 100 ms from the remark, then one more.
+        assert_eq!(end, 41 * 100);
         assert_eq!(r.answer(), Some(LOST));
         assert!(cues.contains(&Cue::Voice(REMARK_HALF)));
         assert!(cues.contains(&Cue::Sound(SOUND_HURRY)));
         assert!(cues.contains(&Cue::Voice(REMARK_TIME_UP)));
         assert_eq!(r.record().unwrap().steps_left, 0);
+    }
+
+    #[test]
+    fn the_timer_counts_from_the_opening_remark() {
+        let mut r = TypingRound::new(word("あ"));
+        assert_eq!(r.tick(0), [Cue::Voice(REMARK_START)]);
+        r.hear(false, true);
+        assert!(r.tick(250).is_empty(), "waits for the remark");
+        r.hear(false, false);
+        r.tick(250);
+        assert!(r.typing());
+        // Steps of 100 ms counted from 0: the first comes at once.
+        assert_eq!(r.tick(251), [Cue::Redraw]);
+        assert_eq!(r.steps, 1);
+        assert!(r.tick(350).is_empty());
+        assert_eq!(r.tick(351), [Cue::Redraw]);
     }
 
     #[test]
