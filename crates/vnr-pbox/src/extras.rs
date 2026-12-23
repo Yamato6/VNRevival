@@ -1,4 +1,5 @@
-//! The pictures of VNRevival's gallery (D19).
+//! The pictures of VNRevival's gallery (D19), and its scene list (D21,
+//! [`SCENES`]).
 //!
 //! The game's own extras screens are Pure Mail leftovers no script opens,
 //! so the gallery is VNRevival's:
@@ -323,6 +324,233 @@ pub const EVENTS: &[&[Shot]] = &[
         bg("END01_08"),
     ],
 ];
+
+/// The groups of the quiz and the side story; ピュアチャッター's scenes go
+/// by episode.
+const QUIZ: &str = "クイズ";
+const STORY: &str = "外伝";
+
+/// A scene of VNRevival's scene replay: a script that shows an event
+/// picture, played from its start until it goes on to another script
+/// (`sys 10`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Scene {
+    pub script: &'static str,
+    pub group: &'static str,
+    pub title: &'static str,
+    /// Its event picture (the first it shows), an index into [`EVENTS`]:
+    /// its thumbnail, and seeing any variant opens the scene.
+    pub event: usize,
+}
+
+impl Scene {
+    pub fn shots(&self) -> &'static [Shot] {
+        EVENTS.get(self.event).copied().unwrap_or_default()
+    }
+}
+
+/// The scenes, in the order of the gallery.
+pub const SCENES: &[Scene] = &[
+    Scene {
+        script: "pc1_epi",
+        group: "第1話",
+        title: "エンディング",
+        event: 9,
+    },
+    Scene {
+        script: "pc2_ai",
+        group: "第2話",
+        title: "藍",
+        event: 3,
+    },
+    Scene {
+        script: "pc2_eri",
+        group: "第2話",
+        title: "衣里",
+        event: 4,
+    },
+    Scene {
+        script: "pc2_miki",
+        group: "第2話",
+        title: "美紀",
+        event: 1,
+    },
+    Scene {
+        script: "pc2_rin",
+        group: "第2話",
+        title: "リン",
+        event: 6,
+    },
+    Scene {
+        script: "pc2_ryou",
+        group: "第2話",
+        title: "綾華",
+        event: 2,
+    },
+    Scene {
+        script: "pc2_epi",
+        group: "第2話",
+        title: "エンディング",
+        event: 10,
+    },
+    Scene {
+        script: "pc3_yumi",
+        group: "第3話",
+        title: "悠美",
+        event: 5,
+    },
+    Scene {
+        script: "pc3_miki",
+        group: "第3話",
+        title: "美紀",
+        event: 1,
+    },
+    Scene {
+        script: "pc3_mrin",
+        group: "第3話",
+        title: "リン",
+        event: 7,
+    },
+    Scene {
+        script: "pc3_ryou",
+        group: "第3話",
+        title: "綾華",
+        event: 2,
+    },
+    Scene {
+        script: "pc3_may2",
+        group: "第3話",
+        title: "マヨ",
+        event: 8,
+    },
+    Scene {
+        script: "pc3_epi",
+        group: "第3話",
+        title: "エンディング",
+        event: 11,
+    },
+    Scene {
+        script: "pc4_mido",
+        group: "第4話",
+        title: "碧",
+        event: 0,
+    },
+    Scene {
+        script: "pc4_ai",
+        group: "第4話",
+        title: "藍",
+        event: 3,
+    },
+    Scene {
+        script: "pc4_eri",
+        group: "第4話",
+        title: "衣里",
+        event: 4,
+    },
+    Scene {
+        script: "pc4_miki",
+        group: "第4話",
+        title: "美紀",
+        event: 1,
+    },
+    Scene {
+        script: "pc4_ryou",
+        group: "第4話",
+        title: "綾華",
+        event: 2,
+    },
+    Scene {
+        script: "pc4_epi",
+        group: "第4話",
+        title: "エンディング",
+        event: 12,
+    },
+    Scene {
+        script: "qp_mido",
+        group: QUIZ,
+        title: "碧",
+        event: 13,
+    },
+    Scene {
+        script: "qp_misa",
+        group: QUIZ,
+        title: "美咲",
+        event: 14,
+    },
+    Scene {
+        script: "qp_tori",
+        group: QUIZ,
+        title: "桃里",
+        event: 15,
+    },
+    Scene {
+        script: "qp_kaor",
+        group: QUIZ,
+        title: "かおり",
+        event: 16,
+    },
+    Scene {
+        script: "qp_yuka",
+        group: QUIZ,
+        title: "ゆかり",
+        event: 17,
+    },
+    Scene {
+        script: "qp_satu",
+        group: QUIZ,
+        title: "さつき",
+        event: 18,
+    },
+    Scene {
+        script: "qp_ruri",
+        group: QUIZ,
+        title: "るり香",
+        event: 19,
+    },
+    Scene {
+        script: "qp_kiri",
+        group: QUIZ,
+        title: "キリシマ隊長",
+        event: 20,
+    },
+    Scene {
+        script: "qp_epi",
+        group: QUIZ,
+        title: "エンディング",
+        event: 21,
+    },
+    Scene {
+        script: "pm0901g",
+        group: STORY,
+        title: "9月1日",
+        event: 23,
+    },
+    Scene {
+        script: "pm0916g",
+        group: STORY,
+        title: "9月16日",
+        event: 24,
+    },
+    Scene {
+        script: "pm0925ga",
+        group: STORY,
+        title: "9月25日",
+        event: 25,
+    },
+    Scene {
+        script: "pm0926ga",
+        group: STORY,
+        title: "9月26日",
+        event: 27,
+    },
+];
+
+/// The scene that replays `script` (case aside).
+pub fn scene(script: &str) -> Option<&'static Scene> {
+    SCENES
+        .iter()
+        .find(|s| s.script.eq_ignore_ascii_case(script))
+}
 
 /// The variant of [`EVENTS`] a scene with `background` and `layer` on top
 /// shows, if any (names as the scripts write them, case aside).

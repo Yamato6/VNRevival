@@ -67,6 +67,7 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
 - [x] Every ending and after-story reached headless (side-story walkthrough, every message shown)
 - [x] Interface tour (start menu, typing and quiz titles, side story, options, history, extras)
 - [x] Every engine function checked against the original program; its own history screen
+- [x] Scene replay in the extras (VNRevival's own, D21): every scene played by the tests
 - [x] Manual, developer notes and the supported games table
 
 ## Player

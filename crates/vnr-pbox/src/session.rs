@@ -68,7 +68,7 @@ use vnr_adv2::game::{DUCK_HOLD_FRAMES, fade_base, fade_frames};
 use vnr_adv2::ini::Settings;
 use vnr_adv2::movie::Movie;
 use vnr_adv2::pc;
-use vnr_adv2::system::{ChosenOptions, HeardTracks, ReadMessages};
+use vnr_adv2::system::{ChosenOptions, HeardTracks, ReadMessages, SystemData};
 use vnr_adv2::transition::{self, Effect, Transition};
 use vnr_core::midi::Song;
 use vnr_core::saves::Slots;
@@ -76,8 +76,8 @@ use vnr_core::ui::Surface;
 use vnr_core::{
     BackendError, Canvas, Color, Ducking, Font, FontChoice, FontFamily, Frame, GalleryEntry,
     GameOption, HistoryEntry, InputEvent, Key, Language, Mixer, MouseButton, Outline, Pointer,
-    SaveData, Session, SessionEvent, Settings as PlayerSettings, Sprite, Start, Stream, TextStyle,
-    Track,
+    ReplayScene, SaveData, Session, SessionEvent, Settings as PlayerSettings, Sprite, Start,
+    Stream, TextStyle, Track,
 };
 
 use crate::choice::Choice;
@@ -191,6 +191,9 @@ pub struct Play {
     root: PathBuf,
     /// Script to start instead of `start.obj` (for testing).
     entry: Option<String>,
+    /// While a scene of the extras replays, the flags as they were before
+    /// it: put back when it ends, so a replay changes nothing.
+    flags_before_replay: Option<SystemData>,
     game: Game,
     settings: Settings,
     font: Font,
@@ -296,6 +299,7 @@ impl Play {
             title,
             root: root.to_path_buf(),
             entry: entry.map(str::to_string),
+            flags_before_replay: None,
             game: {
                 let mut game = Game::new(root)?;
                 game.engine.effect_anime = effect_anime;
@@ -491,6 +495,7 @@ impl Play {
 
     fn boot(&mut self, script: Option<&str>) -> Result<(), String> {
         self.stop_all();
+        self.end_replay();
         let engine = &mut self.game.engine;
         let mut system = std::mem::take(&mut engine.system);
         let read = std::mem::take(&mut engine.read);
@@ -1234,7 +1239,34 @@ impl Play {
                 eprintln!("the game stopped: {reason}");
                 Mode::Ended(reason)
             }
+            Request::SceneEnd => {
+                self.stop_all();
+                self.end_replay();
+                self.event = Some(SessionEvent::ToMenu);
+                Mode::Paused
+            }
         }
+    }
+
+    /// Replays scene `script` of the extras ([`extras::SCENES`]), with the
+    /// flags as they are.
+    fn start_scene(&mut self, script: &str) -> Result<(), String> {
+        if extras::scene(script).is_none() {
+            return Err(format!("{script} is not a scene of the extras"));
+        }
+        let flags = self.game.engine.system.clone();
+        self.boot(Some(script))?;
+        self.game.engine.replay = true;
+        self.flags_before_replay = Some(flags);
+        Ok(())
+    }
+
+    /// Puts back the flags a replayed scene may have changed.
+    fn end_replay(&mut self) {
+        if let Some(flags) = self.flags_before_replay.take() {
+            self.game.engine.system = flags;
+        }
+        self.game.engine.replay = false;
     }
 
     /// `sys 7b` (`StartMenu`, `0x42a730`): the start menu, or with
@@ -2221,7 +2253,7 @@ impl Session for Play {
     fn start(&mut self, start: Start) -> Result<(), String> {
         let entry = self.entry.clone();
         match start {
-            Start::Scene(id) => Err(format!("{id}: this game has no scene replay")),
+            Start::Scene(id) => self.start_scene(&id),
             Start::NewGame | Start::OriginalTitle => self.boot(entry.as_deref()),
         }
     }
@@ -2499,6 +2531,29 @@ impl Session for Play {
         shot.thumbnail(self.game.engine.assets())
     }
 
+    /// VNRevival's scene replay ([`extras::SCENES`]): a scene opens once
+    /// its event picture is in the gallery.
+    fn scenes(&mut self) -> Vec<ReplayScene> {
+        let seen = &self.game.engine.pictures;
+        (extras::SCENES.iter())
+            .map(|scene| ReplayScene {
+                id: scene.script.to_string(),
+                title: scene.title.to_string(),
+                group: scene.group.to_string(),
+                unlocked: scene.shots().iter().any(|s| seen.seen(s.key())),
+            })
+            .collect()
+    }
+
+    fn scene_thumbnail(&mut self, index: usize) -> Option<Arc<Sprite>> {
+        let shots = extras::SCENES.get(index)?.shots();
+        let seen = &self.game.engine.pictures;
+        let shot = (shots.iter())
+            .find(|s| seen.seen(s.key()))
+            .or(shots.first())?;
+        shot.thumbnail(self.game.engine.assets())
+    }
+
     fn gallery_picture(&mut self, index: usize, variant: usize) -> Option<Arc<Sprite>> {
         let count = self.wallpapers().len();
         if let Some(wallpaper) = self.wallpapers().get(index).cloned() {
@@ -2558,6 +2613,41 @@ mod tests {
             Err(e) if e.to_string().contains("no Japanese font") => None,
             Err(e) => panic!("{e}"),
         }
+    }
+
+    /// Every scene of the extras replays on its own to its end, shows its
+    /// event picture and goes back to the menu, the flags as they were
+    /// (needs `PBOX_GAME_DIR`).
+    #[test]
+    fn every_scene_replays() {
+        let Some(mut play) = open() else { return };
+        let mixer = Mixer::new(CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        let flags = |p: &Play| {
+            (0..4096)
+                .map(|i| p.game.engine.system.flag(i))
+                .collect::<Vec<_>>()
+        };
+        let before = flags(&play);
+        assert!(play.start(Start::Scene("start".into())).is_err());
+        let mut n = 0;
+        for (i, scene) in extras::SCENES.iter().enumerate() {
+            play.game.engine.pictures = SeenPictures::default();
+            assert!(!play.scenes()[i].unlocked, "{}", scene.script);
+            play.start(Start::Scene(scene.script.into())).unwrap();
+            assert!(play.game.engine.replay && !play.game.engine.saves_allowed());
+            play.game.engine.skipping = true;
+            let ended = |p: &Play| !p.game.engine.replay;
+            n = play_until(&mut play, &mixer, &mut canvas, n, 60_000, (400, 280), ended);
+            assert!(matches!(play.mode, Mode::Paused), "{}", scene.script);
+            // Its own picture was shown, which opens it.
+            assert!(play.scenes()[i].unlocked, "{}", scene.script);
+            assert!(play.scene_thumbnail(i).is_some(), "{}", scene.script);
+            assert_eq!(flags(&play), before, "{}", scene.script);
+        }
+        // A new game after a replay plays as usual.
+        play.start(Start::NewGame).unwrap();
+        assert!(!play.game.engine.replay && play.flags_before_replay.is_none());
     }
 
     /// The library card shows the lit title (needs `PBOX_GAME_DIR`).

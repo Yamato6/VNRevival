@@ -887,7 +887,7 @@ mod tests {
 
     /// Goes through the interface with ぷれじゃ〜ボックス: the start menu,
     /// the typing game's and the quiz's menus, the side story with the
-    /// game's options and the history, and the extras (needs
+    /// game's options and the history, and the extras with the scenes (needs
     /// `PBOX_GAME_DIR`; screenshots go to `$VNR_SHOT_DIR` as `pbox-*.png`).
     #[test]
     fn pbox_interface_tour() {
@@ -1023,15 +1023,22 @@ mod tests {
         assert!(!shell.session().own_screen(), "history did not close");
         assert!(shell.in_game());
 
-        // The extras: the gallery and the music room.
+        // The extras: the gallery, the music room and the scenes.
         to_main_menu(&mut shell);
         for (name, x, y) in [("gallery", 600, 390), ("viewer", 150, 250)] {
             let canvas = vnr_core::run_headless(&mut shell, &mixer, 2, &[(0, click(x, y))]);
             shoot(&canvas, name);
         }
         vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::Escape))]);
-        let canvas = vnr_core::run_headless(&mut shell, &mixer, 2, &[(0, click(350, 160))]);
-        shoot(&canvas, "music");
+        for (name, x) in [("music", 350), ("scenes", 520)] {
+            let canvas = vnr_core::run_headless(&mut shell, &mixer, 2, &[(0, click(x, 160))]);
+            shoot(&canvas, name);
+        }
+        // Replay the first scene; Escape leaves it.
+        let canvas = vnr_core::run_headless(&mut shell, &mixer, 300, &[(0, click(150, 250))]);
+        assert!(shell.in_game());
+        shoot(&canvas, "replay");
+        vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::Escape))]);
         let _ = std::fs::remove_dir_all(scratch);
     }
 }

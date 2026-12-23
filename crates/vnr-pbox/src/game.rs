@@ -330,6 +330,8 @@ pub enum Request {
     Quit,
     /// The script stopped (an error, or it ran off its end).
     Ended(String),
+    /// A replayed scene went on to another script.
+    SceneEnd,
 }
 
 /// The quiz's battle voices (`0x474000`, `0x436740`): category, kind
@@ -876,6 +878,10 @@ pub struct Engine {
     /// Gallery pictures seen in any playthrough: VNRevival's own record
     /// (D19).
     pub pictures: SeenPictures,
+    /// A scene of the extras replays ([`crate::extras::SCENES`]): the
+    /// next `sys 10` ends it, the flags are not written and nothing can be
+    /// saved.
+    pub replay: bool,
     /// Names of the scripts loaded, by id, for the read marks.
     pub(crate) script_names: BTreeMap<u16, String>,
     /// Auto mode of the rounds (`sys 9d`, `SetAutoAdvance` `0x40aa90`).
@@ -932,6 +938,7 @@ impl Engine {
             chosen: ChosenOptions::default(),
             heard: HeardTracks::default(),
             pictures: SeenPictures::default(),
+            replay: false,
             script_names: BTreeMap::new(),
             auto_advance: 0,
             names: Names::default(),
@@ -1011,6 +1018,9 @@ impl Engine {
     /// Writes the flags, as the original does at the start of `sys 54`,
     /// `96` and `d5` (`0x431160`).
     fn store_system(&mut self) {
+        if self.replay {
+            return;
+        }
         if let Err(e) = self.system.store() {
             eprintln!("could not save the system data: {e}");
         }
@@ -1170,6 +1180,9 @@ impl Engine {
     }
 
     fn goto(&mut self, vm: &mut Machine, name: &str) -> Control {
+        if self.replay {
+            return self.ask(Request::SceneEnd, Vec::new());
+        }
         match self.assets.script(name) {
             Ok(script) => {
                 self.loaded(script.id, name);
@@ -1349,7 +1362,7 @@ impl Engine {
     /// Whether the player may save or load (`0x437c80`): not in the
     /// menus and minigames (save mode 1).
     pub fn saves_allowed(&self) -> bool {
-        self.history_mode != 1
+        self.history_mode != 1 && !self.replay
     }
 
     /// Scene, sound and text functions: they change what is seen or

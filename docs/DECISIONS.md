@@ -131,3 +131,12 @@ game is shown as written and typed letter by letter through the letters
 lesson's table (an accented letter as its base letter, characters with no
 key shown but not typed); `<shown:かな>` ruby is still typed as its
 reading. The original has no such words: this is VNRevival's own rule.
+
+**D21. Pleasure Box's scene list is VNRevival's, one scene per script.**
+The original has no scene replay. A scene is a script that shows an event
+picture (`usr 89`), played from its start with the flags as they are and
+ended by its first `sys 10`; the scripts need no state set first (each
+reaches its picture on its own, checked by a test). A scene opens once its
+picture is in the gallery, so the two fill in together. A replay must not
+change the player's progress: the flags are put back when it ends, the
+flags are not written during it and it cannot be saved.

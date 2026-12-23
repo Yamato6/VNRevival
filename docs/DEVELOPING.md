@@ -687,6 +687,14 @@ and the music table `sys 70` plays from, recorded as VNRevival plays
 them (D19). The desktop wallpaper `sys 1c` would install is only added
 to the gallery.
 
+The scene list is VNRevival's too (D21, `extras::SCENES`): the 32
+scripts that show an event picture (`usr 89`), each played from its
+start with the flags as they are, until its first `sys 10` (the next
+script), which goes back to the extras. A scene opens once any variant
+of its picture is in the gallery. While it replays nothing can be
+saved, `sys 54`, `96` and `d5` write no flags, and the flags are put
+back as they were when it ends.
+
 The known differences are deliberate or not yet settled:
 
 - VNRevival's own save format. The original's save slots
@@ -731,7 +739,9 @@ on with a continue) and of the quiz (in eight orders, and a game over),
 takes the lessons, opens every after-story mask, the staff room, the
 extras guide with both screen modes and the greetings at four hours of
 the day, and then checks that every message the scripts can show was
-shown, except the few no path reaches. The session's tests check the
+shown, except the few no path reaches. `every_scene_replays` plays each
+scene of the extras to its end and checks that it shows its picture and
+leaves the flags as they were. The session's tests check the
 screens, windows, transitions, saves, translations and history, and
 `pbox_interface_tour` (in `vnrevival`) shoots the interface.
 

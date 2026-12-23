@@ -536,7 +536,12 @@ have read (`SAVE\SAVERD99.SAV`) and picked at choices
 (`SAVE\SAVESW99.SAV`). The original has no gallery or music room of
 its own: VNRevival's gallery holds the wallpapers of its `OMAKE`
 folder and the event pictures of its stories, and the music room its
-tracks, as you see and hear them in VNRevival. It has no scene replay.
+tracks, as you see and hear them in VNRevival. VNRevival adds a scene
+list as well: each episode of ピュアチャッター, each opponent of
+クイズDEぽんぽん and each day of the side story that shows an event
+picture, played from its start until the game goes on to the next
+part. A scene opens once its picture is in the gallery, and replaying
+it changes nothing in your progress.
 Your wallpaper is never changed.
 
 Large PonPon also remembers how many times you have finished the game:
