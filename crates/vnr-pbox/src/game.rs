@@ -64,7 +64,7 @@ use std::path::Path;
 use chrono::Timelike;
 use vnr_adv2::assets::Assets;
 use vnr_adv2::character::CharacterState;
-use vnr_adv2::system::{ChosenOptions, HeardTracks, ReadMessages};
+use vnr_adv2::system::{ChosenOptions, HeardTracks, ReadMessages, SystemData};
 use vnr_adv2::vm::{Control, Host, Kind, Machine, Status, Value};
 use vnr_core::BackendError;
 
@@ -83,8 +83,6 @@ pub const START: &str = "start.obj";
 
 /// Game variables cleared by `sys 11` (`0x4038e0` clears `0x4000` words).
 const GAME_VARIABLES_END: u16 = 0x4000;
-/// Number of flags behind the engine variables.
-const FLAGS: usize = 0x1000;
 /// Instructions run per [`Game::run`] call before giving up.
 const STEP_BUDGET: usize = 1_000_000;
 /// Most questions the quiz table holds (`AddQuizQuestion`).
@@ -775,7 +773,9 @@ pub struct MinigameOptions {
 /// The engine side of the machine.
 pub struct Engine {
     assets: Assets,
-    flags: Vec<i32>,
+    /// The 4096 flags behind the engine variables, kept across
+    /// playthroughs (see [`crate::global`]).
+    pub system: SystemData,
     /// Per-character switches of the settings (`0x015697be`, one word
     /// per character), which pick picture variants.
     pub characters: [i32; 0x2e],
@@ -847,7 +847,7 @@ impl Engine {
     pub fn new(assets: Assets) -> Self {
         Self {
             assets,
-            flags: vec![0; FLAGS],
+            system: SystemData::default(),
             characters: [0; 0x2e],
             options: MinigameOptions::default(),
             hour: None,
@@ -887,7 +887,7 @@ impl Engine {
 
     /// Engine variable `id` as `GetFlag` (`0x4171a0`) computes it.
     pub fn flag(&self, id: u16) -> i32 {
-        let stored = |i: usize| self.flags.get(i).copied().unwrap_or(0);
+        let stored = |i: usize| self.system.flag(i);
         match id {
             // Which ending of the side story was seen.
             0x00 => {
@@ -941,6 +941,14 @@ impl Engine {
 
     fn update_skipping(&mut self) {
         self.skipping = self.skip_held && (self.on_read || self.skip_unread);
+    }
+
+    /// Writes the flags, as the original does at the start of `sys 54`,
+    /// `96` and `d5` (`0x431160`).
+    fn store_system(&mut self) {
+        if let Err(e) = self.system.store() {
+            eprintln!("could not save the system data: {e}");
+        }
     }
 
     /// Records that script `id` runs under `name` (lowercase, with
@@ -1391,6 +1399,7 @@ impl Host for Engine {
             // Screens that answer into one variable, reading its value or
             // the last number.
             0xd5 => {
+                self.store_system();
                 let how = args.last_number();
                 return self.screen(Screen::Title { how }, one(var));
             }
@@ -1404,6 +1413,7 @@ impl Host for Engine {
                 return self.screen(screen, one(var));
             }
             0x54 => {
+                self.store_system();
                 let fade = args.last_number();
                 return self.screen(Screen::QuizTitle { fade }, one(var));
             }
@@ -1431,6 +1441,7 @@ impl Host for Engine {
                 return self.screen(Screen::TypingOptions { value }, Vec::new());
             }
             0x96 => {
+                self.store_system();
                 let screen = Screen::PcMenu {
                     first: args.number(0),
                     set: args.number(1),
@@ -1629,9 +1640,7 @@ impl Host for Engine {
     }
 
     fn set_engine_variable(&mut self, id: u16, value: i32) {
-        if let Some(flag) = self.flags.get_mut(usize::from(id)) {
-            *flag = value;
-        }
+        self.system.set_flag(usize::from(id), value);
     }
 }
 

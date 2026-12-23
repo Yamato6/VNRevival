@@ -59,9 +59,10 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
 - [x] The message windows of the ten styles: their pictures and buttons, text paged as the original
   does (ruby markup, kinsoku), the click-wait mark
 - [x] The choice windows and the transitions (patterned wipes, the quiz's mosaic cross-fade)
-- [ ] Quiz, typing game, menus and the other screens of the game
+- [x] Quiz, typing game, menus and the other screens of the game; music room and gallery in the extras
 - [ ] Quiz round: compare the question colour on the white bubble and long answers with the original
-- [ ] Flag and record files, translations
+- [x] Flags and records kept across playthroughs, imported from the original's `SAVE` folder
+- [ ] Saves, translations
 - [ ] Walkthrough and interface tour
 
 ## Player

@@ -78,6 +78,7 @@ use vnr_core::{
 use crate::choice::Choice;
 use crate::extras::{self, SeenPictures, Wallpaper};
 use crate::game::{Game, Pause, Request, Screen};
+use crate::global::{self, Original};
 use crate::options::GameOptions;
 use crate::roll::{self, Cue, Roll};
 use crate::sanm::SanmPlayer;
@@ -304,18 +305,30 @@ impl Play {
         })
     }
 
-    /// Sets the folder of the game's own data: the messages read
-    /// (`read.json`), the options picked at choices (`chosen.json`,
-    /// first imported from the original's `SAVE/SAVESW99.SAV`), the
-    /// music heard (`music.json`), the gallery pictures seen
-    /// (`pictures.json`) and its options (`options.json`).
+    /// Sets the folder of the game's own data: the flags kept across
+    /// playthroughs (`system.sav`), the messages read (`read.json`) and
+    /// the options picked at choices (`chosen.json`), each first imported
+    /// from the original's `SAVE` folder (see [`global`]), the music
+    /// heard (`music.json`), the gallery pictures seen (`pictures.json`)
+    /// and its options (`options.json`).
     pub fn set_data_dir(&mut self, dir: Option<PathBuf>) {
         self.data_dir = dir;
         if let Some(dir) = &self.data_dir {
-            self.game.engine.read = ReadMessages::open(dir.join("read.json"));
-            let original = vnr_core::resolve_ci(&self.root, "SAVE/SAVESW99.SAV");
-            self.game.engine.chosen =
-                ChosenOptions::open(dir.join("chosen.json"), original.as_deref());
+            let original = Original::new(&self.root);
+            let engine = &mut self.game.engine;
+            engine.system = global::open_flags(dir.join("system.sav"), &original);
+            let read = dir.join("read.json");
+            let fresh = !read.exists();
+            engine.read = ReadMessages::open(read);
+            if fresh
+                && let Some(file) = original.read()
+                && let Some(scripts) = vnr_core::resolve_ci(&self.root, "PACK/SCRIPT.DAT")
+                && let Err(e) = global::import_read(&mut engine.read, &file, &scripts)
+            {
+                eprintln!("could not import the messages read: {e}");
+            }
+            engine.chosen =
+                ChosenOptions::open(dir.join("chosen.json"), original.switches().as_deref());
             self.game.engine.heard = HeardTracks::open(dir.join("music.json"));
             self.game.engine.pictures = SeenPictures::open(dir.join("pictures.json"));
             self.options = GameOptions::load(dir);
@@ -339,11 +352,14 @@ impl Play {
     fn boot(&mut self, script: Option<&str>) -> Result<(), String> {
         self.stop_all();
         let engine = &mut self.game.engine;
+        let mut system = std::mem::take(&mut engine.system);
         let read = std::mem::take(&mut engine.read);
         let chosen = std::mem::take(&mut engine.chosen);
         let heard = std::mem::take(&mut engine.heard);
         let pictures = std::mem::take(&mut engine.pictures);
         self.game = Game::new(&self.root).map_err(|e| e.to_string())?;
+        global::start_up(&mut system);
+        self.game.engine.system = system;
         self.game.engine.read = read;
         self.game.engine.chosen = chosen;
         self.game.engine.heard = heard;
@@ -2237,6 +2253,9 @@ mod tests {
         };
         let data = std::env::temp_dir().join(format!("vnr-pbox-read-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
+        // No import of the original's records: only this test's reading.
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("read.json"), "{}").unwrap();
         let mixer = Mixer::new(CHANNELS);
         let mut canvas = Canvas::new(WIDTH, HEIGHT);
         let messages = |p: &Play| p.game.engine.history.len();
@@ -2273,6 +2292,70 @@ mod tests {
             "{:?}",
             play.mode
         );
+        drop(play);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// A new save folder starts from the original's `SAVE` folder, which
+    /// stays as it was, and the flags are written back when the PC menu
+    /// opens (`sys 96`) (needs `PBOX_GAME_DIR`).
+    #[test]
+    fn imports_the_original_state() {
+        use overflow_adv2::save::{self, Flags};
+        let Some(dir) = std::env::var_os("PBOX_GAME_DIR") else {
+            eprintln!("PBOX_GAME_DIR not set, skipping");
+            return;
+        };
+        let root = Path::new(&dir);
+        let original = Original::new(root);
+        let Some(flags_file) = original.flags() else {
+            eprintln!("no SAVE/SAVEFL99.SAV, skipping");
+            return;
+        };
+        let Ok(mut play) = Play::new(root, String::new(), Some("pchat"), None) else {
+            eprintln!("no font, skipping");
+            return;
+        };
+        let read = |path: &Path| std::fs::read(path).unwrap();
+        let before = read(&flags_file);
+        let data = std::env::temp_dir().join(format!("vnr-pbox-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        play.set_data_dir(Some(data.clone()));
+
+        let flags = Flags::parse(&before).unwrap();
+        let engine = &play.game.engine;
+        for (slot, value) in flags.nonzero() {
+            let expected = if slot == 0x24 { 0 } else { value as i32 };
+            assert_eq!(engine.system.flag(slot), expected, "flag {slot:#x}");
+        }
+        assert_eq!(engine.system.flag(save::SCENE_BASE), 1);
+        if let Some(file) = original.read() {
+            let scripts = vnr_core::resolve_ci(root, "PACK/SCRIPT.DAT").unwrap();
+            let names = global::script_names(&scripts).unwrap();
+            let records = save::parse_read(&read(&file)).unwrap();
+            for r in &records {
+                let name = &names[&r.script];
+                assert!(engine.read.is_read(name, r.string), "{name} {}", r.string);
+            }
+            eprintln!("{} read records imported", records.len());
+        }
+        if let Some(file) = original.switches() {
+            for r in save::parse_switch(&read(&file)).unwrap() {
+                assert!(engine.chosen.contains((r.script, r.string)));
+            }
+        }
+
+        play.start(Start::NewGame).unwrap();
+        let mixer = Mixer::new(CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        let pc = |p: &Play| matches!(&p.mode, Mode::Screen(s) if matches!(s.kind, Kinds::Pc(_)));
+        play_until(&mut play, &mixer, &mut canvas, 0, 3000, (0, 0), pc);
+        let stored = Flags::parse(&read(&data.join("system.sav"))).unwrap();
+        for (slot, value) in flags.nonzero() {
+            let expected = if slot == 0x24 { 0 } else { value };
+            assert_eq!(stored.get(slot), Some(expected), "flag {slot:#x}");
+        }
+        assert_eq!(read(&flags_file), before);
         drop(play);
         let _ = std::fs::remove_dir_all(&data);
     }
