@@ -2135,6 +2135,7 @@ impl Session for Play {
     fn apply(&mut self, settings: &PlayerSettings) {
         self.player = settings.clone();
         self.game.engine.skip_unread = settings.skip_unread;
+        self.game.engine.full_screen = settings.fullscreen;
         self.apply_volumes();
         if let Some(movie) = &mut self.movie {
             movie.set_clean(settings.clean_movies);
@@ -2290,6 +2291,23 @@ mod tests {
             Ok(play) => Some(play),
             Err(e) if e.to_string().contains("no Japanese font") => None,
             Err(e) => panic!("{e}"),
+        }
+    }
+
+    /// The player's full-screen setting is the script's variable 0x15
+    /// (needs `PBOX_GAME_DIR`).
+    #[test]
+    fn full_screen_follows_the_setting() {
+        let Some(mut play) = open() else {
+            eprintln!("PBOX_GAME_DIR not set, skipping");
+            return;
+        };
+        for on in [true, false] {
+            play.apply(&PlayerSettings {
+                fullscreen: on,
+                ..PlayerSettings::default()
+            });
+            assert_eq!(play.game.engine.full_screen, on);
         }
     }
 

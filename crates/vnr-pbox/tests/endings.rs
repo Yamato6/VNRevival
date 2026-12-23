@@ -331,7 +331,7 @@ impl Driver {
                 )
             }
             &Visit::Extras { full_screen } => {
-                self.game.engine.wallpaper_setup = i32::from(full_screen);
+                self.game.engine.full_screen = full_screen;
                 self.game.answer(&[EXTRAS]);
                 self.until_start(|_, _| None, |_| 1)
             }

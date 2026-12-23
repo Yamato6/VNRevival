@@ -811,8 +811,10 @@ pub struct Engine {
     pub hour: Option<u32>,
     /// The input that cut the last transition short (variable `0x02`).
     pub transition_input: i32,
-    /// Settings option read as variable `0x15` (`0x153d42a`).
-    pub wallpaper_setup: i32,
+    /// The window fills the screen (`0x153d42a`, variable `0x15`): set
+    /// by the window's creation (`0x421880`) and its mode switch
+    /// (`0x412710`); the extras guide's wallpaper advice reads it.
+    pub full_screen: bool,
     pub quiz: Quiz,
     pub typing: Typing,
     pub(crate) speaker: (i32, String),
@@ -891,7 +893,7 @@ impl Engine {
             options: MinigameOptions::default(),
             hour: None,
             transition_input: 0,
-            wallpaper_setup: 0,
+            full_screen: false,
             quiz: Quiz::default(),
             typing: Typing::default(),
             speaker: (0, String::new()),
@@ -958,7 +960,7 @@ impl Engine {
                 18..=23 => 3,
                 _ => 0,
             },
-            0x15 => self.wallpaper_setup,
+            0x15 => i32::from(self.full_screen),
             0x16..=0x19 => self.characters[usize::from(id) - 0x16 + 5],
             0x1a..=0x22 => self.characters[usize::from(id) - 0x1a + 10],
             0x23 => self.characters[20],
