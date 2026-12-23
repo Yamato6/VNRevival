@@ -39,7 +39,8 @@
 //! | `40`, `41`, `79` | `0x433910`, `0x4338e0`, `0x430ee0` | the staged scene goes on screen, with a transition ([`Pause::Transition`]) or at once; `79` drives the oden-stall scene ([`stage::Sanm`]) |
 //! | `60`, `63`, `64`, `70`, `73`, `74`, `80`, `83`, `89` | `0x433a20` … `0x433d50` | [`Audio`] cues ([`Engine::take_audio`]); skipping stops the effect or voice instead |
 //! | `03`, `04`, `05`, `12`, `18`, `19` | | window off, history line, speaker, date, clear the history, chapter |
-//! | `13`, `14`, `1c`, `32`, `a1`, `b1`, `c1` | | not kept yet (restore points, wallpaper, shortcuts, logs this game never fills) |
+//! | `1c` | `0x430af0` | opens the wallpaper the original installs in the gallery ([`extras::INSTALLED_WALLPAPER`], [`Engine::pictures`]); nothing is copied |
+//! | `13`, `14`, `32`, `a1`, `b1`, `c1` | | not kept yet (restore points, shortcuts, logs this game never fills) |
 //!
 //! The other registered numbers (`02`, `08`, `16`, `22`, `23`, `61`,
 //! `62`, `84`, `88`, `99`, `a0`, `a2`–`a4`, `b0`, `b2`, `b3`, `c0`, `c2`,
@@ -67,6 +68,7 @@ use vnr_adv2::system::{ChosenOptions, HeardTracks, ReadMessages};
 use vnr_adv2::vm::{Control, Host, Kind, Machine, Status, Value};
 use vnr_core::BackendError;
 
+use crate::extras::{self, SeenPictures};
 use crate::names::Names;
 use crate::screens::typing_round::Record;
 use crate::screens::typing_tables::REMARKS;
@@ -811,6 +813,9 @@ pub struct Engine {
     /// Music tracks played in any playthrough, by their `sys 70`
     /// number: VNRevival's own record for its music room (D19).
     pub heard: HeardTracks,
+    /// Gallery pictures seen in any playthrough: VNRevival's own record
+    /// (D19).
+    pub pictures: SeenPictures,
     /// Names of the scripts loaded, by id, for the read marks.
     script_names: BTreeMap<u16, String>,
     pub auto_advance: i32,
@@ -861,6 +866,7 @@ impl Engine {
             read: ReadMessages::default(),
             chosen: ChosenOptions::default(),
             heard: HeardTracks::default(),
+            pictures: SeenPictures::default(),
             script_names: BTreeMap::new(),
             auto_advance: 0,
             names: Names::default(),
@@ -1201,6 +1207,11 @@ impl Engine {
             0x19 => self.chapter = self.names.expand(&args.text(0)),
             0x15 => eprintln!("note from the script: {}", args.text(0)),
             0x18 => self.history.clear(),
+            0x1c => {
+                if let Err(e) = self.pictures.see(extras::INSTALLED_WALLPAPER) {
+                    eprintln!("could not save the pictures seen: {e}");
+                }
+            }
             0x1b => {
                 self.on_read = false;
                 self.update_skipping();

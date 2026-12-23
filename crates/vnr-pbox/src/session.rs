@@ -70,12 +70,13 @@ use vnr_core::midi::Song;
 use vnr_core::saves::Slots;
 use vnr_core::ui::Surface;
 use vnr_core::{
-    BackendError, Canvas, Color, Ducking, Font, FontChoice, FontFamily, Frame, GameOption,
-    HistoryEntry, InputEvent, Key, Language, Mixer, MouseButton, Outline, SaveData, Session,
-    SessionEvent, Settings as PlayerSettings, Sprite, Start, Stream, TextStyle, Track,
+    BackendError, Canvas, Color, Ducking, Font, FontChoice, FontFamily, Frame, GalleryEntry,
+    GameOption, HistoryEntry, InputEvent, Key, Language, Mixer, MouseButton, Outline, SaveData,
+    Session, SessionEvent, Settings as PlayerSettings, Sprite, Start, Stream, TextStyle, Track,
 };
 
 use crate::choice::Choice;
+use crate::extras::{self, SeenPictures, Wallpaper};
 use crate::game::{Game, Pause, Request, Screen};
 use crate::options::GameOptions;
 use crate::roll::{self, Cue, Roll};
@@ -194,6 +195,8 @@ pub struct Play {
     music: Option<(String, Option<String>, bool)>,
     /// The tracks of the music room, once looked up.
     music_room: Option<Vec<RoomTrack>>,
+    /// The gallery's wallpapers, once looked up.
+    wallpapers: Option<Vec<Wallpaper>>,
     roll: Option<Roll>,
     /// The folder of the game's own data.
     data_dir: Option<PathBuf>,
@@ -281,6 +284,7 @@ impl Play {
             options: GameOptions::default(),
             music: None,
             music_room: None,
+            wallpapers: None,
             roll: None,
             data_dir: None,
             movie: None,
@@ -303,7 +307,8 @@ impl Play {
     /// Sets the folder of the game's own data: the messages read
     /// (`read.json`), the options picked at choices (`chosen.json`,
     /// first imported from the original's `SAVE/SAVESW99.SAV`), the
-    /// music heard (`music.json`) and its options (`options.json`).
+    /// music heard (`music.json`), the gallery pictures seen
+    /// (`pictures.json`) and its options (`options.json`).
     pub fn set_data_dir(&mut self, dir: Option<PathBuf>) {
         self.data_dir = dir;
         if let Some(dir) = &self.data_dir {
@@ -312,6 +317,7 @@ impl Play {
             self.game.engine.chosen =
                 ChosenOptions::open(dir.join("chosen.json"), original.as_deref());
             self.game.engine.heard = HeardTracks::open(dir.join("music.json"));
+            self.game.engine.pictures = SeenPictures::open(dir.join("pictures.json"));
             self.options = GameOptions::load(dir);
         }
     }
@@ -336,10 +342,12 @@ impl Play {
         let read = std::mem::take(&mut engine.read);
         let chosen = std::mem::take(&mut engine.chosen);
         let heard = std::mem::take(&mut engine.heard);
+        let pictures = std::mem::take(&mut engine.pictures);
         self.game = Game::new(&self.root).map_err(|e| e.to_string())?;
         self.game.engine.read = read;
         self.game.engine.chosen = chosen;
         self.game.engine.heard = heard;
+        self.game.engine.pictures = pictures;
         self.game.engine.effect_anime = self.settings.int("EffectAnime") != Some(0);
         self.game.engine.skip_unread = self.player.skip_unread;
         if let Some(script) = script {
@@ -471,6 +479,14 @@ impl Play {
             .map_err(|e| eprintln!("{file}: {e}"))
             .ok()?;
         vnr_core::midi::stream(Arc::new(song), looping)
+    }
+
+    /// The gallery's wallpapers.
+    fn wallpapers(&mut self) -> &[Wallpaper] {
+        let assets = self.game.engine.assets();
+        let root = &self.root;
+        self.wallpapers
+            .get_or_insert_with(|| extras::wallpapers(root, assets))
     }
 
     /// The music room's tracks: the entries of [`TRACKS`] the sound pack
@@ -1969,6 +1985,30 @@ impl Session for Play {
         if self.overlay && self.movie.is_none() {
             self.draw_text(surface);
         }
+    }
+
+    /// The gallery: the wallpapers (see [`extras`]), each one picture.
+    fn gallery(&mut self) -> Vec<GalleryEntry> {
+        self.wallpapers();
+        let (wallpapers, seen) = (&self.wallpapers, &self.game.engine.pictures);
+        (wallpapers.iter().flatten())
+            .map(|w| GalleryEntry {
+                variants: vec![w.open(seen)],
+            })
+            .collect()
+    }
+
+    fn gallery_thumbnail(&mut self, index: usize) -> Option<Arc<Sprite>> {
+        let wallpaper = self.wallpapers().get(index)?.clone();
+        wallpaper.thumbnail(self.game.engine.assets())
+    }
+
+    fn gallery_picture(&mut self, index: usize, variant: usize) -> Option<Arc<Sprite>> {
+        if variant != 0 {
+            return None;
+        }
+        let wallpaper = self.wallpapers().get(index)?.clone();
+        wallpaper.picture(self.game.engine.assets())
     }
 
     /// The music room: the tracks of the table `sys 70` plays from that
@@ -3645,6 +3685,43 @@ mod tests {
         play.start(Start::NewGame).unwrap();
         assert!(play.tracks()[index].heard, "{name} after a new game");
         assert!(HeardTracks::open(data.join("music.json")).heard(entry as i32));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// The gallery holds the extras' wallpapers, open, and the one the
+    /// ending installs, locked until `sys 1c` (needs `PBOX_GAME_DIR`).
+    #[test]
+    fn the_gallery_holds_the_wallpapers() {
+        use vnr_adv2::vm::{Host, Machine};
+        let Some(mut play) = open() else {
+            eprintln!("PBOX_GAME_DIR not set or no font, skipping");
+            return;
+        };
+        let data = std::env::temp_dir().join(format!("vnr-pbox-gallery-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        play.set_data_dir(Some(data.clone()));
+        let names: Vec<String> = play.wallpapers().iter().map(|w| w.name.clone()).collect();
+        assert_eq!(names.len(), 26, "{names:?}");
+        assert_eq!(
+            (names[0].as_str(), names[16].as_str(), names[25].as_str()),
+            ("PB01_800", extras::INSTALLED_WALLPAPER, "tyuuou_800")
+        );
+        let gallery = play.gallery();
+        let locked: Vec<usize> = (0..gallery.len()).filter(|&i| !gallery[i].seen()).collect();
+        assert_eq!(locked, [16]);
+        for i in [0, 16, 25] {
+            let picture = play.gallery_picture(i, 0).unwrap();
+            assert_eq!((picture.width, picture.height), (800, 600), "{}", names[i]);
+            let thumb = play.gallery_thumbnail(i).unwrap();
+            assert_eq!((thumb.width, thumb.height), (200, 150));
+        }
+        assert!(play.gallery_picture(0, 1).is_none());
+        // The ending's `sys 1c` opens it, for good.
+        play.game().engine.sys(&mut Machine::new(), 0x1c, &[]);
+        assert!(play.gallery().iter().all(GalleryEntry::seen));
+        play.start(Start::NewGame).unwrap();
+        assert!(play.gallery()[16].seen());
+        assert!(SeenPictures::open(data.join("pictures.json")).seen(extras::INSTALLED_WALLPAPER));
         let _ = std::fs::remove_dir_all(&data);
     }
 

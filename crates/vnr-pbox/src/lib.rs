@@ -8,6 +8,7 @@
 //! documents the build 201 layout.
 
 pub mod choice;
+pub mod extras;
 pub mod game;
 pub mod names;
 pub mod options;
