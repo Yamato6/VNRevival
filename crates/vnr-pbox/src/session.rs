@@ -50,8 +50,10 @@
 //! * **Start menus** (`sys 7b`): the game's pictures, with its hit maps,
 //!   keys and sounds ([`crate::screens`]).
 //!
-//! The other screens of the game's own (the minigames) come later; until
-//! then their menus are lists, and the minigame rounds are won at once.
+//! * **Minigames**: the quiz and the typing game, their menus, rounds
+//!   and VS screens ([`crate::screens`]); a typing word takes every key
+//!   (D18). The typing game's score sheets come later and go by
+//!   meanwhile.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -86,6 +88,8 @@ use crate::screens::staff::StaffMenu;
 use crate::screens::switches::SwitchMenu;
 use crate::screens::typing::{self, TypingScreen};
 use crate::screens::typing_options;
+use crate::screens::typing_round::{self, TypingRound};
+use crate::screens::typing_word::WordScreen;
 use crate::screens::{self, Kinds, OwnScreen, PictureMenu};
 use crate::stage::{Audio, Label, Popup, PopupPlay, Scene};
 use crate::window::{Button, Geometry, Look, Message, Piece, Skin, State};
@@ -959,6 +963,17 @@ impl Play {
                 let screen = OwnScreen::held(Kinds::Typing(screen), hold);
                 self.open_screen(screen, old, transition)
             }
+            Request::Screen {
+                screen: Screen::TypingRound(word),
+                ..
+            } => {
+                // Over the screen as it is (`0x40b8d0`), no transition;
+                // auto mode is the script's (`sys 9d`).
+                let mut round = TypingRound::new(word);
+                round.auto = self.game.engine.auto_advance != 0;
+                let word = WordScreen::new(self.game.engine.assets(), round);
+                self.open_screen(OwnScreen::new(Kinds::Word(Box::new(word))), old, None)
+            }
             Request::Screen { screen, .. } => {
                 self.game.answer(&stand_in(&screen));
                 Mode::Running
@@ -995,6 +1010,11 @@ impl Play {
             (PictureMenu::greeting(assets), None)
         };
         self.open_screen(OwnScreen::new(Kinds::Menu(menu)), old, transition)
+    }
+
+    /// Whether a word of the typing game is on screen.
+    fn typing_round(&self) -> bool {
+        matches!(&self.mode, Mode::Screen(s) if matches!(s.kind, Kinds::Word(_)))
     }
 
     /// One of the quiz's menus; `first` is its first showing.
@@ -1098,7 +1118,13 @@ impl Play {
         let mut side: i32 = 0;
         let mut cancel = false;
         let mut number = None;
+        // The typing game's key queue (`0x4202f0`).
+        let typing = self.typing_round();
+        let mut keys = Vec::new();
         for event in frame.input {
+            if typing {
+                keys.extend(queued_keys(event));
+            }
             match *event {
                 InputEvent::Wheel(steps) => wheel += steps,
                 InputEvent::MouseMove { x, y } => pointer = Some((x, y)),
@@ -1127,7 +1153,7 @@ impl Play {
                 InputEvent::MouseDown {
                     button: MouseButton::Middle,
                     ..
-                } => self.hidden = !self.hidden,
+                } if !typing => self.hidden = !self.hidden,
                 InputEvent::KeyDown(Key::Enter | Key::Space) => advance = true,
                 InputEvent::KeyDown(Key::Control) => self.game.engine.hold_skip(true),
                 InputEvent::KeyUp(Key::Control) => self.game.engine.hold_skip(false),
@@ -1229,6 +1255,9 @@ impl Play {
             Mode::Screen(screen) => {
                 screen.hear(heard.0, heard.1);
                 cues = screen.tick(frame.number * 1000 / u64::from(vnr_core::FPS));
+                for &key in &keys {
+                    cues.extend(screen.key(key));
+                }
                 if !screen.busy() {
                     if let Some((x, y)) = pointer {
                         cues.extend(screen.point(x, y));
@@ -1342,6 +1371,14 @@ impl Play {
                 screens::Cue::Fade(transition) => fade = Some(transition),
                 screens::Cue::Answer(value) => answer = Some(vec![value]),
                 screens::Cue::Voice(kind) => voices.push(kind),
+                screens::Cue::WordVoice => {
+                    if let Mode::Screen(screen) = &self.mode
+                        && let Kinds::Word(w) = &screen.kind
+                    {
+                        let voice = w.round.word().voice.clone();
+                        self.play_voice(&voice);
+                    }
+                }
                 screens::Cue::Music(track) => {
                     self.game.engine.play_music(track, false);
                     self.play_cues();
@@ -1353,16 +1390,37 @@ impl Play {
             self.play_sound(sound);
         }
         // The quiz's opponent: a voice is picked whether or not it plays.
+        // The typing game's remarks are picked only when said
+        // (`0x40cd80` is called under the voice switch).
         for kind in voices {
-            if let Mode::Screen(screen) = &self.mode
-                && let Kinds::Round(r) = &screen.kind
-            {
-                let (category, voiced) = (r.round().category, r.round().voiced);
-                let voice = self.game.engine.quiz.voice(category, kind);
-                if let Some(voice) = voice.filter(|_| voiced) {
-                    self.play_voice(voice);
+            let Mode::Screen(screen) = &self.mode else {
+                continue;
+            };
+            let engine = &mut self.game.engine;
+            let voice = match &screen.kind {
+                Kinds::Round(r) => {
+                    let (category, voiced) = (r.round().category, r.round().voiced);
+                    engine.quiz.voice(category, kind).filter(|_| voiced)
                 }
+                Kinds::Word(w) if w.round.word().voiced => {
+                    (engine.typing).remark(w.category(), kind, &mut engine.quiz)
+                }
+                _ => None,
+            };
+            if let Some(voice) = voice {
+                self.play_voice(voice);
             }
+        }
+        // A word of opponent 0x21 lost: the gag first (`0x40b0a0`).
+        if answer.is_some()
+            && let Mode::Screen(screen) = &mut self.mode
+            && let Kinds::Word(w) = &mut screen.kind
+            && w.wants_gag()
+        {
+            let falls = self.game.engine.quiz.rand() & 1 == 0;
+            w.gag(self.game.engine.assets(), falls);
+            answer = None;
+            redraw = true;
         }
         if let Some((kind, mode, speed)) = fade {
             let old = self.canvas.clone();
@@ -1371,11 +1429,20 @@ impl Play {
         } else if redraw {
             self.draw_scene();
         }
-        if let Some(values) = answer {
+        if let Some(mut values) = answer {
             let mut stays = true;
             if let Mode::Screen(screen) = &self.mode {
                 match &screen.kind {
                     Kinds::Staff(staff) => self.staff_pages = staff.pages,
+                    // The result, then the gauges as the round left them;
+                    // the round's record kept for the score sheets.
+                    Kinds::Word(w) => {
+                        let round = &w.round;
+                        values = vec![values[0], round.gauges.0, round.gauges.1];
+                        if let Some(record) = round.record() {
+                            self.game.engine.typing.keep(record.clone());
+                        }
+                    }
                     Kinds::Typing(typing) => {
                         stays = typing.stays();
                         let options = &mut self.game.engine.options;
@@ -1484,10 +1551,36 @@ impl Play {
 }
 
 /// The answer to one of the game's screens the session does not show
-/// yet: the typing game's rounds are won; its score sheets go by.
-fn stand_in(screen: &Screen) -> Vec<i32> {
-    match screen {
-        Screen::TypingRound(word) => vec![1, word.gauges.0, word.gauges.1],
+/// yet: the typing game's score sheets go by.
+fn stand_in(_screen: &Screen) -> Vec<i32> {
+    Vec::new()
+}
+
+/// What the typing game's key queue (`0x4202f0`) takes of `event`: a key
+/// by its place, as its JIS virtual key (with [`typing_round::SHIFT`]),
+/// the left and middle buttons, the wheel's steps.
+fn queued_keys(event: &InputEvent) -> Vec<u16> {
+    match *event {
+        InputEvent::KeyPosition { code, shift } => (typing_round::vk_of_usage(code))
+            .map(|vk| vk | if shift { typing_round::SHIFT } else { 0 })
+            .into_iter()
+            .collect(),
+        InputEvent::MouseDown {
+            button: MouseButton::Left,
+            ..
+        } => vec![typing_round::LEFT_BUTTON],
+        InputEvent::MouseDown {
+            button: MouseButton::Middle,
+            ..
+        } => vec![typing_round::MIDDLE_BUTTON],
+        InputEvent::Wheel(steps) => {
+            let code = if steps > 0 {
+                typing_round::WHEEL_UP
+            } else {
+                typing_round::WHEEL_DOWN
+            };
+            vec![code; steps.unsigned_abs() as usize]
+        }
         _ => Vec::new(),
     }
 }
@@ -1566,8 +1659,10 @@ fn draw_own_screen(
     screen: &OwnScreen,
 ) {
     screen.draw(canvas);
-    if let Kinds::Round(round) = &screen.kind {
-        draw_round_text(canvas, gothic, mincho, round);
+    match &screen.kind {
+        Kinds::Round(round) => draw_round_text(canvas, gothic, mincho, round),
+        Kinds::Word(word) => word.draw_text(canvas, gothic),
+        _ => {}
     }
 }
 
@@ -1736,6 +1831,11 @@ impl Session for Play {
         event
     }
 
+    /// A word of the typing game takes every key (Escape gives it up).
+    fn own_screen(&self) -> bool {
+        self.typing_round()
+    }
+
     /// The start menu waits.
     fn at_title(&self) -> bool {
         matches!(&self.mode, Mode::Screen(menu) if menu.is_start_menu())
@@ -1864,7 +1964,9 @@ mod tests {
     }
 
     /// Plays frames from `first`, clicking `click` every 20th, until
-    /// `done` holds; panics after `limit` frames.
+    /// `done` holds; panics after `limit` frames. The typing game's words
+    /// type themselves (auto mode), unclicked, their voices and sounds
+    /// ended (the test's mixer never ends them).
     fn play_until(
         play: &mut Play,
         mixer: &Mixer,
@@ -1876,7 +1978,12 @@ mod tests {
     ) -> u64 {
         let input = [click_at(click.0, click.1)];
         for number in first..first + limit {
-            let input: &[InputEvent] = if number % 20 == 19 { &input } else { &[] };
+            let typing = play.typing_round();
+            let input: &[InputEvent] = if number % 20 == 19 && !typing {
+                &input
+            } else {
+                &[]
+            };
             let mut frame = Frame {
                 number,
                 input,
@@ -1887,6 +1994,13 @@ mod tests {
             assert!(!matches!(play.mode, Mode::Ended(_)), "{:?}", play.mode);
             if done(play) {
                 return number + 1;
+            }
+            if let Mode::Screen(s) = &mut play.mode
+                && let Kinds::Word(w) = &mut s.kind
+            {
+                w.round.auto = true;
+                play.stop(CHANNEL_VOICE);
+                play.stop(CHANNEL_SOUND);
             }
         }
         panic!("not reached in {limit} frames: {:?}", play.mode);
@@ -2676,14 +2790,15 @@ mod tests {
         feed(&mut play, &mixer, &mut canvas, n, &[]);
         n += 1;
         shoot(&canvas, "typing-gauges");
+        // The word typed: the opponent's gauge goes down.
         let gauges = play.game.engine.scene().gauges.clone();
         assert!(
-            gauges.iter().all(|&(x, _)| x == typing::GAUGE_LEFT.0),
+            gauges.iter().all(|&(x, _)| x == typing::GAUGE_RIGHT_X),
             "{gauges:?}"
         );
         // The next scene shown drops them.
         n = play_until(&mut play, &mixer, &mut canvas, n, 40000, (600, 100), |p| {
-            p.shown.gauges.is_empty()
+            p.shown.gauges.is_empty() && p.transition.as_ref().is_none_or(|t| t.done(p.frame))
         });
         // The continue question over the screen as it is.
         let before = canvas.clone();
@@ -2712,6 +2827,166 @@ mod tests {
         shoot(&canvas, "typing-continue");
         feed(&mut play, &mixer, &mut canvas, n, &[click_at(x, y)]);
         assert!(!matches!(play.mode, Mode::Screen(_)), "{:?}", play.mode);
+    }
+
+    /// A key by its place (USB HID usage), without Shift.
+    fn key_at(code: u16) -> InputEvent {
+        InputEvent::KeyPosition { code, shift: false }
+    }
+
+    /// The word of the typing game on screen.
+    fn word_on(p: &Play) -> Option<&WordScreen> {
+        match &p.mode {
+            Mode::Screen(s) => match &s.kind {
+                Kinds::Word(w) => Some(w),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Plays frames with the voices and sounds ended until `done`.
+    fn play_quietly(
+        play: &mut Play,
+        mixer: &Mixer,
+        canvas: &mut Canvas,
+        n: &mut u64,
+        done: impl Fn(&Play) -> bool,
+    ) {
+        let end = *n + 2000;
+        while !done(play) {
+            play.stop(CHANNEL_VOICE);
+            play.stop(CHANNEL_SOUND);
+            feed(play, mixer, canvas, *n, &[]);
+            *n += 1;
+            assert!(*n < end, "{:?}", play.mode);
+        }
+    }
+
+    /// A word of a typing match is typed by the keys' places: the
+    /// interface's shortcuts wait, a wrong key is a miss, the word's keys
+    /// type it and the round is kept for the score sheets; the next word
+    /// is given up by Escape (needs `PBOX_GAME_DIR`).
+    #[test]
+    fn a_typing_word_is_typed_by_its_keys() {
+        let Some(dir) = std::env::var_os("PBOX_GAME_DIR") else {
+            eprintln!("PBOX_GAME_DIR not set, skipping");
+            return;
+        };
+        let Ok(mut play) = Play::new(Path::new(&dir), String::new(), Some("pc1_ai"), None) else {
+            eprintln!("no font, skipping");
+            return;
+        };
+        play.start(Start::NewGame).unwrap();
+        for category in 0..0x22 {
+            play.game.engine.typing.words.push(crate::game::Word {
+                category,
+                text: "<字:じ>".into(),
+                voice: String::new(),
+                used: false,
+            });
+        }
+        let mixer = Mixer::new(CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        let mut n = play_until(&mut play, &mixer, &mut canvas, 0, 40000, (600, 100), |p| {
+            word_on(p).is_some()
+        });
+        assert!(play.own_screen());
+        let typing = |p: &Play| word_on(p).is_some_and(|w| w.round.typing());
+        play_quietly(&mut play, &mixer, &mut canvas, &mut n, typing);
+        let before = play.game.engine.typing.records.len();
+        // Q is no key of じ: a miss, and `SE044`.
+        feed(&mut play, &mixer, &mut canvas, n, &[key_at(0x14)]);
+        n += 1;
+        assert_eq!(word_on(&play).unwrap().round.misses, 1);
+        play_quietly(&mut play, &mixer, &mut canvas, &mut n, typing);
+        // J: the guide's first key turns red.
+        feed(&mut play, &mixer, &mut canvas, n, &[key_at(0x0d)]);
+        n += 1;
+        assert_eq!(word_on(&play).unwrap().round.matcher.right, 1);
+        shoot(&canvas, "typing-word");
+        // I: the word is typed.
+        feed(&mut play, &mixer, &mut canvas, n, &[key_at(0x0c)]);
+        n += 1;
+        assert!(word_on(&play).is_none(), "{:?}", play.mode);
+        let records = &play.game.engine.typing.records;
+        assert_eq!(records.len(), before + 1);
+        let record = records.last().unwrap();
+        assert_eq!(
+            (record.answer, record.misses, record.right),
+            (typing_round::TYPED, 1, 2)
+        );
+        assert_eq!(record.key_misses[usize::from(b'Q')], 1);
+        // The next word: Escape gives it up at once.
+        n = play_until(&mut play, &mixer, &mut canvas, n, 40000, (600, 100), |p| {
+            word_on(p).is_some()
+        });
+        play_quietly(&mut play, &mixer, &mut canvas, &mut n, typing);
+        feed(&mut play, &mixer, &mut canvas, n, &[key_at(0x29)]);
+        assert!(word_on(&play).is_none(), "{:?}", play.mode);
+        let record = play.game.engine.typing.records.last().unwrap();
+        assert_eq!(record.answer, typing_round::GAVE_UP);
+    }
+
+    /// A word of opponent 0x21 lost: the gag plays on a black screen,
+    /// keys do nothing, and the answer comes after it (needs
+    /// `PBOX_GAME_DIR`).
+    #[test]
+    fn a_lost_word_of_opponent_0x21_plays_the_gag() {
+        let Some(dir) = std::env::var_os("PBOX_GAME_DIR") else {
+            eprintln!("PBOX_GAME_DIR not set, skipping");
+            return;
+        };
+        let Ok(mut play) = Play::new(Path::new(&dir), String::new(), Some("pc1_ai"), None) else {
+            eprintln!("no font, skipping");
+            return;
+        };
+        play.start(Start::NewGame).unwrap();
+        let mixer = Mixer::new(CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        let mut n = play_until(&mut play, &mixer, &mut canvas, 0, 20000, (600, 100), |p| {
+            matches!(p.mode, Mode::Message(_))
+        });
+        // EASY at a speed of 1: a step a millisecond, so a step a frame.
+        let word = crate::game::TypingWord {
+            text: "<字:じ>".into(),
+            voice: String::new(),
+            kind: 0,
+            category: crate::screens::typing_word::GAG_CATEGORY,
+            speed: 1,
+            gauges: (1, 1),
+            lesson: 0,
+            mode: 0,
+            flipped: false,
+            level: 1,
+            voiced: false,
+        };
+        let request = Request::Screen {
+            screen: Screen::TypingRound(word),
+            variables: Vec::new(),
+        };
+        play.mode = play.wait_for(request, canvas.clone());
+        let gag = |p: &Play| word_on(p).is_some_and(WordScreen::gag_on);
+        play_quietly(&mut play, &mixer, &mut canvas, &mut n, gag);
+        assert!(play.game.engine.typing.records.is_empty());
+        let mut shot = false;
+        let end = n + 300;
+        while word_on(&play).is_some() {
+            feed(&mut play, &mixer, &mut canvas, n, &[key_at(0x0d)]);
+            n += 1;
+            assert!(n < end, "the gag does not end");
+            if !shot && gag(&play) && lit(&canvas) > 10_000 {
+                shoot(&canvas, "typing-gag-session");
+                shot = true;
+            }
+        }
+        assert!(shot, "the gag was never seen");
+        // The time ran out; the keys during the gag counted nothing.
+        let record = play.game.engine.typing.records.last().unwrap();
+        assert_eq!(
+            (record.answer, record.steps_left, record.misses),
+            (typing_round::LOST, 0, 0)
+        );
     }
 
     /// A quiz match from `quizp`: each question comes with its text, the
@@ -3185,24 +3460,6 @@ mod tests {
             read += 1;
         }
         assert_eq!(read, 34);
-    }
-
-    #[test]
-    fn stand_ins_answer_the_screens() {
-        let values = stand_in(&Screen::TypingRound(crate::game::TypingWord {
-            text: "あ".into(),
-            voice: String::new(),
-            kind: 0,
-            category: 3,
-            speed: 0,
-            gauges: (5, 6),
-            lesson: 0,
-            mode: 0,
-            flipped: false,
-            level: 0,
-            voiced: false,
-        }));
-        assert_eq!(values, [1, 5, 6]);
     }
 
     /// Plays `script` from its start, picking the first entry of every

@@ -49,6 +49,7 @@ pub mod typing_options;
 pub mod typing_round;
 pub mod typing_tables;
 pub mod typing_view;
+pub mod typing_word;
 
 use std::sync::Arc;
 
@@ -62,6 +63,7 @@ use quiz_round::QuizRound;
 use staff::StaffMenu;
 use switches::SwitchMenu;
 use typing::TypingScreen;
+use typing_word::WordScreen;
 
 /// The screen's size.
 const SCREEN: (usize, usize) = (800, 600);
@@ -112,6 +114,8 @@ pub enum Cue {
     Voice(u8),
     /// `PlayBgm(track, loop)` (`0x4067e0`).
     Music(i32),
+    /// The typing game's word says itself.
+    WordVoice,
 }
 
 /// One entry of a menu.
@@ -490,6 +494,7 @@ pub enum Kinds {
     Quiz(QuizMenu),
     Round(Box<QuizRound>),
     Typing(TypingScreen),
+    Word(Box<WordScreen>),
 }
 
 /// One of the game's screens, with the wait after it came in.
@@ -554,7 +559,8 @@ impl OwnScreen {
                 | Kinds::Pc(_)
                 | Kinds::Quiz(_)
                 | Kinds::Round(_)
-                | Kinds::Typing(_) => false,
+                | Kinds::Typing(_)
+                | Kinds::Word(_) => false,
                 Kinds::Staff(s) => s.busy(),
                 Kinds::Switches(s) => s.busy(),
             }
@@ -575,6 +581,7 @@ impl OwnScreen {
             Kinds::Quiz(m) => m.tick(now),
             Kinds::Round(r) => r.tick(now),
             Kinds::Typing(t) => t.tick(now),
+            Kinds::Word(w) => w.tick(now),
         }
     }
 
@@ -588,6 +595,7 @@ impl OwnScreen {
             Kinds::Quiz(m) => m.point(x, y),
             Kinds::Round(r) => r.point(x, y),
             Kinds::Typing(t) => t.point(x, y),
+            Kinds::Word(_) => Vec::new(),
         }
     }
 
@@ -601,6 +609,7 @@ impl OwnScreen {
             Kinds::Quiz(m) => m.step(direction),
             Kinds::Round(r) => r.step(direction),
             Kinds::Typing(t) => t.step(direction),
+            Kinds::Word(_) => Vec::new(),
         }
     }
 
@@ -614,6 +623,7 @@ impl OwnScreen {
             Kinds::Quiz(m) => m.side(direction),
             Kinds::Round(r) => r.side(direction),
             Kinds::Typing(t) => t.side(direction),
+            Kinds::Word(_) => Vec::new(),
         }
     }
 
@@ -637,6 +647,7 @@ impl OwnScreen {
             Kinds::Quiz(m) => m.pick(at),
             Kinds::Round(r) => r.pick(at),
             Kinds::Typing(t) => t.pick(at),
+            Kinds::Word(_) => Vec::new(),
         }
     }
 
@@ -658,6 +669,7 @@ impl OwnScreen {
             // The question leaves the pointer where it is.
             Kinds::Round(_) => Vec::new(),
             Kinds::Typing(t) => t.pointer_to_start(),
+            Kinds::Word(_) => Vec::new(),
         }
     }
 
@@ -669,10 +681,21 @@ impl OwnScreen {
         }
     }
 
+    /// A key of the typing game's key queue (`typing_round::key`'s
+    /// codes).
+    pub fn key(&mut self, code: u16) -> Vec<Cue> {
+        match &mut self.kind {
+            Kinds::Word(w) => w.key(self.now, code),
+            _ => Vec::new(),
+        }
+    }
+
     /// The sound and voice channels play.
     pub fn hear(&mut self, sound: bool, voice: bool) {
-        if let Kinds::Round(r) = &mut self.kind {
-            r.hear(sound, voice);
+        match &mut self.kind {
+            Kinds::Round(r) => r.hear(sound, voice),
+            Kinds::Word(w) => w.hear(sound, voice),
+            _ => {}
         }
     }
 
@@ -685,6 +708,7 @@ impl OwnScreen {
             Kinds::Quiz(m) => m.draw(canvas),
             Kinds::Round(r) => r.draw(canvas),
             Kinds::Typing(t) => t.draw(canvas),
+            Kinds::Word(w) => w.draw(canvas),
         }
     }
 
@@ -702,6 +726,7 @@ impl OwnScreen {
             Kinds::Quiz(m) => m.onward(),
             Kinds::Round(r) => r.pointer_at(1),
             Kinds::Typing(t) => t.onward(),
+            Kinds::Word(_) => None,
         }
     }
 }

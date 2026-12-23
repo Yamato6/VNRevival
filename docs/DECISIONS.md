@@ -105,4 +105,6 @@ the romaji keys, and text cannot tell the ろ and ￥ keys apart. The
 conversion tables (romaji, kana, katakana to hiragana, voiced marks) are
 program behaviour and live in the code, like the kinsoku tables; of the
 opponents' remarks only the voice names are kept, since the program never
-draws their text.
+draws their text. While a word is on screen the game takes every input
+(`Session::own_screen`): Escape gives the word up as in the original, and
+the interface's shortcuts (pause, auto, history) wait for the word to end.
