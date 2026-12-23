@@ -1,0 +1,54 @@
+# Routes through ピュアメール外伝, the side story of ぷれじゃ〜ボックス.
+#
+# The walkthrough 「オーバーフローぷれじゃ～ボックス攻略？」 (pusai, 2001,
+# http://park12.wakwak.com/~pusai/siteki/kouraku/pureq011.htm) gives the
+# side story two endings:
+#
+#   ハッピーエンド  選択肢でとにかく残ったり寄り道したりしましょう。
+#   バッドエンド    メールアドレスを聞かなければＯＫ！
+#
+# The scripts agree: the ending turns on one flag, set when the hero has
+# 真彩's mail address. Asking for her phone number instead still gets
+# the address on 9/18 if the talk turns to phones, so the routes below
+# take every option of every choice at least once.
+#
+#   route <name>
+#   > <option>       a choice, in the order they come: the option to take
+#   ending <script>  the last script before the game goes back to
+#                    start.obj
+#   credits <n>      how many times the staff roll comes
+#
+# A choice the route does not list is an error.
+
+# The walkthrough's happy ending: stay and take detours.
+route happy
+> 少し教室にいる
+> メールアドレスを聞く
+> 寄り道をする
+> しばらく教室に残る
+> しばらく時間を潰す
+> 本の話題
+ending pm0926ga.obj
+credits 1
+
+# Her phone number first, then the talk about phones: still happy.
+route phone
+> すぐに帰る
+> 携帯の番号を聞く
+> すぐに家へ帰る
+> すぐに家へ帰る
+> すぐに帰る
+> 携帯電話の話題
+ending pm0926ga.obj
+credits 1
+
+# The walkthrough's bad ending: never ask for her address.
+route bad
+> すぐに帰る
+> 携帯の番号を聞く
+> 寄り道をする
+> すぐに家へ帰る
+> すぐに帰る
+> パソコンの話題
+ending pm0922g.obj
+credits 0

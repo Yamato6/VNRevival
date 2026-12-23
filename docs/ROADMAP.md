@@ -64,7 +64,8 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
 - [x] Flags and records kept across playthroughs, imported from the original's `SAVE` folder
 - [x] Saves (only in the stories, as the original), settings from the INI
 - [x] Translations: messages, choices, names, the quiz and the typing game's words
-- [ ] Walkthrough and interface tour
+- [x] Every ending and after-story reached headless (side-story walkthrough, every message shown)
+- [ ] Interface tour
 
 ## Player
 

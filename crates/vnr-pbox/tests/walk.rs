@@ -88,8 +88,9 @@ fn walk(
 }
 
 /// Answers the start menu with `entry` once, plays each minigame once
-/// (winning every round) and leaves it the next time its menu comes; the
-/// walk stops when the start menu comes back.
+/// (missing every word and question, so the first match is lost) and
+/// leaves it the next time its menu comes; the walk stops when the start
+/// menu comes back.
 fn policy(entry: i32) -> impl FnMut(&Screen) -> Option<Vec<i32>> {
     let mut started = false;
     let mut quiz_titles = 0;
