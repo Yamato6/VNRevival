@@ -46,6 +46,8 @@
 //!   as the original does and its click-wait mark ([`crate::window`]).
 //! * **Choices**: their slots, pictures and records
 //!   ([`crate::choice`]).
+//! * **History** (`0x405260`): the original's, opened by the interface
+//!   while a message or a choice waits ([`crate::history`]).
 //!
 //! * **Start menus** (`sys 7b`): the game's pictures, with its hit maps,
 //!   keys and sounds ([`crate::screens`]).
@@ -57,9 +59,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use vnr_adv2::backlog::{Button as BarButton, Drag, PAGE};
 use vnr_adv2::character::{
     self, Cast, Character, MOUTH_PERIOD, MOUTH_WINDOW, Mouth, NO_TINT, PictureMouth,
 };
+use vnr_adv2::cursor::Pointers;
 use vnr_adv2::game::{DUCK_HOLD_FRAMES, fade_base, fade_frames};
 use vnr_adv2::ini::Settings;
 use vnr_adv2::movie::Movie;
@@ -71,14 +75,16 @@ use vnr_core::saves::Slots;
 use vnr_core::ui::Surface;
 use vnr_core::{
     BackendError, Canvas, Color, Ducking, Font, FontChoice, FontFamily, Frame, GalleryEntry,
-    GameOption, HistoryEntry, InputEvent, Key, Language, Mixer, MouseButton, Outline, SaveData,
-    Session, SessionEvent, Settings as PlayerSettings, Sprite, Start, Stream, TextStyle, Track,
+    GameOption, HistoryEntry, InputEvent, Key, Language, Mixer, MouseButton, Outline, Pointer,
+    SaveData, Session, SessionEvent, Settings as PlayerSettings, Sprite, Start, Stream, TextStyle,
+    Track,
 };
 
 use crate::choice::Choice;
 use crate::extras::{self, SeenPictures, Wallpaper};
 use crate::game::{Game, Pause, Request, Screen};
 use crate::global::{self, Original};
+use crate::history::{self, Art};
 use crate::mods::{self, ModEntry};
 use crate::names::Names;
 use crate::options::GameOptions;
@@ -121,6 +127,9 @@ const TRANSLATION_OPTION: &str = "translation";
 const MISSING_CHARACTERS: [&str; 2] = ["dummy", "dummy2"];
 /// Most rows of a label (`0x43e890`).
 const LABEL_ROWS: usize = 10;
+/// Frames between two steps while the history is dragged away from the
+/// grip.
+const DRAG_REPEAT: u64 = 6;
 
 /// What the game waits for.
 #[derive(Debug, Clone, PartialEq)]
@@ -241,6 +250,12 @@ pub struct Play {
     /// The staff room's page of each category, kept while the game runs
     /// (`0xe30a3c`).
     staff_pages: [i32; 8],
+    /// The original's history screen, while it is open.
+    history: Option<history::Screen>,
+    /// Its bar, once looked up; `None` inside if a picture is missing.
+    history_art: Option<Option<Art>>,
+    /// The program's pointers for a history drag; `None` without them.
+    pointers: Option<Pointers>,
 }
 
 /// One track of the music room.
@@ -323,6 +338,9 @@ impl Play {
             glyphs_before: Geometry::START,
             stale: false,
             staff_pages: [0; 8],
+            history: None,
+            history_art: None,
+            pointers: Pointers::find(root),
         })
     }
 
@@ -1331,6 +1349,10 @@ impl Play {
     }
 
     fn input(&mut self, frame: &Frame<'_>) {
+        if self.history.is_some() {
+            self.history_input(frame.input, frame.number);
+            return;
+        }
         let mut advance = false;
         let mut pointer = None;
         let mut click = None;
@@ -1698,6 +1720,188 @@ impl Play {
         }
     }
 
+    /// The entries of the original's history on screen, as `(entry,
+    /// top)`, laid out for the player's text settings.
+    fn history_placed(&mut self) -> Vec<(usize, i32)> {
+        let look = Look::new(&self.player);
+        let Some(screen) = &mut self.history else {
+            return Vec::new();
+        };
+        let history = &self.game.engine.history;
+        screen.placed(
+            history,
+            &self.settings,
+            &look,
+            &mut self.font,
+            &mut self.mincho,
+        )
+    }
+
+    /// The button of the history's bar at `(x, y)`, if any.
+    fn history_button(&self, x: i32, y: i32) -> Option<BarButton> {
+        self.history_art.as_ref()?.as_ref()?.button(x, y)
+    }
+
+    /// Replays the voice of history entry `index`, if it has one
+    /// (`0x440390`).
+    fn replay_history_voice(&mut self, index: usize) {
+        let voice = (self.game.engine.history.get(index)).and_then(|e| e.voice.clone());
+        if let Some(voice) = voice {
+            let clip = self.game.engine.assets().voice(&voice);
+            self.play(CHANNEL_VOICE, clip);
+        }
+    }
+
+    /// Input while the original's history is open (`0x405260`, Pure
+    /// Mail's): the bar's buttons, the arrows and the wheel move through
+    /// the entries, a click on an entry puts it in the middle or, if it
+    /// already is, plays its voice again, and the middle button drags.
+    /// One step forward at the last entry closes it, as do the right
+    /// button, Escape, Backspace, Space and the bar's last button.
+    fn history_input(&mut self, input: &[InputEvent], frame: u64) {
+        let Some(mut screen) = self.history.take() else {
+            return;
+        };
+        let len = self.game.engine.history.len();
+        let mut open = true;
+        for event in input {
+            // Anything else ends a drag, and then does what it does.
+            if screen.view.drag.is_some()
+                && !matches!(
+                    event,
+                    InputEvent::MouseMove { .. }
+                        | InputEvent::KeyUp(_)
+                        | InputEvent::MouseUp { .. }
+                )
+            {
+                screen.view.drag = None;
+            }
+            let steps = match *event {
+                InputEvent::MouseMove { x, y } => {
+                    screen.view.pointer = (x, y);
+                    let hover = self.history_button(x, y);
+                    if hover != screen.view.hover {
+                        screen.view.hover = hover;
+                        screen.view.dimmed = true;
+                    }
+                    None
+                }
+                InputEvent::MouseDown {
+                    button: MouseButton::Left,
+                    x,
+                    y,
+                } => {
+                    screen.view.pointer = (x, y);
+                    match self.history_button(x, y) {
+                        Some(BarButton::PageBack) => Some(-(PAGE as i32)),
+                        Some(BarButton::Back) => Some(-1),
+                        Some(BarButton::Forward) => Some(1),
+                        Some(BarButton::PageForward) => Some(PAGE as i32),
+                        Some(BarButton::Close) => {
+                            open = false;
+                            None
+                        }
+                        None => {
+                            self.history = Some(screen);
+                            let placed = self.history_placed();
+                            screen = self.history.take().expect("the history is open");
+                            match screen.entry_at(&placed, x, y) {
+                                Some(i) if i != screen.view.current => screen.view.centre(i),
+                                _ => self.replay_history_voice(screen.view.current),
+                            }
+                            None
+                        }
+                    }
+                }
+                InputEvent::MouseDown {
+                    button: MouseButton::Middle,
+                    x,
+                    y,
+                } => {
+                    screen.view.drag = Some(Drag {
+                        x,
+                        y,
+                        moved: None,
+                        next: frame,
+                    });
+                    None
+                }
+                InputEvent::MouseUp {
+                    button: MouseButton::Middle,
+                    ..
+                } => {
+                    screen.view.drag = None;
+                    None
+                }
+                InputEvent::MouseDown {
+                    button: MouseButton::Right,
+                    ..
+                }
+                | InputEvent::KeyDown(Key::Escape | Key::Backspace | Key::Space) => {
+                    open = false;
+                    None
+                }
+                InputEvent::KeyDown(Key::Enter) => {
+                    self.replay_history_voice(screen.view.current);
+                    None
+                }
+                InputEvent::Wheel(n) if n > 0 => Some(-1),
+                InputEvent::Wheel(n) if n < 0 => Some(1),
+                InputEvent::KeyDown(Key::Up) => Some(-1),
+                InputEvent::KeyDown(Key::Down) => Some(1),
+                InputEvent::KeyDown(Key::PageUp) => Some(-(PAGE as i32)),
+                InputEvent::KeyDown(Key::PageDown) => Some(PAGE as i32),
+                InputEvent::KeyUp(Key::Control) => {
+                    self.game.engine.hold_skip(false);
+                    None
+                }
+                _ => None,
+            };
+            if let Some(steps) = steps
+                && !screen.view.step(steps, len)
+            {
+                open = false;
+            }
+            if !open {
+                return;
+            }
+        }
+        // Away from the grip, the history moves on by itself.
+        let view = &mut screen.view;
+        if let Some(drag) = &mut view.drag {
+            let steps = Drag::steps(view.pointer.1 - drag.y);
+            if steps == 0 {
+                if drag.moved.is_some() {
+                    drag.moved = Some(0);
+                }
+            } else if frame >= drag.next {
+                drag.moved = Some(steps);
+                drag.next = frame + DRAG_REPEAT;
+                if !view.step(steps, len) {
+                    return;
+                }
+            }
+        }
+        self.history = Some(screen);
+    }
+
+    /// The original's history over the scene ([`history::Screen::draw`]).
+    fn draw_history(&mut self, surface: &mut Surface) {
+        let placed = self.history_placed();
+        let look = Look::new(&self.player);
+        let (Some(screen), Some(Some(art))) = (&self.history, &self.history_art) else {
+            return;
+        };
+        screen.draw(
+            surface,
+            &placed,
+            art,
+            &look,
+            &mut self.font,
+            &mut self.mincho,
+        );
+    }
+
     /// The pictures of the message window and its click-wait mark, at
     /// the game's size (the interface scales them with the screen).
     fn draw_window(&mut self, canvas: &mut Surface) {
@@ -2042,6 +2246,12 @@ impl Session for Play {
         if let Some(roll) = &self.roll {
             roll.draw(frame.canvas);
         }
+        if self.history.is_some() {
+            if !self.overlay {
+                self.draw_history(&mut Surface::unscaled(frame.canvas));
+            }
+            return event;
+        }
         self.draw_window(&mut Surface::unscaled(frame.canvas));
         if !self.overlay {
             self.draw_text(&mut Surface::unscaled(frame.canvas));
@@ -2049,9 +2259,17 @@ impl Session for Play {
         event
     }
 
-    /// A word of the typing game takes every key (Escape gives it up).
+    /// The original's history is open, or a word of the typing game takes
+    /// every key (Escape gives it up).
     fn own_screen(&self) -> bool {
-        self.typing_round()
+        self.history.is_some() || self.typing_round()
+    }
+
+    /// While the history is dragged away from the grip, the program's
+    /// pointer for that way; the usual arrow otherwise.
+    fn pointer(&self) -> Option<Arc<Pointer>> {
+        let moved = self.history.as_ref()?.view.drag?.moved?;
+        self.pointers.as_ref()?.for_steps(moved)
     }
 
     /// The start menu waits.
@@ -2062,7 +2280,9 @@ impl Session for Play {
     /// While a message or a choice waits, outside the menus and
     /// minigames (see [`crate::save`]).
     fn can_save(&self) -> bool {
-        matches!(self.mode, Mode::Message(_) | Mode::Choice(_)) && self.game.can_save()
+        self.history.is_none()
+            && matches!(self.mode, Mode::Message(_) | Mode::Choice(_))
+            && self.game.can_save()
     }
 
     fn save(&self) -> Result<SaveData, String> {
@@ -2097,6 +2317,7 @@ impl Session for Play {
         self.movie = None;
         self.roll = None;
         self.transition = None;
+        self.history = None;
         self.music = None;
         self.hidden = false;
         self.overlay = false;
@@ -2130,6 +2351,26 @@ impl Session for Play {
     fn play_voice(&mut self, voice: &str) {
         let clip = self.game.engine.assets().voice(voice);
         self.play(CHANNEL_VOICE, clip);
+    }
+
+    /// The original's history (`0x405260`) while a message or a choice
+    /// waits, save point or not, unless high contrast is on or its
+    /// pictures are missing.
+    fn open_history(&mut self) -> bool {
+        let waiting = matches!(self.mode, Mode::Message(_) | Mode::Choice(_));
+        if !waiting || self.history.is_some() || self.game.engine.history.is_empty() {
+            return false;
+        }
+        if self.player.high_contrast {
+            return false;
+        }
+        let assets = self.game.engine.assets();
+        let art = self.history_art.get_or_insert_with(|| Art::load(assets));
+        if art.is_none() {
+            return false;
+        }
+        self.history = Some(history::Screen::new(self.game.engine.history.len()));
+        true
     }
 
     fn apply(&mut self, settings: &PlayerSettings) {
@@ -2207,7 +2448,12 @@ impl Session for Play {
     }
 
     fn draw_overlay(&mut self, surface: &mut Surface) {
-        if self.overlay && self.movie.is_none() {
+        if !self.overlay || self.movie.is_some() {
+            return;
+        }
+        if self.history.is_some() {
+            self.draw_history(surface);
+        } else {
             self.draw_text(surface);
         }
     }
@@ -2323,6 +2569,129 @@ mod tests {
             });
             assert_eq!(play.game.engine.full_screen, on);
         }
+    }
+
+    /// The original's history opens over a message with its bar, steps
+    /// through the entries, puts a clicked one in the middle, drags with
+    /// the program's pointers and closes (needs `PBOX_GAME_DIR`).
+    #[test]
+    fn history_uses_the_original_bar() {
+        let Some(mut play) = open() else {
+            eprintln!("PBOX_GAME_DIR not set or no font, skipping");
+            return;
+        };
+        let mixer = Mixer::new(CHANNELS);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT);
+        play.game.engine.hour = Some(12);
+        play.start(Start::OriginalTitle).unwrap();
+        let ready = |p: &Play| {
+            p.game.engine.history.len() >= 8 && matches!(&p.mode, Mode::Message(m) if m.at_end())
+        };
+        let mut number = play_until(&mut play, &mixer, &mut canvas, 0, 20_000, (400, 300), ready);
+        let len = play.game.engine.history.len();
+        assert!(play.open_history());
+        assert!(play.own_screen());
+        assert!(!play.can_save(), "no saving over the history");
+        let mut frame = |play: &mut Play, canvas: &mut Canvas, input: &[InputEvent]| {
+            number += 1;
+            play.update(&mut Frame {
+                number,
+                input,
+                canvas,
+                mixer: &mixer,
+            });
+        };
+        let view = |play: &Play| play.history.as_ref().expect("history open").view.clone();
+        frame(&mut play, &mut canvas, &[]);
+        shoot(&canvas, "history");
+        assert_eq!(view(&play).current, len - 1);
+        // Text is drawn left of the bar.
+        let text = (canvas.rgba().chunks_exact(4).enumerate())
+            .filter(|(i, p)| i % WIDTH as usize > 0x54 && i % (WIDTH as usize) < 600 && p[0] > 150)
+            .count();
+        assert!(text > 100, "{text} bright pixels of text");
+
+        // The middle of each button, from the bar's map.
+        let centre = |play: &Play, button: BarButton| {
+            let art = play.history_art.as_ref().unwrap().as_ref().unwrap();
+            let points: Vec<(i32, i32)> = (0..HEIGHT as i32)
+                .flat_map(|y| (0..WIDTH as i32).map(move |x| (x, y)))
+                .filter(|&(x, y)| art.button(x, y) == Some(button))
+                .collect();
+            assert!(!points.is_empty(), "{button:?} not on the map");
+            let n = points.len() as i32;
+            let x = points.iter().map(|p| p.0).sum::<i32>() / n;
+            let y = points.iter().map(|p| p.1).sum::<i32>() / n;
+            (x, y)
+        };
+        for button in BarButton::ALL {
+            let (x, y) = centre(&play, button);
+            assert_eq!(play.history_button(x, y), Some(button), "at {x},{y}");
+        }
+        let (x, y) = centre(&play, BarButton::Back);
+        frame(&mut play, &mut canvas, &[InputEvent::MouseMove { x, y }]);
+        assert_eq!(view(&play).hover, Some(BarButton::Back));
+        assert!(view(&play).dimmed);
+        shoot(&canvas, "history-hover");
+        frame(&mut play, &mut canvas, &[click_at(x, y)]);
+        assert_eq!(view(&play).current, len - 2);
+        frame(&mut play, &mut canvas, &[InputEvent::Wheel(1)]);
+        assert_eq!(view(&play).current, len - 3);
+        frame(&mut play, &mut canvas, &[InputEvent::KeyDown(Key::Down)]);
+        assert_eq!(view(&play).current, len - 2);
+        let (x, y) = centre(&play, BarButton::PageBack);
+        frame(&mut play, &mut canvas, &[click_at(x, y)]);
+        assert_eq!(view(&play).current, len - 2 - PAGE);
+
+        // A click on another entry puts it in the middle.
+        let current = view(&play).current;
+        let placed = play.history_placed();
+        let &(other, top) = placed.iter().find(|p| p.0 != current).unwrap();
+        frame(&mut play, &mut canvas, &[click_at(200, top + 4)]);
+        assert_eq!(view(&play).current, other);
+
+        // Dragged down with the middle button, it moves forward with the
+        // program's pointer.
+        let before = view(&play).current;
+        let drag = [
+            InputEvent::MouseDown {
+                button: MouseButton::Middle,
+                x: 400,
+                y: 300,
+            },
+            InputEvent::MouseMove { x: 400, y: 350 },
+        ];
+        frame(&mut play, &mut canvas, &drag);
+        assert_eq!(view(&play).drag.expect("dragging").moved, Some(1));
+        assert_eq!(view(&play).current, before + 1);
+        let pointer = play.pointer().expect("a pointer of the program's");
+        assert!(Arc::ptr_eq(
+            &pointer,
+            &play.pointers.as_ref().unwrap().forward
+        ));
+        shoot(&canvas, "history-drag");
+        let release = [InputEvent::MouseUp {
+            button: MouseButton::Middle,
+            x: 400,
+            y: 350,
+        }];
+        frame(&mut play, &mut canvas, &release);
+        assert!(view(&play).drag.is_none());
+        assert!(play.pointer().is_none());
+
+        // The right button closes it, and the message still waits.
+        frame(
+            &mut play,
+            &mut canvas,
+            &[InputEvent::MouseDown {
+                button: MouseButton::Right,
+                x: 400,
+                y: 300,
+            }],
+        );
+        assert!(play.history.is_none());
+        assert!(!play.own_screen());
+        assert!(matches!(&play.mode, Mode::Message(m) if m.at_end()));
     }
 
     fn click_at(x: i32, y: i32) -> InputEvent {
@@ -4570,8 +4939,9 @@ mod tests {
     }
 
     /// Times a frame of a message in window style 0 with its text drawn
-    /// over the game at 1440p. Run with `cargo test --release -p vnr-pbox
-    /// window_timing -- --ignored --nocapture` (needs `PBOX_GAME_DIR`).
+    /// over the game at 1440p, then one of the original's history over
+    /// it. Run with `cargo test --release -p vnr-pbox window_timing --
+    /// --ignored --nocapture` (needs `PBOX_GAME_DIR`).
     #[test]
     #[ignore]
     fn window_timing() {
@@ -4583,23 +4953,31 @@ mod tests {
         let mixer = Mixer::new(CHANNELS);
         let mut big = Canvas::new(2560, 1440);
         let runs: u32 = 200;
-        let start = std::time::Instant::now();
-        for number in 0..runs {
-            let mut frame = Frame {
-                number: 100_000 + u64::from(number),
-                input: &[],
-                canvas: &mut canvas,
-                mixer: &mixer,
-            };
-            play.update(&mut frame);
-            let mut surface = Surface::new(&mut big);
-            let real = vnr_core::ui::Rect::new(320, 0, 1920, 1440);
-            let mut game = surface.region(real, (WIDTH, HEIGHT));
-            play.draw_overlay(&mut game);
-        }
+        let mut time = |play: &mut Play, first: u64| {
+            let start = std::time::Instant::now();
+            for number in 0..runs {
+                let mut frame = Frame {
+                    number: first + u64::from(number),
+                    input: &[],
+                    canvas: &mut canvas,
+                    mixer: &mixer,
+                };
+                play.update(&mut frame);
+                let mut surface = Surface::new(&mut big);
+                let real = vnr_core::ui::Rect::new(320, 0, 1920, 1440);
+                let mut game = surface.region(real, (WIDTH, HEIGHT));
+                play.draw_overlay(&mut game);
+            }
+            start.elapsed().as_secs_f64() * 1000.0 / f64::from(runs)
+        };
+        let ms = time(&mut play, 100_000);
         assert!(matches!(&play.mode, Mode::Message(m) if m.at_end()));
-        let ms = start.elapsed().as_secs_f64() * 1000.0 / f64::from(runs);
         println!("window style 0, text at 2560x1440: {ms:.3} ms per frame");
+        assert!(ms < 16.7);
+        assert!(play.open_history());
+        let ms = time(&mut play, 200_000);
+        assert!(play.history.is_some());
+        println!("history at 2560x1440: {ms:.3} ms per frame");
         assert!(ms < 16.7);
     }
 }

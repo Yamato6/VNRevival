@@ -11,6 +11,7 @@ pub mod choice;
 pub mod extras;
 pub mod game;
 pub mod global;
+pub mod history;
 pub mod mods;
 pub mod names;
 pub mod options;

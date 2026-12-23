@@ -529,7 +529,7 @@ impl Piece {
         }
     }
 
-    fn draw(&self, surface: &mut Surface) {
+    pub(crate) fn draw(&self, surface: &mut Surface) {
         self.draw_moved(surface, 0, 0);
     }
 
@@ -538,7 +538,7 @@ impl Piece {
         canvas.draw(&self.sprite, self.x, self.y, 255);
     }
 
-    fn draw_moved(&self, surface: &mut Surface, dx: i32, dy: i32) {
+    pub(crate) fn draw_moved(&self, surface: &mut Surface, dx: i32, dy: i32) {
         let s = &self.sprite;
         surface.blend_sprite_scaled(s, self.x + dx, self.y + dy, s.width, s.height);
     }

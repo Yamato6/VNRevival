@@ -191,12 +191,32 @@ pub struct Message {
     pub voice: Option<String>,
 }
 
-/// A line of the history (`sys 04` and every message).
+/// A line of the history (`sys 04` and every message), as
+/// `PushTraceRecord` (`0x4051a0`) keeps it: the name when the speaker is
+/// not 1, then the text with its style.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Spoken {
     pub speaker: Option<String>,
+    /// The text without its markup.
     pub text: String,
     pub voice: Option<String>,
+    /// The text's style: the speaker's number (`0x1f` reads as 3), or the
+    /// number `sys 04` is given.
+    #[serde(default = "Spoken::default_style")]
+    pub style: usize,
+    /// The text with its markup, which the original's history lays out
+    /// again (`0x405d70`); empty in older saves, which show [`Self::text`].
+    #[serde(default)]
+    pub source: String,
+    /// The text comes from a translation.
+    #[serde(default)]
+    pub translated: bool,
+}
+
+impl Spoken {
+    fn default_style() -> usize {
+        1
+    }
 }
 
 /// Why the script waits without asking anything.
@@ -1075,11 +1095,20 @@ impl Engine {
             self.speaker.0,
             (self.names).expand_in(&self.speaker.1, speaker_translated),
         );
+        // Speaker 1 has no name (`ShowMessage`, `0x431e00`).
+        let named = speaker.0 != 1 && !speaker.1.is_empty();
         self.history.push(Spoken {
-            speaker: (!speaker.1.is_empty()).then(|| window::plain(&speaker.1, speaker_translated)),
+            speaker: named.then(|| window::plain(&speaker.1, speaker_translated)),
             // Without its markup (ruby, the tutorial's key calls).
             text: window::plain(&text, translated),
             voice: voice.clone(),
+            style: if speaker.0 == 0x1f {
+                3
+            } else {
+                speaker.0.max(0) as usize
+            },
+            source: text.clone(),
+            translated,
         });
         self.window_visible = true;
         let message = Message {
@@ -1332,10 +1361,16 @@ impl Engine {
                 let voice = self
                     .names
                     .pick_voice(args.texts.get(1).cloned(), args.texts.get(2).cloned());
+                // In the style of its last number (`Sys04`, `0x432770`).
+                let translated = args.translated(0);
+                let source = self.names.expand_in(&args.text(0), translated);
                 self.history.push(Spoken {
                     speaker: None,
-                    text: self.names.expand(&args.text(0)),
+                    text: window::plain(&source, translated),
                     voice,
+                    style: args.numbers.last().copied().unwrap_or(1).max(0) as usize,
+                    source,
+                    translated,
                 });
             }
             0x05 => {
