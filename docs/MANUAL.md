@@ -7,8 +7,8 @@ game: you need the game installed (or copied) on your computer first.
 Supported today: **Pure Mail** (Overflow, 2001), the DVD edition,
 **Large PonPon** (らーじPonPon, Overflow, 1999),
 **果てしなく青い、この空の下で…。[完全版]** (TOPCAT),
-**Snow Radish Vacation** (Overflow, 2001) and **妹でいこう！** (Overflow,
-2002).
+**Snow Radish Vacation** (Overflow, 2001), **妹でいこう！** (Overflow,
+2002) and **ぷれじゃ〜ボックス** (Overflow, 2001).
 
 * [Starting VNRevival](#starting-vnrevival)
 * [The library](#the-library)
@@ -16,6 +16,7 @@ Supported today: **Pure Mail** (Overflow, 2001), the DVD edition,
 * [Playing](#playing)
 * [Bookmarks and seasons](#bookmarks-and-seasons)
 * [The map of Snow Radish Vacation](#the-map-of-snow-radish-vacation)
+* [The quiz and the typing game](#the-quiz-and-the-typing-game)
 * [The hero's name](#the-heros-name)
 * [Translations](#translations)
 * [Saving and loading](#saving-and-loading)
@@ -70,9 +71,9 @@ with a picture from the game and when you last played it.
   `AO_VO.exe`, `AO_VO.TSD` and the `DATA*.TCD` files; for Snow Radish
   Vacation, the one with `OF_ADV3.EXE`, `OF_ADV3.INI` and the `PACK`
   folder; for 妹でいこう！, the one with `MainSystem.exe`, `GAME.INI` and
-  the `pack` and `module` folders. When VNRevival recognises it, the
-  game's name
-  appears at the bottom; click **Use this folder**. The drives are listed
+  the `pack` and `module` folders; for ぷれじゃ〜ボックス, the one with
+  `pleasure.exe`, `OF_ADV21.INI` and the `pack` folder. When VNRevival
+  recognises it, the game's name appears at the bottom; click **Use this folder**. The drives are listed
   on the left (Windows); `..` goes up one folder.
 * Click a game to play it.
 * The **×** on a game takes it out of the library. Its files and your
@@ -117,6 +118,13 @@ menu. つづきから opens VNRevival's load screen once there is a save,
 have finished the game (or with *Unlock this game's extras*), leads to
 VNRevival's gallery, music room and scenes. After the staff roll the
 game goes back to the logo.
+
+ぷれじゃ〜ボックス has no title screen of its own: the game itself is a
+menu. *New game* (or *At start* set to the game's title) starts it as
+the original does, with the greeting of its two hosts, and then its
+start menu: the quiz, the typing game, the Pure Mail side story, the
+after-stories once they open, the staff room and the others. Each
+part comes back to that menu.
 
 ## Playing
 
@@ -199,6 +207,31 @@ comes first, with its own buttons: start, load (VNRevival's load
 screen) and quit. Its look changes once you have finished the game,
 as in the original. The opening, falling snow over the logo, plays
 before it; it is also the first entry of the scene list.
+
+## The quiz and the typing game
+
+ぷれじゃ〜ボックス's two games are played on the original's own screens.
+
+**クイズDEぽんぽん** asks each question with a row of lamps for the
+time left. Point at an answer and click it, or move with the arrow
+keys and press Enter; the keys 1 to 4 pick the answer in that place.
+Its options (level, continues, mode) are on its title, as in the
+original.
+
+**ピュアチャッター** is a typing game: type the reading of the word on
+screen before the time runs out. Its options choose romaji or kana
+input, the level and the continues; the lessons teach the keys a few
+at a time. As in the original, the keys are read by their place on
+a Japanese keyboard: romaji input works on any keyboard, and kana
+input expects the kana printed on a Japanese one (with another
+layout, press the key in the same place). Your system's input method
+is not needed. Escape gives up the word, as in the original; while a
+word is on screen the game takes every key, and the pause menu, auto
+mode and history wait for it to end.
+
+Both games' options start as the game's `OF_ADV21.INI` has them, and
+VNRevival keeps your changes for the next time, as the original keeps
+them in its INI.
 
 
 When a new game of Pure Mail starts, VNRevival asks for the hero's name,
@@ -359,6 +392,24 @@ They hold the messages, the speakers' names and the choices. The main
 characters' names are pictures in the original; a translated name is
 written in their place.
 
+For **ぷれじゃ〜ボックス** the mods folder is `mods/pbox/`, and the PO
+files come from its script pack:
+
+```
+vntools adv2 text export "<game>/pack/SCRIPT.DAT" --output text --lang es
+vntools adv2 text check "<game>/pack/SCRIPT.DAT" text
+```
+
+They hold the messages, the speakers' names, the choices, the quiz's
+questions and answers and the typing game's words. The translated text
+is shown as written, without the original's inline commands, and wraps
+between words. A word of the typing game written as `<漢字:かな>` is
+still shown as its kanji and typed as its reading; a word in Latin
+letters is typed letter by letter (an accented letter as its plain
+letter). In `mod.json`, `names` can give the hero's `surname` and
+`given` name (古谷 奨), and under `pure_mail` the names of the Pure
+Mail side story, as for Pure Mail above.
+
 ## Saving and loading
 
 Each game has **10 slots**. You can save whenever the game is waiting
@@ -368,6 +419,11 @@ a slot replaces it.
 
 Saves made with the original program cannot be loaded, and VNRevival's
 saves cannot be used by the original.
+
+ぷれじゃ〜ボックス can only be saved in its stories, as the original:
+not on its menus, in the quiz or in the typing game. The side story's
+title offers *Load* once there is a save, and opens VNRevival's load
+screen.
 
 果てしなく青い's own save and load screens show a notebook of ten pages of
 ten rows per bookmark, and a row for the quick save. The first page of
@@ -433,6 +489,11 @@ moving on past the last message closes it, and so do the close button,
 a right click, Escape and Backspace. With high contrast on, the history
 is VNRevival's.
 
+ぷれじゃ〜ボックス shows its own history, laid out and used as Pure
+Mail's above. It opens whenever a message or a choice waits for you,
+also on the greeting and the menus' messages, where there is no saving.
+With high contrast on, the history is VNRevival's.
+
 ## Extras
 
 * **Gallery**: the pictures you have seen. Click one to see it full
@@ -468,6 +529,15 @@ The music room fills in as you hear the tracks in VNRevival, or all at
 once when you have finished the game, as in the original. Some routes
 only open after others: ユマ's, for instance, once 麻由夏's, 秋帆's,
 春瑠's and 冬乃's endings have been seen.
+
+For ぷれじゃ〜ボックス VNRevival reads `SAVE\SAVEFL99.SAV`, and, while
+they belong to the same scripts (as the original checks), what you
+have read (`SAVE\SAVERD99.SAV`) and picked at choices
+(`SAVE\SAVESW99.SAV`). The original has no gallery or music room of
+its own: VNRevival's gallery holds the wallpapers of its `OMAKE`
+folder and the event pictures of its stories, and the music room its
+tracks, as you see and hear them in VNRevival. It has no scene replay.
+Your wallpaper is never changed.
 
 Large PonPon also remembers how many times you have finished the game:
 some of キリシマ's scenes only happen once you have finished it at least
@@ -542,8 +612,10 @@ original's options (same section); for 妹でいこう！, the switches of the
 original's option screen (pictures with the hair down, the manga
 symbols, the music lowered under voices, no transitions while skipping,
 and which characters are voiced; they start as the game's `GAME.INI`
-has them) and the translation; for 果てしなく青い and Snow Radish
-Vacation, the translation.
+has them) and the translation; for ぷれじゃ〜ボックス, the music (MIDI or
+recorded; it starts as the game's `OF_ADV21.INI` has it, and tracks
+with no MIDI version always play recorded) and the translation; for
+果てしなく青い and Snow Radish Vacation, the translation.
 
 ## Fonts
 
@@ -613,7 +685,8 @@ below it. For Pure Mail it must have `PMAIL.EXE`, `OF_ADV2.INI` and
 `PACK\SCRIPT.DAT`; for 果てしなく青い, `AO_VO.exe`, `AO_VO.TSD` and the
 `DATA*.TCD` files it lists; for Snow Radish Vacation, `OF_ADV3.EXE` or
 `OF_ADV3.INI` and `PACK\SCRIPT.DAT`; for 妹でいこう！, `MainSystem.exe`
-and `pack\SCRIPT.cmp`.
+and `pack\SCRIPT.cmp`; for ぷれじゃ〜ボックス, `OF_ADV21.INI` and
+`pack\SCRIPT.DAT`.
 
 **There is no sound.** VNRevival still runs without a sound device. Check
 the volumes in *Settings → Sound* and that the system has an output

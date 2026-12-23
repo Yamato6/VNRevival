@@ -99,7 +99,10 @@ Whatever the settings:
   Snow Radish Vacation keeps its own title, map, uniform select and
   history screens, and 妹でいこう！ keeps its own backlog and offers the
   switches of the original's option screen (hair-down pictures, manga
-  symbols, which characters are voiced).
+  symbols, which characters are voiced). ぷれじゃ〜ボックス is its own
+  menus from the start, plays its music as MIDI or recorded as you
+  choose, and keeps its quiz and typing game options as the original
+  keeps them.
 
 | Action | Mouse | Keyboard |
 |---|---|---|
@@ -149,6 +152,7 @@ one and how to make your own.
 | TOPCAT TCD3 (`AO_VO.exe`) | 果てしなく青い、この空の下で…。[完全版] (TOPCAT) | Playable from start to finish on its original scripts, with the original's own screens: the three bookmarks and the season select, the message windows (also written vertically), the buttons under them, its history, settings and save screens, the extra story and the opening movie. Every command the scripts use is implemented and checked against the original program. Automated tests play a published walkthrough to every heroine's true and bad ending, the extra story and the after-stories of the expert clear. |
 | OverflowADV3 (`OF_ADV3.EXE`) | Snow Radish Vacation (Overflow, 2001) | Playable from start to finish on its original scripts, with the original's own screens: the title, the uniform select, the map with its clock, the message window, choices and history, the falling snow of the opening and the staff roll. Its transitions are drawn as the original's CPU module draws them (dissolves, mosaic, slides, figures walking in). Scene replay offers the scenes the original saved for itself, plus the opening and the ending. Automated tests play a published walkthrough to 神楽's happy ending and the two endings that branch from it, checking the map's clock at every visit, and replay every scene to its end. |
 | Overflow MainSystem (`MainSystem.exe`) | 妹でいこう！ (Overflow, 2002) | Playable from start to finish on its original scripts, with the original's own title (the logo, the cover and its menu with the extras), message window with its buttons and turning orbs, name plates, choices, its backlog, manga symbols, mouths moving with the voice, every transition (fades, cross-fades and mask wipes), the opening movie and the staff roll. Every command the scripts use is implemented and checked against the original program, and the gallery, music room and scene replay follow the original's own tables. Automated tests play two published walkthroughs to every heroine's ending through the staff roll, in the order the routes open, and replay every scene to its end. |
+| OverflowADV2 build 201 (`pleasure.exe`) | ぷれじゃ〜ボックス (Overflow, 2001) | Playable from start to finish on its original scripts, with the original's own screens: the start menu with its two hosts, the message and choice windows of every style, the quiz (クイズDEぽんぽん) and the typing game (ピュアチャッター) with their opponents, lessons, options and score sheets, the Pure Mail side story with its title, the after-stories' switches, the staff room, the oden stall, its history and the staff roll. Every engine function the scripts use is implemented and checked against the original program; the typing game reads the keys by their place on a Japanese keyboard, as the original does, for romaji or kana input. Automated tests reach every ending of the side story, beat every opponent of both games, open every after-story and show every message the scripts can reach. |
 
 More engines are planned. If you would like a game supported, open a
 [game request](https://github.com/Yamato6/VNRevival/issues/new/choose).
@@ -166,7 +170,8 @@ More engines are planned. If you would like a game supported, open a
    `AO_VO.exe`, `AO_VO.TSD` and the `DATA*.TCD` files; for Snow Radish
    Vacation, the one with `OF_ADV3.EXE`, `OF_ADV3.INI` and `PACK`; for
    妹でいこう！, the one with `MainSystem.exe`, `GAME.INI` and the `pack`
-   and `module` folders).
+   and `module` folders; for ぷれじゃ〜ボックス, the one with `pleasure.exe`,
+   `OF_ADV21.INI` and `pack`).
 3. Click the game to play.
 
 The packages are not signed by Microsoft or notarised by Apple, so the

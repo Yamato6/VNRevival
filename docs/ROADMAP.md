@@ -66,6 +66,8 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
 - [x] Translations: messages, choices, names, the quiz and the typing game's words
 - [x] Every ending and after-story reached headless (side-story walkthrough, every message shown)
 - [x] Interface tour (start menu, typing and quiz titles, side story, options, history, extras)
+- [x] Every engine function checked against the original program; its own history screen
+- [x] Manual, developer notes and the supported games table
 
 ## Player
 

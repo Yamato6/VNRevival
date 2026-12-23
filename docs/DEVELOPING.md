@@ -11,6 +11,7 @@ releases are made. For playing, see the [user manual](MANUAL.md).
 * [果てしなく青い: what is implemented](#果てしなく青い-what-is-implemented)
 * [Snow Radish Vacation: what is implemented](#snow-radish-vacation-what-is-implemented)
 * [妹でいこう！: what is implemented](#妹でいこう-what-is-implemented)
+* [ぷれじゃ〜ボックス: what is implemented](#ぷれじゃボックス-what-is-implemented)
 * [Release packages](#release-packages)
 * [Working on VNTools-rs at the same time](#working-on-vntools-rs-at-the-same-time)
 
@@ -20,13 +21,13 @@ releases are made. For playing, see the [user manual](MANUAL.md).
 VNTools-rs (format crates)      VNRevival
 ┌──────────────────────┐        ┌───────────────────────────────────────┐
 │ overflow-adv2        │──────▶ │ vnr-adv2   backend: engine → Session   │
-│   packs, LZSS, ...   │        │ vnr-lpp    backend: engine → Session   │
-│ overflow-lpp         │──────▶ │ vnr-tcd3   backend: engine → Session   │
-│ topcat-tcd3          │──────▶ │ vnr-adv3   backend: engine → Session   │
-│ overflow-adv3        │──────▶ │ vnr-mainsystem  backend → Session      │
-│ overflow-mainsystem  │──────▶ │ vnr-core   runtime, interface, Backend │
-│ indeo, mpeg1 (video) │        │ vnrevival  the executable              │
-│ vntools-po           │        │                                        │
+│   packs, LZSS, ...   │        │ vnr-pbox   backend over vnr-adv2       │
+│ overflow-lpp         │──────▶ │ vnr-lpp    backend: engine → Session   │
+│ topcat-tcd3          │──────▶ │ vnr-tcd3   backend: engine → Session   │
+│ overflow-adv3        │──────▶ │ vnr-adv3   backend: engine → Session   │
+│ overflow-mainsystem  │──────▶ │ vnr-mainsystem  backend → Session      │
+│ indeo, mpeg1 (video) │        │ vnr-core   runtime, interface, Backend │
+│ vntools-po           │        │ vnrevival  the executable              │
 └──────────────────────┘        └───────────────────────────────────────┘
 ```
 
@@ -624,6 +625,112 @@ comes. `the_staff_roll_runs_to_the_logo`, `every_scene_replays_to_its_end`
 and `every_gallery_picture_and_track_is_there` check the rest of the
 extras and the ending, and `the_backlog_shows_the_history` the
 backlog.
+
+## ぷれじゃ〜ボックス: what is implemented
+
+ぷれじゃ〜ボックス runs on build 201 of OverflowADV2 (`pleasure.exe`,
+`OF_ADV21.INI`): the same bytecode and picture formats as Pure Mail, but
+packs in another layout, sound at 22 050 Hz, MIDI music beside the
+recorded one, and a function table of its own (125 ids, with the quiz,
+the typing game and their menus). VNTools-rs's `overflow-adv2` reads it,
+and its `FORMATS.md` documents the build in its "Build 201" sections.
+`vnr-pbox` uses `vnr-adv2` as a library (the script machine,
+transitions, characters, movies, the history's layout) and
+`vnr_adv3::text` for the text layout, which `pleasure.exe` shares with
+`OF_ADV3.EXE` (D13, D17). Its engine stops with a request wherever the
+original waits, and the session and the headless tests answer it (D14,
+D15). `PBOX_GAME_DIR` points the tests at the game.
+
+Implemented: every engine function the scripts call, each one checked
+against its handler in `pleasure.exe` (`game.rs` lists all 125; the ones
+no script calls are reported once if they ever run). The scene (the
+backgrounds, characters with their mouths, the mouths of the background
+pictures, pop-ups, labels, the PC clock and the oden stall's `.sanm`
+animation); sound at the pack's rate, music as MIDI through the
+SoundFont or recorded (`BgmType` in the INI, or *Settings → Game*);
+the message windows of all ten styles with their pictures, buttons,
+paging and click-wait marks; the choice windows of both looks with the
+records of what was picked; the transitions the scripts and the program
+use (cut, fade, Pure Mail's pattern and morning wipes, the quiz's mosaic
+cross-fade, the `OVERFLOW.ALPM` blend); the opening movie
+(Indeo 5); the staff roll. The game's own screens are drawn from its
+pictures as the program builds them (`screens/`): the greeting and the
+start menu with its previews, the side story's title, the staff room,
+the after-stories' switches, the quiz (title, opponents, options, the
+round with its lamps, continue) and the typing game (title, menus,
+lesson boards, options, VS screens, the round with its guide, gauges and
+remarks, continue, the score sheets). The typing game reads keys by
+their position on a JIS keyboard through the program's own table, for
+romaji and kana input alike (D18). The history is the original's
+(`0x405260`): `PushTraceRecord`'s records laid out again from the
+script text with its markup, with the bar, keys and dragging of Pure
+Mail's.
+
+What outlives a play-through is kept as the original keeps it and
+imported from its `SAVE` folder the first time: the flags
+(`SAVEFL99.SAV`), and the read and choice records (`SAVERD99.SAV`,
+`SAVESW99.SAV`) while `SAVETM99.SAV` says they belong to the same
+scripts, as the original checks. The flags are written back where the
+original writes them (at the start of `sys 54`, `96` and `d5`), not on
+every change. Saving follows the original's save points: a message or
+a choice of a story after `sys 13`, never on the menus or in the
+games. The voice switches, the per-character switches and the
+minigames' options come from `OF_ADV21.INI`; the options the quiz and
+typing screens change are kept in `options.json`, as the original keeps
+them in its INI. Variable 0x15 tells the scripts whether the window
+fills the screen, from VNRevival's full-screen setting.
+
+The original keeps Pure Mail's CG and music modes, but no script calls
+them and their pictures are not in the packs; VNRevival's extras hold
+the wallpapers of the `OMAKE` folder, event pictures from the scripts
+and the music table `sys 70` plays from, recorded as VNRevival plays
+them (D19). The desktop wallpaper `sys 1c` would install is only added
+to the gallery.
+
+The known differences are deliberate or not yet settled:
+
+- VNRevival's own save format. The original's save slots
+  (`SAVESY*.SAV`) are not read, and where the original saves the last
+  message's point (at a click wait, or on one of the stories' screens)
+  VNRevival does not offer saving.
+- Alt+Enter switches the window without changing the full-screen
+  setting, so variable 0x15 keeps the setting's value until the setting
+  itself changes.
+- The original's history opens whenever a message or a choice waits,
+  also where there is no save point (the greeting, the menus'
+  messages), and so does VNRevival's here; with high contrast on it is
+  VNRevival's history.
+- The text is typed at VNRevival's text speed and drawn in the font
+  chosen there; translated text is laid out without markup, and
+  translated typing words are typed letter by letter (D20).
+- A click on the boot animation (`osboot`) jumps to its last frame; the
+  original fades to it.
+- The score list of the typing game keeps ten totals; the original
+  writes an eleventh over its count, which is not modelled.
+- `OF_ADV21.INI`'s `FaceAnime` is not followed (mouths always move), and
+  the typing game's continue screen clears to black where `MesBackCg`
+  would darken it.
+- 114 voice names in the scripts are not in `VOICE.DAT`; the original
+  plays nothing for them, and so does VNRevival. The Indeo 3 copy of the
+  movie is not read: `sys 35` plays the Indeo 5 file.
+- Open: the quiz writes its question in (240, 240, 232) on a white
+  bubble, which reads poorly; this still has to be compared with the
+  original running.
+
+The behaviour comes from reading the program, not from traces of the
+original running; a difference found by playing both side by side is
+a bug.
+
+`every_ending_is_reached` (`tests/endings.rs`) plays the side story by a
+published walkthrough, three routes to its happy and bad endings, beats every
+opponent of the typing game (losing each one's first match and going
+on with a continue) and of the quiz (in eight orders, and a game over),
+takes the lessons, opens every after-story mask, the staff room, the
+extras guide with both screen modes and the greetings at four hours of
+the day, and then checks that every message the scripts can show was
+shown, except the few no path reaches. The session's tests check the
+screens, windows, transitions, saves, translations and history, and
+`pbox_interface_tour` (in `vnrevival`) shoots the interface.
 
 ## Working on VNTools-rs at the same time
 
