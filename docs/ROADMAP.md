@@ -71,6 +71,18 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
 - [x] Manual, developer notes and the supported games table
 - [x] Complete in 1.2.0
 
+### サマー・ラディッシュ・バケーション！！ — Overflow MainSystem with XML scripts (`vnr-summer-radish`)
+- [x] Crate and detection
+- [ ] Script machine: the XML scripts and their functions, recorded steps
+- [ ] Scene, sound and text; every file the scripts ask for is found
+- [ ] The original message window, choices and wipes
+- [ ] Title, name entry, uniforms, maps, the part-time job, staff roll, opening movie
+- [ ] CG, sound and replay modes
+- [ ] Saves, globals kept across playthroughs, import of the original's `SAVE` folder, settings
+- [ ] Translations
+- [ ] Every ending reached headless; interface tour
+- [ ] Manual, developer notes and the supported games table
+
 ## Player
 
 - [x] Library, menus, saves, history, settings, extras, accessibility, interface languages

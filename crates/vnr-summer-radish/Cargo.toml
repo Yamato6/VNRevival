@@ -1,0 +1,17 @@
+[package]
+name = "vnr-summer-radish"
+description = "VNRevival backend for Overflow's MainSystem engine with XML scripts (サマー・ラディッシュ・バケーション！！)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+vnr-core.workspace = true
+vnr-mainsystem.workspace = true
+overflow-mainsystem.workspace = true
+
+[lints]
+workspace = true

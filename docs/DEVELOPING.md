@@ -26,6 +26,7 @@ VNTools-rs (format crates)      VNRevival
 │ topcat-tcd3          │──────▶ │ vnr-tcd3   backend: engine → Session   │
 │ overflow-adv3        │──────▶ │ vnr-adv3   backend: engine → Session   │
 │ overflow-mainsystem  │──────▶ │ vnr-mainsystem  backend → Session      │
+│                      │        │ vnr-summer-radish  over vnr-mainsystem │
 │ indeo, mpeg1 (video) │        │ vnr-core   runtime, interface, Backend │
 │ vntools-po           │        │ vnrevival  the executable              │
 └──────────────────────┘        └───────────────────────────────────────┘
@@ -92,6 +93,7 @@ Tests that need real game data are skipped unless an environment variable
 points at the install: `ADV2_GAME_DIR` for Pure Mail, `LPP_GAME_DIR` for
 Large PonPon, `TCD3_GAME_DIR` for 果てしなく青い, `ADV3_GAME_DIR` for Snow
 Radish Vacation, `PBOX_GAME_DIR` for ぷれじゃ〜ボックス,
+`SUMMER_RADISH_GAME_DIR` for サマー・ラディッシュ・バケーション！！,
 `MAINSYSTEM_GAME_DIR` for 妹でいこう！ (whose own tests
 save screenshots of the prologue, the title and the staff roll to
 `MAINSYSTEM_SHOTS`). With `VNR_SHOT_DIR` set,
@@ -113,6 +115,7 @@ checks that every installed game is recognised by its own backend only.
 ADV2_GAME_DIR="/path/to/PMAILDVD" LPP_GAME_DIR="/path/to/LPONPON" \
 TCD3_GAME_DIR="/path/to/AO_VO" ADV3_GAME_DIR="/path/to/SNOWRADISH" \
 MAINSYSTEM_GAME_DIR="/path/to/PlentyOfPretty" PBOX_GAME_DIR="/path/to/PBOX" \
+SUMMER_RADISH_GAME_DIR="/path/to/SummerRadish1.1" \
 cargo test
 ```
 

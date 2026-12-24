@@ -6,7 +6,8 @@ Settled choices for VNRevival. New ones get the next number.
 codec DLLs stay out (`.gitignore`). VNRevival plays the user's own copy;
 tests find each game through an environment variable (`ADV2_GAME_DIR`,
 `LPP_GAME_DIR`, `TCD3_GAME_DIR`, `ADV3_GAME_DIR`, `MAINSYSTEM_GAME_DIR`,
-`PBOX_GAME_DIR`) and are skipped when it is not set. CI has no game data.
+`PBOX_GAME_DIR`, `SUMMER_RADISH_GAME_DIR`) and are skipped when it is not
+set. CI has no game data.
 
 **D2. Formats live in VNTools-rs, behaviour lives here.** File formats,
 script parsing and text export are VNTools-rs crates; VNRevival depends on
@@ -157,3 +158,10 @@ its own width.
 goes (one pixel each way unless the program says otherwise; Large
 PonPon's `Config19` shadow is two right and one down). The edge setting
 still decides whether there is a shadow, an outline or neither.
+
+**D24. MainSystem with XML scripts gets its own crate.** サマー・
+ラディッシュ・バケーション！！ runs on a later MainSystem: packs, pictures and
+INI layout are those of 妹でいこう！, but the scripts are XML and the
+functions, screens and saves are others. As with D13,
+`vnr-summer-radish` uses `vnr-mainsystem` as a library for what they
+share instead of adding a variant to it.

@@ -98,6 +98,7 @@ fn backends() -> Vec<Box<dyn Backend>> {
         Box::new(vnr_lpp::Lpp),
         Box::new(vnr_mainsystem::MainSystem),
         Box::new(vnr_pbox::Pbox),
+        Box::new(vnr_summer_radish::SummerRadish),
         Box::new(vnr_tcd3::Tcd3),
     ]
 }
@@ -368,7 +369,8 @@ mod tests {
 
     /// Each installed game (`ADV2_GAME_DIR`, `LPP_GAME_DIR`,
     /// `TCD3_GAME_DIR`, `ADV3_GAME_DIR`, `MAINSYSTEM_GAME_DIR`,
-    /// `PBOX_GAME_DIR`) is claimed by its own backend and by no other.
+    /// `PBOX_GAME_DIR`, `SUMMER_RADISH_GAME_DIR`) is claimed by its own
+    /// backend and by no other.
     #[test]
     fn each_game_is_claimed_by_one_backend() {
         let games = [
@@ -378,6 +380,7 @@ mod tests {
             ("ADV3_GAME_DIR", "adv3"),
             ("MAINSYSTEM_GAME_DIR", "mainsystem"),
             ("PBOX_GAME_DIR", "pbox"),
+            ("SUMMER_RADISH_GAME_DIR", "summer-radish"),
         ];
         for (var, engine) in games {
             let Some(dir) = std::env::var_os(var) else {
