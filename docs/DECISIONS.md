@@ -140,3 +140,14 @@ reaches its picture on its own, checked by a test). A scene opens once its
 picture is in the gallery, so the two fill in together. A replay must not
 change the player's progress: the flags are put back when it ends, the
 flags are not written during it and it cannot be saved.
+
+**D22. Large PonPon's wrapped lines are spread like the original's, on
+VNRevival's own breaks.** Lines still break where VNRevival's font
+reaches 656 px (the player's text size and font differ from the
+original's GDI glyphs), but a line broken there is drawn as
+`Msg_ShowPage` (`0x408000`) draws one: each glyph at the whole pixel
+below a pen that moves by its width and an equal share of the room the
+line leaves, so the line ends at 656 px. The last line of a paragraph
+and of a page keep their natural spacing. VNRevival's larger box, used
+when a page does not fit the original window, spreads the same way over
+its own width.

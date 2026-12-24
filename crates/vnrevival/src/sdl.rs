@@ -298,6 +298,9 @@ pub fn run(app: &mut Shell, mixer: &Mixer, scale: u32) -> Result<(), String> {
     let arrow = Cursor::from_system(SystemCursor::Arrow).ok();
     let mut pointer: Option<Arc<Pointer>> = None;
     let mut _cursor: Option<Cursor>;
+    // Whether the game hides the pointer (shown at start).
+    let mouse = sdl.mouse();
+    let mut hidden = false;
 
     'main: loop {
         for event in events.poll_iter() {
@@ -394,6 +397,11 @@ pub fn run(app: &mut Shell, mixer: &Mixer, scale: u32) -> Result<(), String> {
             }
             _cursor = made;
             pointer = wanted;
+        }
+        let wanted = app.hides_pointer();
+        if wanted != hidden {
+            mouse.show_cursor(!wanted);
+            hidden = wanted;
         }
 
         let wanted = app.text_input();

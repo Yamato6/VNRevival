@@ -2245,6 +2245,12 @@ impl Session for Game {
         self.engine.backlog.is_some()
     }
 
+    /// `Movie.mod` hides the pointer once a movie starts (`ShowCursor(FALSE)`
+    /// at `0x10001351`) and shows it again when it stops (`0x1000136d`).
+    fn hides_pointer(&self) -> bool {
+        self.engine.movie.is_some()
+    }
+
     fn can_save(&self) -> bool {
         matches!(self.engine.mode, Mode::Message | Mode::Choice { .. })
     }
@@ -2763,6 +2769,7 @@ mod tests {
         assert!(matches!(game.engine.movie("OPEN.avi"), Flow::Wait));
         assert_eq!(game.engine.mode, Mode::Movie);
         assert!(mixer.is_playing(CHANNEL_MOVIE));
+        assert!(game.hides_pointer(), "no pointer over the movie");
 
         // Behind a menu the sound, and with it the picture, holds.
         mixer.mix(&mut [0i16; 1470]);
@@ -2791,6 +2798,7 @@ mod tests {
         }
         assert!(game.engine.movie.is_none());
         assert!(!mixer.is_playing(CHANNEL_MOVIE));
+        assert!(!game.hides_pointer(), "the pointer is back");
     }
 
     /// The mouths step through the pattern every 125 ms while the voice

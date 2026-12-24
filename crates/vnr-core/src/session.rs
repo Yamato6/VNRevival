@@ -226,6 +226,12 @@ pub trait Session {
         None
     }
 
+    /// Whether the game hides the mouse pointer now (some originals hide
+    /// it while a movie plays).
+    fn hides_pointer(&self) -> bool {
+        false
+    }
+
     /// Applies the player's settings (text speed, volumes, window).
     fn apply(&mut self, _settings: &Settings) {}
 

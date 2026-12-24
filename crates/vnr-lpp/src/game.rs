@@ -2122,9 +2122,9 @@ impl Game {
                 // Only the lines that fit.
                 let mut room = bottom + 2.0 - top;
                 let fitting: Vec<Line> = (lines.into_iter())
-                    .take_while(|(_, _, largest)| {
-                        let fits = *largest <= room;
-                        room -= e.player.line_height(*largest);
+                    .take_while(|l| {
+                        let fits = l.largest <= room;
+                        room -= e.player.line_height(l.largest);
                         fits
                     })
                     .collect();
@@ -2265,9 +2265,17 @@ impl Game {
     }
 }
 
-/// A page's lines as (index of their first character, characters, largest
-/// size): `{spacing p}` scales the player's size.
-type Line = (usize, Vec<char>, f32);
+/// A line of a page.
+struct Line {
+    /// The index of its first character.
+    at: usize,
+    chars: Vec<char>,
+    /// Its largest size: `{spacing p}` scales the player's size.
+    largest: f32,
+    /// The width its glyphs are spread over, for a line broken by the
+    /// width.
+    justify: Option<f32>,
+}
 
 /// The game text's style at `size`, in white.
 fn text_style(player: &PlayerSettings, size: f32) -> TextStyle {
@@ -2285,7 +2293,10 @@ fn text_style(player: &PlayerSettings, size: f32) -> TextStyle {
 
 /// Draws the first `shown` characters of `lines` of `page` from
 /// (`left`, `top`), in runs of one colour slot and size on each line's
-/// baseline; `style` gives a run's style.
+/// baseline; `style` gives a run's style. A justified line is drawn a
+/// glyph at a time, as `Msg_ShowPage` (`0x408000`) places it: at the
+/// whole pixel below a pen that moves by the glyph's width and an equal
+/// share of the room the line leaves.
 #[allow(clippy::too_many_arguments)]
 fn draw_lines(
     canvas: &mut Surface,
@@ -2298,12 +2309,31 @@ fn draw_lines(
     style: &dyn Fn(i32, f32) -> TextStyle,
 ) {
     let size = player.text_px();
-    for (at, chars, largest) in lines {
-        let shown = shown.saturating_sub(*at).min(chars.len());
+    for line in lines {
+        let (at, chars) = (line.at, &line.chars);
+        let shown = shown.saturating_sub(at).min(chars.len());
         if shown == 0 {
             break;
         }
-        let baseline = top + font.ascent(*largest);
+        let baseline = top + font.ascent(line.largest);
+        if let Some(width) = line.justify {
+            let mut buf = [0u8; 4];
+            let widths: Vec<f32> = (chars.iter().enumerate())
+                .map(|(i, c)| font.measure(c.encode_utf8(&mut buf), size * page.scale(at + i)))
+                .collect();
+            let share = ((width - widths.iter().sum::<f32>()) / chars.len() as f32).max(0.0);
+            let mut pen = left;
+            for (i, c) in chars[..shown].iter().enumerate() {
+                let glyph_size = size * page.scale(at + i);
+                let glyph_top = baseline - font.ascent(glyph_size);
+                let glyph = c.encode_utf8(&mut buf);
+                let style = style(page.colour(at + i), glyph_size);
+                canvas.text(font, pen.floor(), glyph_top, glyph, style);
+                pen += widths[i] + share;
+            }
+            top += player.line_height(line.largest);
+            continue;
+        }
         let mut x = left;
         let mut start = 0;
         while start < shown {
@@ -2317,7 +2347,7 @@ fn draw_lines(
             x += font.measure(&run, run_size);
             start = end;
         }
-        top += player.line_height(*largest);
+        top += player.line_height(line.largest);
     }
 }
 
@@ -2327,13 +2357,22 @@ fn layout_page(font: &mut Font, page: &Page, size: f32, width: f32) -> Vec<Line>
     let mut at = 0;
     for paragraph in page.text.split('\n') {
         let base = at;
-        for text_line in font.wrap_sized(paragraph, width, |i| size_of(base + i)) {
+        let wrapped = font.wrap_sized(paragraph, width, |i| size_of(base + i));
+        let last = wrapped.len().saturating_sub(1);
+        for (row, text_line) in wrapped.into_iter().enumerate() {
             let chars: Vec<char> = text_line.chars().collect();
             let largest = (0..chars.len())
                 .map(|i| size_of(at + i))
                 .fold(size, f32::max);
-            at += chars.len();
-            lines.push((at - chars.len(), chars, largest));
+            let len = chars.len();
+            lines.push(Line {
+                at,
+                chars,
+                largest,
+                // A line broken by the width fills it.
+                justify: (row < last).then_some(width),
+            });
+            at += len;
         }
         // The `\n`.
         at += 1;
@@ -2344,7 +2383,7 @@ fn layout_page(font: &mut Font, page: &Page, size: f32, width: f32) -> Vec<Line>
 /// The height of a page's lines, and of the speaker's line before them.
 fn page_height(player: &PlayerSettings, lines: &[Line], speaker: bool, line: f32) -> f32 {
     (lines.iter())
-        .map(|(_, _, largest)| player.line_height(*largest))
+        .map(|l| player.line_height(l.largest))
         .sum::<f32>()
         + if speaker { line } else { 0.0 }
 }
@@ -2783,6 +2822,63 @@ mod tests {
         assert_eq!(chapter_name(7), Some("七日目"));
         assert_eq!(chapter_name(10), Some("エピローグ"));
         assert_eq!(chapter_name(11), None);
+    }
+
+    /// A line broken by the width is spread over it, as `Msg_ShowPage`
+    /// does; the last line of a paragraph is not.
+    #[test]
+    fn wrapped_lines_fill_the_width() {
+        let Ok(mut font) = vnr_core::FontChoice::Original.load(vnr_core::FontFamily::Gothic) else {
+            eprintln!("no font, skipping");
+            return;
+        };
+        let mut page = Page::default();
+        page.text =
+            "ごめんなさい。ヘンな意味があった訳じゃなくて、ただ聞いてみたかっただけ\nでも".into();
+        let (size, width) = (20.0, 200.0);
+        let lines = layout_page(&mut font, &page, size, width);
+        assert!(lines.len() > 3);
+        let last = lines.len() - 1;
+        assert!(lines[..last - 1].iter().all(|l| l.justify == Some(width)));
+        assert!(lines[last - 1].justify.is_none() && lines[last].justify.is_none());
+        assert_eq!(lines[last].chars, ['で', 'も']);
+
+        // The first line's ink ends near the width, the last line's near
+        // its natural end.
+        let right = |font: &mut Font, line: &Line| {
+            let mut canvas = Canvas::new(240, 40);
+            let player = PlayerSettings::default();
+            let style = |_: i32, size: f32| TextStyle {
+                size,
+                color: Color::WHITE,
+                shadow: None,
+                outline: false,
+                bold: false,
+            };
+            let one = [Line {
+                at: line.at,
+                chars: line.chars.clone(),
+                largest: line.largest,
+                justify: line.justify,
+            }];
+            let mut surface = Surface::unscaled(&mut canvas);
+            let at = (0.0, 0.0);
+            draw_lines(
+                &mut surface,
+                font,
+                &player,
+                &page,
+                &one,
+                at,
+                usize::MAX,
+                &style,
+            );
+            let inked = |x: u32| (0..40).any(|y| canvas.pixel(x, y).r > 128);
+            (0..240).rev().find(|&x| inked(x)).unwrap() as f32
+        };
+        assert!(width - right(&mut font, &lines[0]) <= size * 0.25);
+        let natural = font.measure(&lines[last].chars.iter().collect::<String>(), size);
+        assert!((right(&mut font, &lines[last]) - natural).abs() <= size * 0.25);
     }
 
     /// Opens the game in `LPP_GAME_DIR`; `None` without it or without a

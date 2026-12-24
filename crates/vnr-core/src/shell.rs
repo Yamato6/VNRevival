@@ -789,6 +789,11 @@ impl Shell {
         self.session.pointer().filter(|_| self.in_game())
     }
 
+    /// Whether the game hides the mouse pointer, while it is in front.
+    pub fn hides_pointer(&self) -> bool {
+        self.in_game() && self.session.hides_pointer()
+    }
+
     /// Where the game's screen is drawn.
     pub fn viewport(&self) -> Rect {
         let (gw, gh) = (self.game.width().max(1), self.game.height().max(1));
@@ -2194,6 +2199,10 @@ mod tests {
             }))
         }
 
+        fn hides_pointer(&self) -> bool {
+            true
+        }
+
         fn gallery(&mut self) -> Vec<crate::session::GalleryEntry> {
             vec![
                 crate::session::GalleryEntry {
@@ -2680,6 +2689,7 @@ mod tests {
             shell.pointer().is_some(),
             "the game's pointer over the game"
         );
+        assert!(shell.hides_pointer(), "the game hides it over the game");
         // Escape reaches the game, which closes its history.
         let escape = InputEvent::KeyDown(Key::Escape);
         step(
@@ -2704,6 +2714,7 @@ mod tests {
             shell.pointer().is_none(),
             "the system's pointer over the pause"
         );
+        assert!(!shell.hides_pointer(), "shown over the pause");
         let i = PAUSE_ITEMS
             .iter()
             .position(|&k| k == "pause.history")

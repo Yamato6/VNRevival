@@ -795,7 +795,8 @@ mod tests {
     }
 
     /// Goes through the interface with 妹でいこう！: a new game, the game's
-    /// options and the extras, with a replay (needs `MAINSYSTEM_GAME_DIR`;
+    /// own backlog and options, its own title with おたのしみ, and the
+    /// extras, with a replay (needs `MAINSYSTEM_GAME_DIR`;
     /// screenshots go to `$VNR_SHOT_DIR` as `mainsystem-*.png`).
     #[test]
     fn mainsystem_interface_tour() {
@@ -810,6 +811,9 @@ mod tests {
             mods: Some(scratch.join("mods")),
             ..LaunchOptions::default()
         };
+        // A finished game (system bit 0): the title shows おたのしみ.
+        std::fs::create_dir_all(scratch.join("saves")).unwrap();
+        std::fs::write(scratch.join("saves").join("SYSTEM.BIN"), [1u8]).unwrap();
         let (info, session) = open(Path::new(&dir), &options).unwrap();
         assert_eq!(info.engine, "mainsystem");
         std::fs::create_dir_all(scratch.join("data")).unwrap();
@@ -859,12 +863,41 @@ mod tests {
         let canvas = vnr_core::run_headless(&mut shell, &mixer, 60, &[]);
         shoot(&canvas, "game");
 
+        // The game's own backlog: the wheel up opens it, Escape closes it.
+        let canvas = vnr_core::run_headless(&mut shell, &mixer, 2, &[(0, InputEvent::Wheel(1))]);
+        assert!(shell.session().own_screen(), "no backlog");
+        shoot(&canvas, "backlog");
+        vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::Escape))]);
+        assert!(!shell.session().own_screen() && shell.in_game());
+
         // The game's own options.
         vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::F(4)))]);
         let canvas = vnr_core::run_headless(&mut shell, &mixer, 2, &[(0, click(980, 160))]);
         shoot(&canvas, "settings-game");
         vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::Escape))]);
         assert!(shell.in_game());
+
+        // The game's own title as the start screen: main menu (pause, 7th
+        // item) goes to it. Clicks above the buttons pass the logo and the
+        // cover. The 800×600 game fills 960×720 from x = 160, so a button
+        // at the game's y = 323 + 45 i is at 388 + 54 i here.
+        let mut settings = shell.settings().clone();
+        settings.start = vnr_core::settings::StartScreen::Original;
+        shell.set_settings(settings.clone());
+        vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::Escape))]);
+        vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, click(600, 530))]);
+        assert!(shell.in_game() && shell.session().at_title());
+        let past: Vec<_> = (0..20).map(|i| (i * 30, click(640, 200))).collect();
+        vnr_core::run_headless(&mut shell, &mixer, 600, &past);
+        let canvas = vnr_core::run_headless(&mut shell, &mixer, 60, &[]);
+        assert!(shell.session().at_title());
+        shoot(&canvas, "title");
+        // おたのしみ (4th button), and back (its 4th).
+        let canvas = vnr_core::run_headless(&mut shell, &mixer, 60, &[(0, click(640, 574))]);
+        shoot(&canvas, "title-extras");
+        vnr_core::run_headless(&mut shell, &mixer, 60, &[(0, click(640, 574))]);
+        settings.start = vnr_core::settings::StartScreen::Universal;
+        shell.set_settings(settings);
 
         // Main menu (pause, 7th item), then the extras.
         vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::Escape))]);

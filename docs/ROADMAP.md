@@ -24,7 +24,7 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
 - [x] Every engine function, checked against the original program; MIDI music
 - [x] Title, map, heart menu, gallery, log, original window; every ending played by the tests
 - [x] Complete in 0.8.0
-- [ ] Justify wrapped lines to 656 px like the original window
+- [x] Justify wrapped lines to 656 px like the original window
 - [ ] The `Config19` text shadow (the player's outline is used instead)
 - [ ] Check the extras tab positions clicked by `lpp_interface_tour`
 
@@ -45,8 +45,8 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
 - [x] Its own backlog, text overlay, a held opening movie behind menus
 - [x] Every heroine's ending played by the tests
 - [x] Complete in 1.1.0
-- [ ] Hide the pointer while the opening movie plays, as the original does
-- [ ] Screenshots of the game's own screens in `mainsystem_interface_tour`
+- [x] Hide the pointer while the opening movie plays, as the original does
+- [x] Screenshots of the game's own screens in `mainsystem_interface_tour`
 
 ### ぷれじゃ〜ボックス — OverflowADV2 build 201 (`vnr-pbox`)
 - [x] Crate and detection; Pure Mail's backend leaves the folder to this one

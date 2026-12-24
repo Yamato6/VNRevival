@@ -330,9 +330,10 @@ known differences are deliberate:
   format.
 - The music plays through a General MIDI SoundFont, not the sound
   card's synthesizer the original relied on.
-- Line breaking follows VNRevival's rules: wrapped lines are not spread
-  to the window's width, and the text edge is the player's setting
-  (the original's `Config19` is a shadow, which is one of them).
+- Lines break where VNRevival's font reaches 656 px, with its own
+  kinsoku rules; a line broken there is spread to that width as the
+  original spreads it. The original's `Config19` text shadow is
+  replaced by the player's outline setting.
 - Speaker plates are shown without their 【】, and a page too tall for
   the original window (larger text sizes) gets VNRevival's box.
 
@@ -559,7 +560,8 @@ modules; the manga symbols of `GObj_Manpu` (`MANP` sequences with their
 rests and changes); the mouths of the event pictures and sprites
 (`GObj_SubAnime`), moved every 125 ms through the original's pattern
 while the voice is louder than its threshold; the opening movie
-(`OPEN.avi`, Indeo 5 with Microsoft ADPCM sound); the original's title
+(`OPEN.avi`, Indeo 5 with Microsoft ADPCM sound), with the pointer
+hidden while it plays as `Movie.mod` does; the original's title
 (the logo with its voice once the game is finished, the cover, the menu
 of `menu.TEXB` and its extras submenu); the original's backlog
 (`backlog`, states 0xc8 and 0xc9: the scene under black at half
@@ -615,9 +617,6 @@ known differences are deliberate or not yet settled:
 - How a mask wipe's progress runs over its time is computed in floating
   point the decompiler loses; it is taken to run from 0 to
   `128 + (128 >> s)` so that the last pixels finish at the end.
-- The original has no mouse pointer of its own (only the system
-  arrow); its `Movie.mod` hides the pointer while the opening movie
-  plays, and VNRevival leaves it visible.
 - 春瑠's first recollection is listed twice in the original's table (the
   same scene, with two thumbnails); VNRevival lists it once. 冬乃's
   fourth has no thumbnail, as in the original: her sheet holds three.
