@@ -123,9 +123,15 @@ impl Default for SystemData {
 }
 
 impl SystemData {
-    /// The values of the original's `SYSTEM.DAT`.
-    pub fn from_original(data: &[u8]) -> Option<Self> {
+    /// The values of the original's `SYSTEM.DAT`. Its scenes visited are
+    /// numbers (`scene_id` of a label, `Cmd_SC`); `labels` turns them back
+    /// into the label names the scene jump compares.
+    pub fn from_original(data: &[u8], labels: &[String]) -> Option<Self> {
         let s = topcat_tcd3::save::SystemData::parse(data).ok()?;
+        let scenes_done = (s.scenes_visited().iter())
+            .filter_map(|&id| (labels.iter()).find(|l| topcat_tcd3::save::scene_id(l) == Some(id)))
+            .cloned()
+            .collect();
         Some(Self {
             settings: s.settings.to_vec(),
             sys: s.sys_vars.iter().map(|&v| v as i32).collect(),
@@ -133,7 +139,7 @@ impl SystemData {
             cg_seen: s.cg_seen.to_vec(),
             book: 0,
             read_lines: s.read_lines.clone(),
-            scenes_done: Vec::new(),
+            scenes_done,
             last_slots: Vec::new(),
         })
     }
@@ -334,8 +340,9 @@ pub struct System {
 
 impl System {
     /// Reads `system.json` from `dir`; the first time, imports the
-    /// original's `SAVE\SYSTEM.DAT` from `root`.
-    pub fn open(dir: Option<&Path>, root: &Path) -> Self {
+    /// original's `SAVE\SYSTEM.DAT` from `root` (`labels` are the
+    /// program's label names).
+    pub fn open(dir: Option<&Path>, root: &Path, labels: &[String]) -> Self {
         let path = dir.map(|d| d.join("system.json"));
         let stored = path
             .as_ref()
@@ -345,7 +352,7 @@ impl System {
             data: stored.clone().unwrap_or_else(|| {
                 vnr_core::resolve_ci(root, "SAVE/SYSTEM.DAT")
                     .and_then(|p| fs::read(p).ok())
-                    .and_then(|d| SystemData::from_original(&d))
+                    .and_then(|d| SystemData::from_original(&d, labels))
                     .unwrap_or_default()
             }),
             path,

@@ -57,6 +57,29 @@ pub struct Ini {
     pub wipes: bool,
     /// `BgmWithVoiceVol50p`: music at half volume while a voice plays.
     pub duck_music: bool,
+    /// Getter indices `0x1e`–`0x23`: `CahterMode`, `CahterCont`,
+    /// `CahterLV`, `PonPonMode`, `QuizCont`, `QuizLV`.
+    pub minigame: [i32; 6],
+    /// Getter indices `0x28 + n`: `CharNN_Cg` for `n` < 20, `Char01_Cg`
+    /// again for 20–31 (`display_init`, `FUN_0041e8b9`). A set value makes
+    /// the scripts show the character's `H` events.
+    pub cg: [i32; 32],
+}
+
+/// The keys behind getter indices `0x1e`–`0x23`, with the EXE's defaults
+/// (key table at `0x4556f0`).
+const MINIGAME_KEYS: [(&str, i32); 6] = [
+    ("CahterMode", 0),
+    ("CahterCont", 3),
+    ("CahterLV", 2),
+    ("PonPonMode", 1),
+    ("QuizCont", 3),
+    ("QuizLV", 1),
+];
+
+/// The EXE's default `CharNN_Cg`: 1 for 萌葱, 浅葱 and 巴 (4–6).
+fn cg_default(n: usize) -> i32 {
+    i32::from((4..=6).contains(&n))
 }
 
 impl Default for Ini {
@@ -130,6 +153,22 @@ impl Ini {
             wipe_wait: int("GrpWipeWait", 15).max(0) as u32,
             wipes: int("GrpWipeFlag", 1) != 0,
             duck_music: int("BgmWithVoiceVol50p", 1) != 0,
+            minigame: MINIGAME_KEYS.map(|(k, d)| int(k, d)),
+            cg: std::array::from_fn(|n| {
+                let n = if n < 20 { n } else { 1 };
+                int(&format!("Char{n:02}_Cg"), cg_default(n))
+            }),
+        }
+    }
+
+    /// The value the getter (`var_get_special_or_flag`) gives for an
+    /// index answered from the INI, `None` for the others.
+    pub fn special(&self, index: u16) -> Option<i32> {
+        let i = usize::from(index);
+        match index {
+            0x1e..=0x23 => Some(self.minigame[i - 0x1e]),
+            0x28..=0x47 => Some(self.cg[i - 0x28]),
+            _ => None,
         }
     }
 
@@ -174,5 +213,25 @@ mod tests {
         assert_eq!(ini.window, [0, 0, 99]);
         assert_eq!(Ini::style_index(0x15), 2);
         assert_eq!(Ini::style_index(1), 0x14);
+    }
+
+    #[test]
+    fn getter_values_follow_the_ini_and_the_exe_defaults() {
+        let ini = Ini::default();
+        assert_eq!(ini.special(0x21), Some(1), "PonPonMode");
+        assert_eq!(ini.special(0x1f), Some(3), "CahterCont");
+        assert_eq!(ini.special(0x28 + 2), Some(0));
+        assert_eq!(ini.special(0x28 + 4), Some(1));
+        assert_eq!(ini.special(0x28 + 6), Some(1));
+        assert_eq!(ini.special(0x28 + 7), Some(0));
+        assert_eq!(ini.special(2), None);
+
+        let ini = Ini::parse(b"PonPonMode=0\nChar04_Cg=0\nChar01_Cg=1\nChar02_Cg=1\n");
+        assert_eq!(ini.special(0x21), Some(0));
+        assert_eq!(ini.special(0x28 + 4), Some(0));
+        assert_eq!(ini.special(0x28 + 2), Some(1));
+        // 20-31 copy Char01_Cg.
+        assert_eq!(ini.special(0x28 + 20), Some(1));
+        assert_eq!(ini.special(0x47), Some(1));
     }
 }

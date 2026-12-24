@@ -867,7 +867,7 @@ impl Game {
     /// Where VNRevival keeps this game's data: `system.json` is read from
     /// it (or imported from the original's `SAVE\SYSTEM.DAT`).
     pub fn set_data_dir(&mut self, dir: Option<PathBuf>) {
-        self.system = System::open(dir.as_deref(), &self.root);
+        self.system = System::open(dir.as_deref(), &self.root, &self.program.label_names);
         self.game_options = dir.as_deref().map(GameOptions::load).unwrap_or_default();
         self.data_dir = dir;
         self.take_options();
@@ -3411,6 +3411,27 @@ mod tests {
             |g| { matches!(g.e.mode, Mode::Message { .. }) }
         ));
         assert_eq!(game.season, 1);
+    }
+
+    /// The install's `SYSTEM.DAT` lists the scenes the original left; the
+    /// prologue is scene 0 and comes in as its label.
+    #[test]
+    fn the_originals_scenes_come_in_as_labels() {
+        let Some(mut game) = open() else { return };
+        let original = vnr_core::resolve_ci(&game.root, "SAVE/SYSTEM.DAT")
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|d| topcat_tcd3::save::SystemData::parse(&d).ok());
+        let Some(original) = original.filter(|s| !s.scenes_visited().is_empty()) else {
+            eprintln!("no SYSTEM.DAT with scenes visited, skipping");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("vnr-tcd3-scenes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        game.set_data_dir(Some(dir.clone()));
+        let done = &game.system.data.scenes_done;
+        assert_eq!(done.len(), original.scenes_visited().len(), "{done:?}");
+        assert!(done.iter().any(|s| s == "S0-R0-00-A"), "{done:?}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

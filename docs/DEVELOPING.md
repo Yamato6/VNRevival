@@ -300,7 +300,11 @@ screens: the title, the map (with the stamina gauge, which blinks from
 the last map's value to the new one before the map takes input), the
 heart menu (and the picture of it each phone call shows) and the staff
 roll. The original's option settings (`ConfigNN`: PonPon
-mode, per-heroine pictures, voices) are VNRevival's game options.
+mode, per-heroine pictures, voices) are VNRevival's game options; as in
+the original's settings dialog, さつき's and キリシマ's switches are listed
+only once the global flags `f4007` and `f4008` are set. A save is
+labelled with the chapter the original's save dialog shows for `b20`
+(プロローグ, 初日 … 七日目, エピローグ).
 
 The text looks as in the original while it fits and high contrast is
 off: the message window is the bottom of the scene darkened, with its
@@ -393,7 +397,9 @@ What outlives a play-through, as in the original's `SAVE/SYSTEM.DAT`
 (imported from it the first time), is kept in `system.json`: the three
 bookmarks with what each season decided, the `Z` flags and `SYS`
 variables, the settings block, the CGs seen, the lines read and the
-scenes finished. Saves are VNRevival's own format.
+scenes finished (the original keeps them as numbers made from the
+label, which the import turns back into label names). Saves are
+VNRevival's own format.
 
 Every command the scripts use is implemented, and each one has been
 checked against its handler in `AO_VO.exe` (the addresses are in
@@ -463,6 +469,13 @@ title (`sys d5`), the uniform select (`sys dc`), the map with the day,
 the clock and the heroines (`sys db`), the falling snow of the opening
 (`sys dd`) and of the staff roll (`sys df`), and the history
 (`FUN_004062a3`).
+
+The getter's indices that the original answers from engine state, not
+from the flag block, are answered the same way: `0x1e`–`0x23` and
+`CharNN_Cg` from `OF_ADV3.INI` (with the EXE's defaults), so the scripts
+take the `stkgr5*` sprites and 萌葱's and 浅葱's `H` events as the
+original does with the shipped INI. Full screen (index 2) and a Large
+PonPon install without its `MAIN.EXE` (index 7) read 0.
 
 What outlives a play-through is kept as the original keeps it and
 imported from its files the first time: the global flags

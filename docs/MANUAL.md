@@ -265,6 +265,9 @@ other options under them:
 * *Voice*: one switch per voiced character, and one for the other women,
   to hear only the voices you want.
 
+As in the original, さつき's and キリシマ's switches show up once their
+stories have begun.
+
 There are more options than fit at once: the mouse wheel scrolls the
 list, and the arrow keys move through it. They are in *Settings → Game*
 as well.
@@ -512,7 +515,8 @@ while it was on. A change shows on the game's own title at once. Progress made w
 VNRevival reads its records the first time (for Pure Mail
 `SAVE\SAVEFL99.SAV`, and the options picked at choices from
 `SAVE\SAVESW99.SAV`; for Large PonPon the `SAVEDATA` folder; for
-果てしなく青い `SAVE\SYSTEM.DAT`, with its bookmarks). 果てしなく青い's music
+果てしなく青い `SAVE\SYSTEM.DAT`, with its bookmarks and the scenes you
+finished, which the jump to the next choice runs through). 果てしなく青い's music
 room opens, as in the original, once a bookmark has finished winter.
 For Snow Radish Vacation VNRevival reads `SAVE\SAVEFL.SAV`,
 `SAVE\SAVERD.SAV` (what you have read) and `SAVE\SAVESW.SAV` (the options

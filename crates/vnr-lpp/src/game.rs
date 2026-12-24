@@ -56,6 +56,29 @@ const START: &str = "START";
 const STEP_BUDGET: usize = 200_000;
 const TRANSLATION_OPTION: &str = "translation";
 const SAVE_VERSION: u32 = 1;
+/// `b20`: the chapter the save dialog names (set by `PRO.OBJ`,
+/// `FIRSTn.OBJ`, `FASAn.OBJ` and `EPI1.OBJ`).
+const CHAPTER_BYTE: usize = 20;
+
+/// The save dialog's name for chapter `b20` (strings `0x421e7c` down to
+/// `0x421e28`, format `0x421dfc`). 八日目 and 九日目 are never set.
+fn chapter_name(b20: u8) -> Option<&'static str> {
+    const NAMES: [&str; 11] = [
+        "プロローグ",
+        "初日",
+        "二日目",
+        "三日目",
+        "四日目",
+        "五日目",
+        "六日目",
+        "七日目",
+        "八日目",
+        "九日目",
+        "エピローグ",
+    ];
+    NAMES.get(usize::from(b20)).copied()
+}
+
 /// History entries kept.
 const HISTORY_LIMIT: usize = 300;
 
@@ -2496,9 +2519,10 @@ impl Session for Game {
 
     fn save(&self) -> Result<SaveData, String> {
         let (save, excerpt) = self.save_state()?;
+        let chapter = save.machine.bytes.get(CHAPTER_BYTE).copied();
         Ok(SaveData {
             payload: serde_json::to_value(save).map_err(|e| e.to_string())?,
-            chapter: String::new(),
+            chapter: chapter.and_then(chapter_name).unwrap_or_default().into(),
             excerpt,
         })
     }
@@ -2531,7 +2555,8 @@ impl Session for Game {
             self.mods = mods::list(dir);
         }
         let e = &self.engine;
-        let mut fields = e.options.fields(language, &e.default_names);
+        let flag = |n: usize| e.global.flag(n) || self.vm.vars.flag(n);
+        let mut fields = e.options.fields(language, &e.default_names, flag);
         fields.push(self.translation_option(language));
         fields
     }
@@ -2751,6 +2776,15 @@ impl Session for Game {
 mod tests {
     use super::*;
 
+    #[test]
+    fn chapters_follow_the_save_dialog() {
+        assert_eq!(chapter_name(0), Some("プロローグ"));
+        assert_eq!(chapter_name(1), Some("初日"));
+        assert_eq!(chapter_name(7), Some("七日目"));
+        assert_eq!(chapter_name(10), Some("エピローグ"));
+        assert_eq!(chapter_name(11), None);
+    }
+
     /// Opens the game in `LPP_GAME_DIR`; `None` without it or without a
     /// Japanese font.
     fn open() -> Option<Game> {
@@ -2920,6 +2954,7 @@ mod tests {
 
         // Saving and loading comes back to the same page.
         let save = game.save().unwrap();
+        assert_eq!(save.chapter, "プロローグ");
         let text = |g: &Game| match &g.engine.mode {
             Mode::Message { page, .. } => page.text.clone(),
             other => panic!("{other:?}"),

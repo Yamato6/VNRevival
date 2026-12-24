@@ -57,6 +57,11 @@ pub const CHARACTERS: [&str; 8] = [
 /// Heroines with a hair option (`Config48`–`54`).
 pub const HAIR: usize = 7;
 
+/// Global flags that add さつき and キリシマ (indices 5 and 6 of
+/// [`CHARACTERS`]) to the dialog's lists (`Flags_Test`, `0x412930`): set by
+/// `SATUKI2.OBJ` and `TAITYOU1.OBJ`.
+pub const LATE_HEROINES: [(usize, usize); 2] = [(5, 4007), (6, 4008)];
+
 /// The original's defaults (`MAINSYS.INI` as shipped).
 const HAIR_DEFAULT: [bool; HAIR] = [true, false, true, true, false, false, true];
 
@@ -132,8 +137,20 @@ impl GameOptions {
         config
     }
 
-    /// The options as the interface shows them.
-    pub fn fields(&self, language: Language, defaults: &[String; 4]) -> Vec<GameOption> {
+    /// The options as the interface shows them. As in the original's
+    /// dialog, さつき and キリシマ are listed only once `is_set` says their
+    /// [`LATE_HEROINES`] flag is set; hidden options keep their values.
+    pub fn fields(
+        &self,
+        language: Language,
+        defaults: &[String; 4],
+        is_set: impl Fn(usize) -> bool,
+    ) -> Vec<GameOption> {
+        let listed = |i: usize| {
+            (LATE_HEROINES.iter())
+                .find(|(who, _)| *who == i)
+                .is_none_or(|&(_, f)| is_set(f))
+        };
         let pick = |en: &str, es: &str, ja: &str| -> String {
             match language {
                 Language::English => en,
@@ -176,7 +193,7 @@ impl GameOptions {
                 "イベントＣＧをＰｏｎＰｏｎ版で表示します。",
             )),
         ));
-        for (i, &on) in self.hair.iter().enumerate() {
+        for (i, &on) in self.hair.iter().enumerate().filter(|(i, _)| listed(*i)) {
             let who = CHARACTERS[i];
             fields.push(toggle(
                 format!("hair{}", i + 2),
@@ -190,7 +207,7 @@ impl GameOptions {
                 None,
             ));
         }
-        for (i, &on) in self.voices.iter().enumerate() {
+        for (i, &on) in self.voices.iter().enumerate().filter(|(i, _)| listed(*i)) {
             let who = match CHARACTERS[i] {
                 "" => pick("other women", "otras mujeres", "その他の女性"),
                 name => name.to_string(),
@@ -252,7 +269,7 @@ mod tests {
     #[test]
     fn fields_edit_names_and_switches() {
         let mut options = GameOptions::default();
-        let fields = options.fields(Language::Spanish, &defaults());
+        let fields = options.fields(Language::Spanish, &defaults(), |_| true);
         assert_eq!(fields.len(), 4 + 1 + HAIR + 8);
         assert_eq!(
             (fields[1].label.as_str(), fields[1].value.as_str()),
@@ -272,6 +289,27 @@ mod tests {
         assert!(config.contains(&(32, 0)));
         assert!(config.contains(&(48, 0)) && config.contains(&(50, 1)));
         assert!(config.contains(&(57, 0)) && config.contains(&(56, 1)));
+    }
+
+    #[test]
+    fn late_heroines_wait_for_their_flags() {
+        let options = GameOptions::default();
+        let ids = |flag: &dyn Fn(usize) -> bool| -> Vec<String> {
+            (options
+                .fields(Language::Japanese, &defaults(), flag)
+                .into_iter())
+            .map(|f| f.id)
+            .collect()
+        };
+        let none = ids(&|_| false);
+        assert_eq!(none.len(), 4 + 1 + HAIR + 8 - 4);
+        for id in ["hair7", "hair8", "voice7", "voice8"] {
+            assert!(!none.iter().any(|f| f == id), "{id}");
+        }
+        assert!(none.iter().any(|f| f == "voice9"));
+        let satsuki = ids(&|f| f == 4007);
+        assert!(satsuki.iter().any(|f| f == "hair7") && satsuki.iter().any(|f| f == "voice7"));
+        assert!(!satsuki.iter().any(|f| f == "hair8"));
     }
 
     #[test]
