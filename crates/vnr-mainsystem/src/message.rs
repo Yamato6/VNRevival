@@ -336,6 +336,7 @@ impl Look {
             shadow: (self.outline != Outline::Off || self.high_contrast)
                 .then_some(Color::rgb(0, 0, 0)),
             outline: self.outline == Outline::Outline,
+            shadow_offset: (1, 1),
             bold: false,
         }
     }

@@ -640,6 +640,7 @@ pub fn draw(
             }
         }),
         outline: look.outline,
+        shadow_offset: (1, 1),
         bold: false,
     };
     let scale = look.size / BASE_SIZE;

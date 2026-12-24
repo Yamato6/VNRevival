@@ -25,8 +25,8 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
 - [x] Title, map, heart menu, gallery, log, original window; every ending played by the tests
 - [x] Complete in 0.8.0
 - [x] Justify wrapped lines to 656 px like the original window
-- [ ] The `Config19` text shadow (the player's outline is used instead)
-- [ ] Check the extras tab positions clicked by `lpp_interface_tour`
+- [x] The `Config19` text shadow: two pixels right and one down
+- [x] Check the extras tab positions clicked by `lpp_interface_tour`
 
 ### 果てしなく青い、この空の下で… — TOPCAT TCD3 (`vnr-tcd3`)
 - [x] Every command the scripts use; vertical text, ruby, Ogg music, MPEG-1 opening

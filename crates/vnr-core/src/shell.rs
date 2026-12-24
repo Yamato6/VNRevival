@@ -1833,6 +1833,7 @@ impl Shell {
         let style = TextStyle {
             shadow,
             outline: self.settings.outline == Outline::Outline,
+            shadow_offset: (1, 1),
             ..TextStyle::plain(size, Color::WHITE)
         };
         let sample = self.strings.get("settings.preview").to_string();

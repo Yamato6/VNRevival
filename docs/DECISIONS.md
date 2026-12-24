@@ -151,3 +151,9 @@ line leaves, so the line ends at 656 px. The last line of a paragraph
 and of a page keep their natural spacing. VNRevival's larger box, used
 when a page does not fit the original window, spreads the same way over
 its own width.
+
+**D23. A game's drop shadow falls where the original draws it.**
+`TextStyle::shadow_offset` sets how far right and down the drop shadow
+goes (one pixel each way unless the program says otherwise; Large
+PonPon's `Config19` shadow is two right and one down). The edge setting
+still decides whether there is a shadow, an outline or neither.

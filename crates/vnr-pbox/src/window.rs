@@ -207,6 +207,7 @@ impl Look {
                 Outline::Outline => Some(Color::BLACK),
             },
             outline: self.outline == Outline::Outline,
+            shadow_offset: (1, 1),
             bold: style.bold,
         }
     }

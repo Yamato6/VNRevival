@@ -2058,6 +2058,7 @@ impl Game {
                 Outline::Shadow | Outline::Outline => Some(Color::BLACK),
             },
             outline: outline == Outline::Outline,
+            shadow_offset: SHADOW_OFFSET,
             bold: false,
         };
         let style = |color: Color| sized(color, size);
@@ -2197,6 +2198,7 @@ impl Game {
             color: Color::WHITE,
             shadow: Some(Color::BLACK),
             outline: false,
+            shadow_offset: (1, 1),
             bold: false,
         };
         let reason = reason.clone();
@@ -2277,6 +2279,11 @@ struct Line {
     justify: Option<f32>,
 }
 
+/// Where the original's text shadow falls (`Config19`, on in the shipped
+/// `MAINSYS.INI`): `Text_DrawGlyph` (`0x4172d0`) draws each glyph in
+/// black two pixels right and one down before drawing it.
+const SHADOW_OFFSET: (i32, i32) = (2, 1);
+
 /// The game text's style at `size`, in white.
 fn text_style(player: &PlayerSettings, size: f32) -> TextStyle {
     TextStyle {
@@ -2287,6 +2294,7 @@ fn text_style(player: &PlayerSettings, size: f32) -> TextStyle {
             Outline::Shadow | Outline::Outline => Some(Color::BLACK),
         },
         outline: player.outline == Outline::Outline,
+        shadow_offset: SHADOW_OFFSET,
         bold: false,
     }
 }
@@ -2853,6 +2861,7 @@ mod tests {
                 color: Color::WHITE,
                 shadow: None,
                 outline: false,
+                shadow_offset: (1, 1),
                 bold: false,
             };
             let one = [Line {

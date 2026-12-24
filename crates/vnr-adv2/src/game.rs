@@ -1955,6 +1955,7 @@ fn text_style(
             Outline::Outline => Some(Color::BLACK),
         },
         outline: outline == Outline::Outline,
+        shadow_offset: (1, 1),
         bold,
     }
 }
@@ -3011,6 +3012,7 @@ impl Game {
                 color: Color::WHITE,
                 shadow: None,
                 outline: false,
+                shadow_offset: (1, 1),
                 bold: false,
             };
             let font = e.fonts.get(FontFamily::Gothic);
@@ -3031,6 +3033,7 @@ impl Game {
             color: Color::WHITE,
             shadow: Some(Color::BLACK),
             outline: false,
+            shadow_offset: (1, 1),
             bold: false,
         };
         let reason = reason.clone();

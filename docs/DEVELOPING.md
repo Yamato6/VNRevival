@@ -309,7 +309,10 @@ labelled with the chapter the original's save dialog shows for `b20`
 The text looks as in the original while it fits and high contrast is
 off: the message window is the bottom of the scene darkened, with its
 soft top edge (`Config17`, `Config18`), the speaker's name and the text
-where the original puts them and the winged mark of `MESICON.ICON`
+where the original puts them, the text's black shadow two pixels right
+and one down (`Config19`, drawn by `Text_DrawGlyph` `0x4172d0` for the
+window, the log and the choices alike) when the edge setting is the
+shadow, and the winged mark of `MESICON.ICON`
 waiting for a click; the choices are rows of the scene darkened and
 tinted blue (new) or green (taken before); the message log (the wheel
 up, or the history item of the pause menu) shows the pages over the
@@ -332,8 +335,7 @@ known differences are deliberate:
   card's synthesizer the original relied on.
 - Lines break where VNRevival's font reaches 656 px, with its own
   kinsoku rules; a line broken there is spread to that width as the
-  original spreads it. The original's `Config19` text shadow is
-  replaced by the player's outline setting.
+  original spreads it.
 - Speaker plates are shown without their 【】, and a page too tall for
   the original window (larger text sizes) gets VNRevival's box.
 

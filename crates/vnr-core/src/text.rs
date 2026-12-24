@@ -262,9 +262,12 @@ pub struct TextStyle {
     /// Font size in pixels (the em square).
     pub size: f32,
     pub color: Color,
-    /// Drop shadow one pixel down and right, or with `outline` a border
-    /// all around.
+    /// Drop shadow at `shadow_offset`, or with `outline` a border all
+    /// around.
     pub shadow: Option<Color>,
+    /// Where the drop shadow falls: pixels right and down, in steps
+    /// (one pixel each way for most games).
+    pub shadow_offset: (i32, i32),
     /// Draw `shadow` as an outline instead of a drop shadow.
     pub outline: bool,
     /// Bold: the bold weight of a variable font, otherwise each glyph
@@ -279,6 +282,7 @@ impl TextStyle {
             size,
             color,
             shadow: None,
+            shadow_offset: (1, 1),
             outline: false,
             bold: false,
         }
@@ -571,9 +575,10 @@ impl Font {
                     }
                 }
             } else {
-                passes.push((1, 1, shadow));
+                let (dx, dy) = style.shadow_offset;
+                passes.push((dx, dy, shadow));
                 if fake_bold {
-                    passes.push((2, 1, shadow));
+                    passes.push((dx + 1, dy, shadow));
                 }
             }
         }
@@ -871,6 +876,29 @@ mod tests {
         assert!(end > 20.0);
         let lit = canvas.rgba().chunks_exact(4).filter(|p| p[0] > 200).count();
         assert!(lit > 20, "{lit} lit pixels");
+    }
+
+    #[test]
+    fn drop_shadow_falls_at_its_offset() {
+        let Some(font) = any_font() else {
+            eprintln!("no Japanese font installed, skipping");
+            return;
+        };
+        let style = TextStyle {
+            shadow: Some(Color::BLACK),
+            shadow_offset: (2, 1),
+            ..TextStyle::plain(24.0, Color::WHITE)
+        };
+        assert_eq!(
+            font.passes(style),
+            [(2, 1, Color::BLACK), (0, 0, Color::WHITE)]
+        );
+        // As an outline it goes all around instead.
+        let outline = TextStyle {
+            outline: true,
+            ..style
+        };
+        assert_eq!(font.passes(outline).len(), 9);
     }
 
     /// Ink of `text` drawn in white on black.

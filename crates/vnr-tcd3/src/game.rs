@@ -2301,6 +2301,7 @@ impl Game {
                         color,
                         shadow: look.shadow.then_some(Color::rgb(60, 60, 60)),
                         outline: look.outline,
+                        shadow_offset: (1, 1),
                         bold: false,
                     };
                     if vertical {
@@ -2366,6 +2367,7 @@ impl Game {
                     color,
                     shadow: Some(Color::BLACK),
                     outline: false,
+                    shadow_offset: (1, 1),
                     bold: false,
                 };
                 surface.text(&mut e.font, 40.0, base + i as f32 * line, &c.text, style);

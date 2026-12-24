@@ -370,6 +370,7 @@ pub fn draw_text(
         size: size as f32,
         color,
         shadow: outline.then_some(Color::BLACK),
+        shadow_offset: (1, 1),
         outline,
         bold: style.bold,
     };

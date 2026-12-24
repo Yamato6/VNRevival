@@ -2231,6 +2231,7 @@ fn text_style(
             Outline::Outline => Some(Color::BLACK),
         },
         outline: outline == Outline::Outline,
+        shadow_offset: (1, 1),
         bold,
     }
 }

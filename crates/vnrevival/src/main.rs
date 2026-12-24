@@ -358,6 +358,14 @@ mod tests {
     use super::*;
     use vnr_core::{Canvas, Key};
 
+    /// Whether the extras tab under `x` is the selected one: it is
+    /// filled with the vermilion accent (sampled inside the tab, left of
+    /// its label).
+    fn extras_tab_selected(canvas: &Canvas, x: i32) -> bool {
+        let c = canvas.pixel((x - 70) as u32, 148);
+        c.r > 150 && c.g < 110
+    }
+
     /// Each installed game (`ADV2_GAME_DIR`, `LPP_GAME_DIR`,
     /// `TCD3_GAME_DIR`, `ADV3_GAME_DIR`, `MAINSYSTEM_GAME_DIR`,
     /// `PBOX_GAME_DIR`) is claimed by its own backend and by no other.
@@ -563,8 +571,12 @@ mod tests {
             shoot(&canvas, name);
         }
         vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::Escape))]);
-        for (name, x) in [("music", 500), ("scenes", 700)] {
+        for (name, x) in [("music", 350), ("scenes", 520)] {
             let canvas = vnr_core::run_headless(&mut shell, &mixer, 2, &[(0, click(x, 160))]);
+            assert!(
+                extras_tab_selected(&canvas, x),
+                "the {name} tab did not open"
+            );
             shoot(&canvas, name);
         }
         // Replay the second scene (the first is the opening movie).
@@ -683,8 +695,12 @@ mod tests {
             shoot(&canvas, name);
         }
         vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::Escape))]);
-        for (name, x) in [("music", 500), ("scenes", 700)] {
+        for (name, x) in [("music", 350), ("scenes", 520)] {
             let canvas = vnr_core::run_headless(&mut shell, &mixer, 2, &[(0, click(x, 160))]);
+            assert!(
+                extras_tab_selected(&canvas, x),
+                "the {name} tab did not open"
+            );
             shoot(&canvas, name);
         }
         let canvas = vnr_core::run_headless(&mut shell, &mixer, 300, &[(0, click(150, 250))]);
@@ -785,6 +801,10 @@ mod tests {
         vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::Escape))]);
         for (name, x) in [("music", 350), ("scenes", 520)] {
             let canvas = vnr_core::run_headless(&mut shell, &mixer, 2, &[(0, click(x, 160))]);
+            assert!(
+                extras_tab_selected(&canvas, x),
+                "the {name} tab did not open"
+            );
             shoot(&canvas, name);
         }
         // The second scene: the first memory (the first is the opening).
@@ -910,6 +930,10 @@ mod tests {
         vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::Escape))]);
         for (name, x) in [("music", 350), ("scenes", 520)] {
             let canvas = vnr_core::run_headless(&mut shell, &mixer, 2, &[(0, click(x, 160))]);
+            assert!(
+                extras_tab_selected(&canvas, x),
+                "the {name} tab did not open"
+            );
             shoot(&canvas, name);
         }
         let canvas = vnr_core::run_headless(&mut shell, &mixer, 300, &[(0, click(150, 250))]);
@@ -1065,6 +1089,10 @@ mod tests {
         vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::Escape))]);
         for (name, x) in [("music", 350), ("scenes", 520)] {
             let canvas = vnr_core::run_headless(&mut shell, &mixer, 2, &[(0, click(x, 160))]);
+            assert!(
+                extras_tab_selected(&canvas, x),
+                "the {name} tab did not open"
+            );
             shoot(&canvas, name);
         }
         // Replay the first scene; Escape leaves it.

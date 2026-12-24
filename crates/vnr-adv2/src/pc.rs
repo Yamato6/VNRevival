@@ -197,6 +197,7 @@ fn plain(size: f32, color: Color) -> TextStyle {
         color,
         shadow: None,
         outline: false,
+        shadow_offset: (1, 1),
         bold: false,
     }
 }
