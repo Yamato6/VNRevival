@@ -8,6 +8,8 @@
 //! crate from VNTools-rs, whose `FORMATS.md` documents the engine this
 //! backend follows.
 
+pub mod vm;
+
 use std::path::Path;
 
 use overflow_mainsystem::Pack;

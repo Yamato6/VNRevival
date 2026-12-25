@@ -165,3 +165,11 @@ INI layout are those of 妹でいこう！, but the scripts are XML and the
 functions, screens and saves are others. As with D13,
 `vnr-summer-radish` uses `vnr-mainsystem` as a library for what they
 share instead of adding a variant to it.
+
+**D25. サマー・ラディッシュ・バケーション！！ saves are the original's recorded
+steps.** `vm::Machine` stops with a request at every function a module
+carries out (as in D14) and records the game as `SCRIPT.mod` does, in the
+types of `xml_save`. A save is that list; loading runs the script again
+from the last checkpoint with the recorded choices, showing nothing. A
+checkpoint holds only the locals that changed since the one before, so
+going back applies all of them in order.

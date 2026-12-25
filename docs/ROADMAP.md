@@ -73,7 +73,7 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
 
 ### サマー・ラディッシュ・バケーション！！ — Overflow MainSystem with XML scripts (`vnr-summer-radish`)
 - [x] Crate and detection
-- [ ] Script machine: the XML scripts and their functions, recorded steps
+- [x] Script machine: the XML scripts and their functions, recorded steps
 - [ ] Scene, sound and text; every file the scripts ask for is found
 - [ ] The original message window, choices and wipes
 - [ ] Title, name entry, uniforms, maps, the part-time job, staff roll, opening movie
