@@ -200,7 +200,9 @@ impl Screen {
         let (data, spots) = (&MAPS[n], SPOTS[n].1);
         let sheet = picture(assets, data.chips)?;
         let cells = picture(assets, "MAP/FACE.TEXB")?;
+        // The face of the first place is over all the others.
         let faces = (spots.iter().zip(data.places).enumerate())
+            .rev()
             .filter(|(area, _)| (n, *area) != (NIGHT, 0))
             .filter_map(|(_, (spot, &place))| {
                 let cell = match who(place) {

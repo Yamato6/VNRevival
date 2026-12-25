@@ -1017,6 +1017,20 @@ fn maps_show_who_is_there() {
     assert_eq!([0, 1, 9, 10, 14].map(|who| faces(0, who)), [0, 0, 5, 0, 5]);
     assert_eq!([faces(1, 3), faces(2, 3)], [9, 5]);
     assert!(Screen::map(3, &mut game.assets, |_| 0, (0, 0)).is_err());
+
+    // Where two faces meet, the one of the first place is on top: the name
+    // under 神楽 is whole over the twins, as in the original.
+    let who = |place| match PLACES[usize::from(place)] {
+        "ロビー" => 3,
+        "神楽" => 7,
+        _ => 0,
+    };
+    let screen = Screen::map(1, &mut game.assets, who, (0, 0)).unwrap();
+    let mut canvas = Canvas::new(stage::WIDTH, stage::HEIGHT);
+    screen.draw(&mut canvas);
+    let label = canvas.pixel(490, 427);
+    assert_eq!((label.r, label.g, label.b), (244, 0, 163));
+    assert_eq!(canvas.pixel(493, 426), Color::WHITE);
 }
 
 /// The picture of the place worked at shows for two seconds or until

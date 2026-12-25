@@ -77,7 +77,8 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
 - [x] Scene, sound and text; every file the scripts ask for is found
 - [x] The original message window, choices, wipes, mouths and places of the characters, as
   `Graphic.sdll` and `Message.sdll` do them
-- [x] Window, choice and a scene with two characters compared with screenshots of the original
+- [x] Window, choice, a scene with two characters, title, uniforms and night map compared with
+  screenshots of the original
 - [ ] Each character's own font (the heroines' lines are in bold ＭＳ Ｐ明朝)
 - [x] Title, name entry and opening movie
 - [x] Uniforms, maps and the part-time job, as `SummerRadish.sdll` does them
