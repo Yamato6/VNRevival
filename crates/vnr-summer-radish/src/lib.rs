@@ -12,6 +12,7 @@ pub mod assets;
 pub mod config;
 pub mod game;
 pub mod names;
+pub mod screens;
 pub mod stage;
 pub mod title;
 pub mod vm;

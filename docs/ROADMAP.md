@@ -80,7 +80,8 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
 - [x] Window, choice and a scene with two characters compared with screenshots of the original
 - [ ] Each character's own font (the heroines' lines are in bold ＭＳ Ｐ明朝)
 - [x] Title, name entry and opening movie
-- [ ] Uniforms, maps, the part-time job, staff roll
+- [x] Uniforms, maps and the part-time job, as `SummerRadish.sdll` does them
+- [ ] Staff roll
 - [ ] CG, sound and replay modes
 - [ ] Saves, globals kept across playthroughs, import of the original's `SAVE` folder, settings
 - [ ] Translations

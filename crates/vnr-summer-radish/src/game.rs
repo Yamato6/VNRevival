@@ -13,14 +13,13 @@
 //! entry when the interface's menu asked for a new one: the script then
 //! goes unseen through its logo and title.
 //!
-//! Uniforms and maps are still plain choices, and the shop's pictures and
-//! the extras of the title are left out.
+//! The extras of the title are still left out.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use overflow_mainsystem::xml_save::{Record, Value};
-use overflow_mainsystem::xml_script::{BGM_FADE_MS, MAPS, PLACES, PLAYER_NAME_BASE};
+use overflow_mainsystem::xml_script::{BGM_FADE_MS, BYTE_PICTURES, PLACES, PLAYER_NAME_BASE};
 use vnr_core::mpeg::Movie;
 use vnr_core::ui::Surface;
 use vnr_core::{
@@ -36,6 +35,7 @@ use vnr_mainsystem::wipe::{Kind as WipeKind, Wipe};
 use crate::assets::{self, Assets, Kind, effect_path, picture_path, voice_path};
 use crate::config::{Config, NAMES};
 use crate::names;
+use crate::screens::{self, Cue, Screen};
 use crate::stage::{self, Positions, Stage};
 use crate::title::{self, Pick, Title};
 use crate::vm::{Answer, Line, Machine, Request, START, Stop};
@@ -99,6 +99,8 @@ enum Mode {
         effect: bool,
         held: bool,
     },
+    /// A map or the uniforms, [`Game::screen`].
+    Screen,
     /// Until the wipe is over.
     Wipe,
     /// The title menu, [`Game::menu`].
@@ -167,6 +169,11 @@ pub struct Game {
     /// straight to the title.
     started: bool,
     menu: Option<Menu>,
+    screen: Option<Screen>,
+    /// The result of the screen while it fades out.
+    result: Option<i32>,
+    /// The shop's picture that `BYTEVIEW` shows over everything.
+    byte_view: Option<Arc<Sprite>>,
     /// The movie, and the frame it started at.
     movie: Option<(Movie, Option<u64>)>,
 
@@ -247,6 +254,9 @@ impl Game {
             original: false,
             started: false,
             menu: None,
+            screen: None,
+            result: None,
+            byte_view: None,
             movie: None,
             stage: Stage::default(),
             shown: Stage::default(),
@@ -291,6 +301,9 @@ impl Game {
         self.repaint();
         self.wipe = None;
         self.menu = None;
+        self.screen = None;
+        self.result = None;
+        self.byte_view = None;
         self.movie = None;
         self.lip = None;
         self.message = None;
@@ -584,21 +597,149 @@ impl Game {
         self.mode = Mode::Choice { items, hover: None };
     }
 
-    /// The places of a map the mouse can reach.
-    fn map_items(&mut self, map: i32) -> Vec<Item> {
-        let Some(map) = usize::try_from(map).ok().and_then(|m| MAPS.get(m)) else {
-            return Vec::new();
+    // --- the game's own screens
+
+    /// `MAPSELECT` and `UNISELECT`: the screen comes out of black.
+    fn open_screen(&mut self, map: Option<i32>) {
+        let opened = match map {
+            Some(map) => {
+                let vm = &self.vm;
+                let who = |place| vm.local_int(&format!("CHAR_{}", PLACES[usize::from(place)]));
+                Screen::map(map, &mut self.assets, who, self.pointer).map(|s| (s, None))
+            }
+            None => {
+                (Screen::uniforms(&mut self.assets, self.pointer)).map(|(s, line)| (s, Some(line)))
+            }
         };
-        let path = format!("GRAPHIC/{}", map.click_map);
-        let areas = self.assets.click_map(&path).map(|m| m.ids);
-        (map.places.iter().zip(1..))
-            .filter(|(_, area)| areas.as_ref().is_none_or(|ids| ids.contains(area)))
-            .map(|(&place, _)| Item {
-                text: PLACES[usize::from(place)].to_string(),
-                number: place.into(),
-                seen: false,
-            })
-            .collect()
+        match opened {
+            Ok((screen, line)) => {
+                self.skipping = false;
+                self.window_shown = false;
+                self.screen = Some(screen);
+                self.mode = Mode::Screen;
+                self.say(line);
+                let new = self.screen_canvas();
+                self.fade_screen(WipeKind::FromColor(Color::BLACK), new.clone(), new);
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                self.answer(Answer::Number(0));
+            }
+        }
+    }
+
+    /// A line of the uniform screen: an effect, not a voice, so the
+    /// script's `WAITSE` waits for the last one.
+    fn say(&mut self, line: Option<&str>) {
+        if let Some(line) = line {
+            let clip = self.assets.sound(&effect_path(line));
+            self.play(CHANNEL_SOUND, clip);
+        }
+    }
+
+    fn screen_canvas(&self) -> Canvas {
+        let mut canvas = self.shown_canvas.clone();
+        if let Some(screen) = &self.screen {
+            screen.draw(&mut canvas);
+        }
+        canvas
+    }
+
+    fn fade_screen(&mut self, kind: WipeKind, old: Canvas, new: Canvas) {
+        self.wipe = Some(Wipe::new(kind, old, new, self.frame, screens::FADE_MS));
+    }
+
+    fn screen_input(&mut self, frame: &Frame<'_>) {
+        for event in frame.input {
+            // A click or Enter ends a fade and does nothing else.
+            let fading = self.wipe.is_some();
+            let old = matches!(event, InputEvent::MouseDown { .. } | InputEvent::KeyDown(_))
+                .then(|| self.screen_canvas());
+            let Some(screen) = &mut self.screen else {
+                return;
+            };
+            let cue = match event {
+                InputEvent::MouseMove { x, y } => {
+                    self.pointer = (*x, *y);
+                    if !fading {
+                        screen.point(self.pointer);
+                    }
+                    None
+                }
+                InputEvent::MouseDown {
+                    button: MouseButton::Left,
+                    x,
+                    y,
+                } => {
+                    self.pointer = (*x, *y);
+                    self.clicked |= fading;
+                    (!fading).then(|| screen.click(self.pointer)).flatten()
+                }
+                InputEvent::KeyDown(Key::Enter | Key::Space) => {
+                    self.clicked |= fading;
+                    (!fading).then(|| screen.enter(self.pointer)).flatten()
+                }
+                _ if fading => None,
+                InputEvent::MouseDown {
+                    button: MouseButton::Right,
+                    ..
+                }
+                | InputEvent::KeyDown(Key::Escape) => screen.cancel(),
+                InputEvent::KeyDown(key) => {
+                    screen.key(*key);
+                    None
+                }
+                _ => None,
+            };
+            let (Some(cue), Some(old)) = (cue, old) else {
+                continue;
+            };
+            match cue {
+                Cue::Say(line) => self.say(Some(line)),
+                Cue::Turn(line) => {
+                    self.say(Some(line));
+                    let new = self.screen_canvas();
+                    self.fade_screen(WipeKind::Cross, old, new);
+                }
+                Cue::Answer(line, result) => {
+                    self.say(line);
+                    self.result = Some(result);
+                    self.fade_screen(WipeKind::ToColor(Color::BLACK), old.clone(), old);
+                }
+            }
+        }
+    }
+
+    fn tick_screen(&mut self) {
+        let Some(wipe) = &self.wipe else { return };
+        if !wipe.done(self.frame) && !self.clicked {
+            return;
+        }
+        self.wipe = None;
+        if let Some(result) = self.result.take() {
+            self.screen = None;
+            self.answer(Answer::Number(result));
+        } else if let Some(screen) = &mut self.screen {
+            // The mouse may have moved meanwhile.
+            screen.point(self.pointer);
+        }
+    }
+
+    /// `BYTEVIEW` (`ByteView_Show` `0x10001080`): the picture of a place
+    /// of the shop, for a while or until input. Skipping passes over it as
+    /// over any wait.
+    fn show_byte_view(&mut self, place: i32) -> bool {
+        let name = (usize::try_from(place - screens::BYTE_VIEW_FIRST).ok())
+            .and_then(|n| BYTE_PICTURES.get(n));
+        self.byte_view = name.and_then(|n| self.assets.sprite(&format!("GRAPHIC/{n}")));
+        if self.byte_view.is_some() {
+            self.mode = Mode::Wait {
+                until: Some(self.frame + frames(screens::BYTE_VIEW_MS)),
+                effect: false,
+                held: false,
+            };
+        }
+        self.byte_view.is_some()
     }
 
     // --- the title
@@ -827,9 +968,6 @@ impl Game {
                 self.show_stage();
                 self.start_music();
             }
-            if self.booting && self.vm.in_game() {
-                self.booting = false;
-            }
             match stop {
                 Stop::Request(request) => self.serve(request),
                 Stop::Budget => return,
@@ -846,11 +984,17 @@ impl Game {
     /// Carries a request out, answering it now or once it is over.
     fn serve(&mut self, request: Request) {
         if self.booting && !matches!(request, Request::Uniform | Request::NameEntry) {
-            // The way through the title shows and plays nothing.
-            return self.answer(match request {
+            // The way through the title shows and plays nothing; its music
+            // is heard from the uniforms on.
+            let answer = match request {
                 Request::Title { .. } => Answer::Text("START".into()),
+                Request::PlayBgm { name, looping } => {
+                    self.music = Some(Track { name, looping });
+                    Answer::Done
+                }
                 _ => Answer::Done,
-            });
+            };
+            return self.answer(answer);
         }
         match request {
             Request::Message(line) => return self.show_message(line),
@@ -866,18 +1010,16 @@ impl Game {
                 return self.ask(items);
             }
             Request::Uniform => {
-                let items = (["Ａ", "Ｂ", "Ｃ"].iter().zip(0..))
-                    .map(|(name, number)| Item {
-                        text: format!("制服{name}"),
-                        number,
-                        seen: false,
-                    })
-                    .collect();
-                return self.ask(items);
+                if std::mem::take(&mut self.booting) {
+                    self.start_music();
+                }
+                return self.open_screen(None);
             }
-            Request::Map(map) => {
-                let items = self.map_items(map);
-                return self.ask(items);
+            Request::Map(map) => return self.open_screen(Some(map)),
+            Request::ByteView(place) => {
+                if self.show_byte_view(place) {
+                    return;
+                }
             }
             Request::WaitTime { ms, flags } => {
                 self.mode = Mode::Wait {
@@ -949,10 +1091,7 @@ impl Game {
             Request::StopSe => self.stop(CHANNEL_SOUND),
             Request::NameEntry | Request::DefaultName => self.default_names(),
             // Screens of the game's own that are not there yet.
-            Request::ByteView(_)
-            | Request::SoundMode(_)
-            | Request::CgMode(_)
-            | Request::ReplayMode(_) => {}
+            Request::SoundMode(_) | Request::CgMode(_) | Request::ReplayMode(_) => {}
         }
         self.done();
     }
@@ -963,6 +1102,7 @@ impl Game {
         self.clicked = false;
         match self.mode {
             Mode::Title => return self.title_input(frame),
+            Mode::Screen => return self.screen_input(frame),
             Mode::Movie => {
                 for event in frame.input {
                     match event {
@@ -1092,6 +1232,7 @@ impl Game {
                     if effect {
                         self.stop(CHANNEL_SOUND);
                     }
+                    self.byte_view = None;
                     self.done();
                 }
             }
@@ -1104,6 +1245,7 @@ impl Game {
                 }
             }
             Mode::Title => self.tick_title(),
+            Mode::Screen => self.tick_screen(),
             Mode::Movie => self.tick_movie(),
             Mode::Running | Mode::Choice { .. } | Mode::Names | Mode::Ended => {}
         }
@@ -1162,6 +1304,14 @@ impl Game {
 
     fn draw(&mut self, canvas: &mut Canvas) {
         self.pen = Pen::new(self.overlay);
+        self.draw_scene(canvas);
+        if let Some(sprite) = &self.byte_view {
+            let (x, y) = screens::BYTE_VIEW_AT;
+            canvas.draw(sprite, x, y, 255);
+        }
+    }
+
+    fn draw_scene(&mut self, canvas: &mut Canvas) {
         if let Some((movie, _)) = &self.movie {
             return movie.draw(canvas);
         }
@@ -1169,6 +1319,11 @@ impl Game {
             && let Some(menu) = self.menu.as_ref().filter(|m| !m.away)
         {
             return menu.title.draw(canvas, &mut self.assets);
+        }
+        if self.wipe.is_none()
+            && let Some(screen) = &self.screen
+        {
+            return screen.draw(canvas);
         }
         if let Some(wipe) = &self.wipe {
             wipe.draw(canvas, self.frame);

@@ -86,7 +86,36 @@ impl Player {
         assert_eq!(self.game.mode, Mode::Names);
         self.game.dismissed();
         assert_eq!(self.step(&[]), SessionEvent::Continue);
-        assert!(matches!(self.game.mode, Mode::Choice { .. }));
+        assert_eq!(self.game.mode, Mode::Screen);
+    }
+
+    /// Lets the fade of a screen end.
+    fn faded(&mut self) {
+        for _ in 0..70 {
+            self.step(&[]);
+        }
+        assert!(self.game.wipe.is_none());
+    }
+
+    fn key(&mut self, key: Key) -> SessionEvent {
+        self.step(&[InputEvent::KeyDown(key)])
+    }
+
+    fn lit(&self) -> Option<usize> {
+        self.game.screen.as_ref().unwrap().lit()
+    }
+
+    /// Takes uniform `n` by hand, through はい.
+    fn dress(&mut self, n: i32) {
+        self.faded();
+        let screen = self.game.screen.as_ref().unwrap();
+        let at = screen.answers().iter().find(|a| a.0 == n).unwrap().1;
+        self.click_at(at.0, at.1);
+        self.faded();
+        self.click_at(at.0, at.1);
+        self.click_at(300, 420);
+        self.faded();
+        assert!(self.game.screen.is_none());
     }
 
     /// Goes on until the title waits for the player.
@@ -113,8 +142,10 @@ impl Player {
             {
                 return m.text.clone();
             }
-            if matches!(self.game.mode, Mode::Choice { .. }) {
-                self.game.pick(0);
+            match self.game.mode {
+                Mode::Choice { .. } => self.game.pick(0),
+                Mode::Screen => take(&mut self.game, 0),
+                _ => {}
             }
         }
         panic!("no message in {}", self.game.script());
@@ -123,6 +154,13 @@ impl Player {
     fn shot(&self, name: &str) {
         shot(&self.canvas, name);
     }
+}
+
+/// Answers the screen with the result `i` of those the mouse can get.
+fn take(game: &mut Game, i: usize) {
+    let answers = game.screen.take().unwrap().answers();
+    game.wipe = None;
+    game.answer(Answer::Number(answers[i % answers.len()].0));
 }
 
 /// Writes a picture to `SUMMER_RADISH_SHOTS` if set.
@@ -302,12 +340,7 @@ fn the_prologue_plays() {
     game.start(Start::NewGame).unwrap();
     let mut p = Player::new(game);
     p.begin();
-    let Mode::Choice { items, .. } = &p.game.mode else {
-        panic!("{:?}", p.game.mode);
-    };
-    assert_eq!(items.len(), 3, "the uniform is asked for");
-    p.shot("sr000");
-    p.game.pick(1);
+    p.dress(1);
     let mut faces = 0;
     for i in 1..=60 {
         let text = p.message();
@@ -323,7 +356,7 @@ fn the_prologue_plays() {
     assert!(faces > 0);
     let history = p.game.history();
     assert!(history.len() >= 60);
-    assert_eq!(history[1].speaker.as_deref(), Some("瞬"));
+    assert_eq!(history[0].speaker.as_deref(), Some("瞬"));
     assert!(history.iter().any(|h| h.voice.is_some()));
 }
 
@@ -349,6 +382,10 @@ fn skip_through(game: &mut Game, mut seed: u64, mut each: impl FnMut(&mut Game))
                 assert!(!items.is_empty(), "{}", game.script());
                 let i = pick(&mut seed, items.len());
                 game.pick(i);
+            }
+            Mode::Screen => {
+                let i = pick(&mut seed, 60);
+                take(game, i);
             }
             Mode::Message => {
                 messages += 1;
@@ -442,7 +479,10 @@ fn original_saves_open() {
         }
         p.shot(&name);
         assert!(
-            matches!(p.game.mode, Mode::Message | Mode::Choice { .. }),
+            matches!(
+                p.game.mode,
+                Mode::Message | Mode::Choice { .. } | Mode::Screen
+            ),
             "{name}: {:?}",
             p.game.mode
         );
@@ -461,7 +501,7 @@ fn auto_goes_on_and_skip_stops_at_new_text() {
     game.start(Start::NewGame).unwrap();
     let mut p = Player::new(game);
     p.begin();
-    p.game.pick(0);
+    take(&mut p.game, 0);
     p.message();
     // Not read: Ctrl does nothing.
     let ctrl = [InputEvent::KeyDown(Key::Control)];
@@ -469,7 +509,7 @@ fn auto_goes_on_and_skip_stops_at_new_text() {
     for _ in 0..120 {
         p.step(&[]);
     }
-    assert_eq!(p.game.history.len(), 2, "the uniform and one line");
+    assert_eq!(p.game.history.len(), 1, "one line");
     p.step(&[InputEvent::KeyUp(Key::Control)]);
 
     p.game.set_auto(true);
@@ -491,7 +531,7 @@ fn auto_goes_on_and_skip_stops_at_new_text() {
     // Again from the start: skipping passes what was read and stops.
     p.game.start(Start::NewGame).unwrap();
     p.begin();
-    p.game.pick(0);
+    take(&mut p.game, 0);
     p.step(&ctrl);
     for _ in 0..600 {
         p.step(&[]);
@@ -514,7 +554,7 @@ fn wipes_take_their_time_under_the_window() {
     game.start(Start::NewGame).unwrap();
     let mut p = Player::new(game);
     p.begin();
-    p.game.pick(0);
+    take(&mut p.game, 0);
     p.message();
     let window = |c: &Canvas| (0..800).map(|x| c.pixel(x, 595)).collect::<Vec<_>>();
     p.step(&[]);
@@ -696,11 +736,7 @@ fn the_title_starts_a_game() {
     for _ in 0..60 * 10 {
         p.step(&[]);
     }
-    assert!(
-        matches!(p.game.mode, Mode::Choice { .. }),
-        "{:?}",
-        p.game.mode
-    );
+    assert_eq!(p.game.mode, Mode::Screen, "the uniforms");
 
     // Back to the title: no warning nor logo any more.
     p.game.start(Start::OriginalTitle).unwrap();
@@ -814,4 +850,200 @@ fn the_opening_movie_plays() {
     // Skipping passes over it.
     p.game.skipping = true;
     assert!(!p.game.play_movie("summer_op.mpg"));
+}
+
+/// The uniforms come out of black with the first one lit, are shown whole
+/// and asked about; いいえ, a click off the answers and the right button
+/// go back.
+#[test]
+fn the_uniform_is_chosen_and_confirmed() {
+    let Some(mut game) = open() else { return };
+    game.start(Start::NewGame).unwrap();
+    let mut p = Player::new(game);
+    p.begin();
+    assert_eq!(p.canvas.pixel(400, 300), Color::BLACK);
+    assert!(p.mixer.is_playing(CHANNEL_SOUND));
+    assert_eq!(p.game.music.as_ref().unwrap().name, "01メインテーマ");
+    p.faded();
+    assert_eq!(p.lit(), Some(0));
+    p.shot("uniform");
+    // Left to right they are 1, 0 and 2, and the keys go around them.
+    let order: Vec<_> = (0..3)
+        .map(|_| {
+            p.key(Key::Right);
+            p.lit()
+        })
+        .collect();
+    assert_eq!(order, [Some(2), Some(1), Some(0)]);
+    p.key(Key::Left);
+    p.key(Key::Up);
+    assert_eq!(p.lit(), Some(1));
+    // The mouse is still where it was: the click is not on the lit one.
+    p.click_at(2, 2);
+    assert!(p.game.wipe.is_none());
+
+    p.key(Key::Enter);
+    assert!(p.game.wipe.is_some(), "it cross-fades");
+    p.click_at(2, 2);
+    assert!(p.game.wipe.is_none(), "a click only ends the fade");
+    p.step(&[]);
+    p.shot("uniform_shown");
+    p.click_at(2, 2);
+    assert_eq!((p.lit(), p.game.wipe.is_none()), (None, true));
+    p.step(&[InputEvent::MouseMove { x: 460, y: 425 }]);
+    assert_eq!(p.lit(), Some(1), "いいえ");
+    p.shot("uniform_sure");
+    p.click_at(460, 425);
+    assert_eq!(p.lit(), Some(1), "back at the same uniform");
+    p.click_at(460, 425);
+
+    // Off the answers, and with the right button.
+    let right = [InputEvent::MouseDown {
+        button: MouseButton::Right,
+        x: 2,
+        y: 2,
+    }];
+    for ask in [true, false] {
+        p.faded();
+        p.key(Key::Right);
+        p.key(Key::Enter);
+        p.faded();
+        if ask {
+            p.key(Key::Enter);
+            p.click_at(2, 2);
+        } else {
+            p.step(&right);
+        }
+        assert!(p.game.wipe.is_some());
+    }
+    p.faded();
+    p.step(&right);
+    assert_eq!(p.game.mode, Mode::Screen, "nothing to go back to");
+
+    let lit = p.lit().unwrap() as i32;
+    p.key(Key::Enter);
+    p.faded();
+    p.key(Key::Enter);
+    p.key(Key::Right);
+    p.key(Key::Left);
+    p.key(Key::Left);
+    assert_eq!(p.lit(), Some(0), "はい");
+    p.key(Key::Enter);
+    p.faded();
+    assert!(p.game.screen.is_none());
+    assert_eq!(p.game.vm.local_int("制服番号"), lit + 2);
+    assert_eq!(p.game.vm.local_int("EV制服"), lit + 24);
+    assert!(p.game.history.is_empty());
+}
+
+/// The lit pictures cover the areas of the click maps, the keys reach
+/// every place the mouse does and no other, and a click answers with the
+/// place's number.
+#[test]
+fn the_maps_take_the_player_to_every_place() {
+    let Some(mut game) = open() else { return };
+    game.mode = Mode::Running;
+    let mut p = Player::new(game);
+    for (map, places) in [
+        (0, vec![0, 1, 2, 3, 4]),
+        (1, vec![1, 2, 3, 4, 5, 7, 8, 9]),
+        (2, vec![11, 10, 12, 13, 14]),
+    ] {
+        let who = [2, 3, 0, 14, 9, 10, 0, 4, 5, 6];
+        for (name, v) in PLACES.iter().zip(who.iter().cycle()) {
+            p.game.vm.set_local(&format!("CHAR_{name}"), Value::Int(*v));
+        }
+        p.game.pointer = (0, 0);
+        p.game.open_screen(Some(map));
+        p.faded();
+        let screen = p.game.screen.clone().unwrap();
+        assert!(screen.is_map() && screen.lit().is_none());
+        p.shot(&format!("map{map}"));
+        let answers = screen.answers();
+        assert_eq!(answers.iter().map(|a| a.0).collect::<Vec<_>>(), places);
+        for (area, light) in screen.boxes().into_iter().filter(|(a, _)| a[2] >= 0) {
+            assert!(
+                light[0] <= area[0]
+                    && light[1] <= area[1]
+                    && light[2] >= area[2]
+                    && light[3] >= area[3],
+                "map {map}: {area:?} in {light:?}"
+            );
+        }
+
+        // From the first place the keys light, on and on.
+        let sides = [Key::Up, Key::Down, Key::Left, Key::Right];
+        let mut reached = BTreeSet::new();
+        let mut from: Vec<Screen> = vec![screen.clone()];
+        while let Some(screen) = from.pop() {
+            for side in sides {
+                let mut next = screen.clone();
+                next.key(side);
+                if reached.insert(next.lit().unwrap()) {
+                    from.push(next);
+                }
+            }
+        }
+        assert_eq!(reached.len(), places.len(), "map {map}: {reached:?}");
+
+        for (i, &(place, (x, y))) in answers.iter().enumerate() {
+            if i > 0 {
+                p.game.pointer = (0, 0);
+                p.game.open_screen(Some(map));
+                p.faded();
+            }
+            p.step(&[InputEvent::MouseMove { x, y }]);
+            assert!(p.lit().is_some());
+            if i == 1 {
+                p.shot(&format!("map{map}_lit"));
+            }
+            // Nothing asks the machine for a place here, so the answer is
+            // only looked at.
+            p.click_at(x, y);
+            assert_eq!(p.game.result, Some(place));
+            p.game.result = None;
+            p.faded();
+        }
+    }
+}
+
+/// Faces stand where the scripts put someone, but for the first place at
+/// night.
+#[test]
+fn maps_show_who_is_there() {
+    let Some(mut game) = open() else { return };
+    let mut faces =
+        |map, who: i32| (Screen::map(map, &mut game.assets, |_| who, (0, 0)).unwrap()).faces();
+    assert_eq!([0, 1, 9, 10, 14].map(|who| faces(0, who)), [0, 0, 5, 0, 5]);
+    assert_eq!([faces(1, 3), faces(2, 3)], [9, 5]);
+    assert!(Screen::map(3, &mut game.assets, |_| 0, (0, 0)).is_err());
+}
+
+/// The picture of the place worked at shows for two seconds or until
+/// input, and only for places of the shop.
+#[test]
+fn the_shop_shows_the_job() {
+    let Some(mut game) = open() else { return };
+    game.mode = Mode::Running;
+    assert!(!game.show_byte_view(9) && !game.show_byte_view(15));
+    game.stage.load_back("GRAPHIC/BG006_0.BGD".into());
+    game.show_stage();
+    let before = game.shown_canvas.pixel(216, 161);
+    for place in 10..15 {
+        assert!(game.show_byte_view(place));
+        let mut canvas = Canvas::new(stage::WIDTH, stage::HEIGHT);
+        game.draw(&mut canvas);
+        shot(&canvas, &format!("job{place}"));
+        assert_ne!(canvas.pixel(216, 161), before);
+        assert_eq!(canvas.pixel(215, 161), game.shown_canvas.pixel(215, 161));
+        let sprite = game.byte_view.clone().unwrap();
+        assert_eq!((sprite.width, sprite.height), (368, 278));
+    }
+    let Mode::Wait { until, .. } = game.mode else {
+        panic!("{:?}", game.mode);
+    };
+    assert_eq!(until, Some(game.frame + 120));
+    game.clicked = true;
+    game.tick();
+    assert!(game.byte_view.is_none() && game.mode == Mode::Running);
 }
