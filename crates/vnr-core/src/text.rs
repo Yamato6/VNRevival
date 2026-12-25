@@ -417,6 +417,13 @@ impl Font {
         self.regular.ascent_unscaled() * size / self.units_per_em()
     }
 
+    /// How far under the top of a line the em box of the font starts. The
+    /// Windows fonts of the originals fill their line (0); fonts with a
+    /// taller one put the text lower.
+    pub fn em_drop(&self, size: f32) -> f32 {
+        self.ascent(size) - self.em_top * size / self.units_per_em()
+    }
+
     /// Width of a single line of text.
     pub fn measure(&mut self, text: &str, size: f32) -> f32 {
         text.chars()

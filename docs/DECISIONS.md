@@ -179,3 +179,11 @@ scrolls.** A text of more than four lines scrolls up by itself in the
 original. Here it waits for a click and goes on on the next page, as in
 the other backends, since larger text settings make many texts long; at
 the default look only one of the 11 592 messages is.
+
+**D27. サマー・ラディッシュ・バケーション！！ shows its window opaque and its
+text without a shadow by default.** That is the original (compared pixel
+by pixel with screenshots). The window opacity setting is taken in
+proportion to its default, so it can only make the window lighter; the
+"shadow" edge does nothing here, "outline" works as elsewhere. Text is
+placed by the font's em box, so fonts with tall lines do not sit lower
+than ＭＳ Ｐゴシック does.

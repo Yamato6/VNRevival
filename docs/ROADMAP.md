@@ -77,7 +77,8 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
 - [x] Scene, sound and text; every file the scripts ask for is found
 - [x] The original message window, choices, wipes, mouths and places of the characters, as
   `Graphic.sdll` and `Message.sdll` do them
-- [ ] Compare the window and a choice with screenshots of the original
+- [x] Window, choice and a scene with two characters compared with screenshots of the original
+- [ ] Each character's own font (the heroines' lines are in bold ＭＳ Ｐ明朝)
 - [ ] Title, name entry, uniforms, maps, the part-time job, staff roll, opening movie
 - [ ] CG, sound and replay modes
 - [ ] Saves, globals kept across playthroughs, import of the original's `SAVE` folder, settings

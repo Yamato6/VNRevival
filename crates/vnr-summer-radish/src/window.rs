@@ -3,13 +3,15 @@
 //!
 //! `Margin` is the room over and under each line, not one around the
 //! text: 28 pixels of text make the lines 32 apart (`Message_Show`
-//! `0x10004030`).
+//! `0x10004030`). The text has no shadow, and the pictures of the window
+//! are as opaque as they are drawn.
 
 use std::sync::Arc;
 
 use overflow_mainsystem::ini::Profile;
-use vnr_core::{Canvas, Color, Font, Sprite, TextStyle};
-use vnr_mainsystem::message::{Look, Message, Pace, Pen, State, cut};
+use vnr_core::settings::Settings as PlayerSettings;
+use vnr_core::{Canvas, Color, Font, Outline, Sprite, TextStyle};
+use vnr_mainsystem::message::{GLYPH, Look, Message, Pace, Pen, State, cut};
 
 use crate::assets::Assets;
 
@@ -54,6 +56,26 @@ pub const SPEAKERS: [&str; 38] = [
     "客",
     "宅配便",
 ];
+
+/// The look of the original at the player's default settings: the window as
+/// it is drawn, and lighter below the default opacity.
+pub fn look(player: &PlayerSettings) -> Look {
+    let default = u32::from(PlayerSettings::default().window_alpha()).max(1);
+    let window = u32::from(player.window_alpha()) * 255 / default;
+    Look {
+        window: window.min(255) as u8,
+        ..Look::new(player)
+    }
+}
+
+/// The game has no shadow: the player's outline is the only edge.
+fn style(look: &Look, color: Color) -> TextStyle {
+    let mut style = look.style(color);
+    if look.outline != Outline::Outline && !look.high_contrast {
+        style.shadow = None;
+    }
+    style
+}
 
 /// A rectangle of the INI, `x,y,width,height`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -188,6 +210,8 @@ pub struct Shown<'a> {
     /// The row of the name picture, and what to write in its place.
     pub plate: i32,
     pub name: Option<&'a str>,
+    /// Height and colour of a written name.
+    pub name_look: (i32, Color),
     pub pace: Pace,
     pub hover: Option<Button>,
     /// How long the mark has been there, if it is.
@@ -332,15 +356,16 @@ impl Window {
             }
         }
         if shown.plate >= 0 {
-            self.draw_name(canvas, font, pen, shown.plate, shown.name, look);
+            self.draw_name(canvas, font, pen, shown, look);
         }
         if message.state == State::Done {
             return;
         }
-        let style = look.style(message.color());
+        let style = style(look, message.color());
+        let drop = font.em_drop(look.size);
         for (i, line) in message.shown_lines().iter().enumerate() {
-            let y = t.y + i as i32 * look.line;
-            pen.line(canvas, font, t.x as f32, y as f32, line, style);
+            let y = (t.y + i as i32 * look.line) as f32 - drop;
+            pen.line(canvas, font, t.x as f32, y, line, style);
         }
         if let Some(ms) = shown.mark {
             // `FUN_10002a90`.
@@ -359,8 +384,7 @@ impl Window {
         canvas: &mut Canvas,
         font: &mut Font,
         pen: &mut Pen,
-        plate: i32,
-        name: Option<&str>,
+        shown: Shown<'_>,
         look: &Look,
     ) {
         let (x, y) = self.name_at;
@@ -368,22 +392,24 @@ impl Window {
         canvas.draw(base, x, y, look.window.max(1));
         let (w, h) = (base.width as i32, base.height as i32);
         let row = Area {
-            y: self.name.y + plate * self.name.h,
+            y: self.name.y + shown.plate * self.name.h,
             ..self.name
         };
-        let written = name.or_else(|| {
-            let speaker = SPEAKERS.get(plate as usize).copied();
+        let written = shown.name.or_else(|| {
+            let speaker = SPEAKERS.get(shown.plate as usize).copied();
             speaker.filter(|_| look.high_contrast)
         });
         match written {
             Some(name) => {
-                let size = look.size.min(self.name.h as f32 - 4.0);
+                let (size, color) = shown.name_look;
+                let size = (size as f32 * look.size / GLYPH as f32).round();
+                let size = size.min(self.name.h as f32 - 4.0);
                 let style = TextStyle {
                     size,
-                    ..look.style(Color::WHITE)
+                    ..style(look, color)
                 };
                 let x = x as f32 + (w as f32 - font.measure(name, size)) / 2.0;
-                let y = y as f32 + (h as f32 - size) / 2.0;
+                let y = y as f32 + (h as f32 - size) / 2.0 - font.em_drop(size);
                 pen.line(canvas, font, x, y, name, style);
             }
             None => {
@@ -443,8 +469,8 @@ impl Window {
             canvas.blend_sprite_scaled(middle, a.x + l, a.y, room, a.h as u32);
             canvas.draw(right, a.x + a.w - r, a.y, 255);
             let x = a.x as f32 + (a.w as f32 - font.measure(&item.text, look.size)) / 2.0;
-            let y = a.y as f32 + (a.h as f32 - look.size) / 2.0;
-            let style = look.style(self.colors[which]);
+            let y = a.y as f32 + (a.h as f32 - look.size) / 2.0 - font.em_drop(look.size);
+            let style = style(look, self.colors[which]);
             pen.line(canvas, font, x, y, &item.text, style);
         }
     }
@@ -456,4 +482,24 @@ fn canvas_width() -> i32 {
 
 fn canvas_height() -> i32 {
     crate::stage::HEIGHT as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As in screenshots of the original.
+    #[test]
+    fn the_default_look_is_the_original() {
+        let mut player = PlayerSettings::default();
+        let usual = look(&player);
+        assert_eq!((usual.size, usual.line, usual.window), (28.0, 32, 255));
+        assert_eq!(style(&usual, Color::WHITE).shadow, None);
+        player.outline = Outline::Outline;
+        assert!(style(&look(&player), Color::WHITE).shadow.is_some());
+        player.window /= 2;
+        assert_eq!(look(&player).window, 126);
+        player.window = 10;
+        assert_eq!(look(&player).window, 255);
+    }
 }

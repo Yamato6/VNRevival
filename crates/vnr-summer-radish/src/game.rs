@@ -32,7 +32,7 @@ use crate::assets::{self, Assets, Kind, effect_path, picture_path, voice_path};
 use crate::config::{Config, NAMES};
 use crate::stage::{self, Positions, Stage};
 use crate::vm::{Answer, Line, Machine, Request, START, Stop};
-use crate::window::{Button, Item, SPEAKERS, Shown, Window};
+use crate::window::{self, Button, Item, SPEAKERS, Shown, Window};
 
 /// Mixer channels: music has two that take turns.
 pub const CHANNEL_MUSIC: usize = 0;
@@ -185,7 +185,7 @@ impl Game {
             positions,
             window,
             font: load_font(&player)?,
-            look: Look::new(&player),
+            look: window::look(&player),
             player,
             mixer: None,
             frame: 0,
@@ -902,6 +902,7 @@ impl Game {
                 Shown {
                     plate: line.name_plate,
                     name: written,
+                    name_look: self.config.name_look(),
                     pace,
                     hover: self.hover,
                     mark: self.mark,
@@ -984,7 +985,7 @@ impl Session for Game {
     fn apply(&mut self, settings: &PlayerSettings) {
         let font_changed = settings.game_font != self.player.game_font;
         self.player = settings.clone();
-        self.look = Look::new(settings);
+        self.look = window::look(settings);
         self.apply_volumes();
         if font_changed {
             match load_font(settings) {

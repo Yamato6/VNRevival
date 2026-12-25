@@ -21,6 +21,8 @@ const HAIR: i32 = 0x1_0000;
 pub struct Character {
     pub name: String,
     pub color: Color,
+    /// Height of their text in pixels.
+    pub size: i32,
     pub voice: bool,
     /// Whether event pictures use the `_H` variant; `None` for a
     /// character without the option.
@@ -68,6 +70,7 @@ impl Config {
                     name: decode(ini.get("Char", &key("Name"))?),
                     color: (ini.get("Char", &key("FontColor")).and_then(color))
                         .unwrap_or(Color::WHITE),
+                    size: ini.int("Char", &key("FontSize"), 28),
                     voice: option("VoiceFlag").unwrap_or(true),
                     hair: option("CgFlag"),
                 })
@@ -80,6 +83,12 @@ impl Config {
     /// an effect.
     pub fn character(&self, style: i32) -> Option<&Character> {
         self.characters.get((style & 0xfff) as usize)
+    }
+
+    /// How a written name plate looks: `名前`, the first character of the
+    /// list, stands for it.
+    pub fn name_look(&self) -> (i32, Color) {
+        (self.characters.first()).map_or((28, Color::WHITE), |c| (c.size, c.color))
     }
 
     /// The globals `Config_Load` (`0x10006900`) sets.
@@ -101,7 +110,7 @@ mod tests {
     #[test]
     fn characters_and_names_are_read() {
         let text = "[Player]\nPlayerName00 = E99693\nPlayerName01 = E79EAC\n\
-            [Char]\nCHR000Name = E5908DE5898D\nCHR000CgFlag = 0\nCHR000FontColor = 00F0A010\n\
+            [Char]\nCHR000Name = E5908DE5898D\nCHR000CgFlag = 0\nCHR000FontColor = 00F0A010\nCHR000FontSize = 24\n\
             CHR001Name = @夏日\nCHR001VoiceFlag = 32768\nCHR001CgFlag = 32769\n";
         let data: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
         let config = Config::read(&Profile::parse(&data));
@@ -111,6 +120,7 @@ mod tests {
         };
         assert_eq!((a.name.as_str(), a.voice, a.hair), ("名前", true, None));
         assert_eq!(a.color, Color::rgb(0xf0, 0xa0, 0x10));
+        assert_eq!((a.size, b.size), (24, 28));
         assert_eq!((b.name.as_str(), b.voice), ("夏日", false));
         let mut globals = Variables::new();
         config.set_globals(&mut globals);

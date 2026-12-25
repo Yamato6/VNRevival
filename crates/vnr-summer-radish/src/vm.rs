@@ -28,8 +28,9 @@ use overflow_mainsystem::xml_script::{
     Node, Operator, ResourceView, TOPLADY_RESULTS, Target, ValueKind, XmlScript,
 };
 
-/// The version every script file is loaded with (`ScriptFile_SetName`).
-pub const VERSION: u32 = 0x0200_0000;
+/// The version of a script that is in no pack; a packed one has its own
+/// (`ScriptFile_SetName`).
+const VERSION: u32 = 0x0200_0000;
 /// The script a game starts from.
 pub const START: &str = "START";
 /// The script the replay screen runs.
@@ -55,6 +56,8 @@ enum Op {
 #[derive(Debug, Clone, Default)]
 pub struct Program {
     name: String,
+    /// Written into the saves with the name.
+    version: u32,
     ops: Vec<Op>,
     labels: HashMap<String, usize>,
     /// Values of each `RESOURCE`, by number.
@@ -64,6 +67,7 @@ pub struct Program {
 impl Program {
     pub fn compile(name: &str, script: &XmlScript) -> Self {
         let mut p = Self {
+            version: VERSION,
             name: file_key(name),
             ..Self::default()
         };
@@ -149,13 +153,18 @@ impl Library {
         for entry in pack.entries().to_vec() {
             let data = pack.read(&entry).map_err(|e| fail(&entry.name, &e))?;
             let script = XmlScript::parse(&data).map_err(|e| fail(&entry.name, &e))?;
-            library.add(&entry.name, &script);
+            let mut program = Program::compile(&entry.name, &script);
+            program.version = entry.reserved;
+            library.insert(program);
         }
         Ok(library)
     }
 
     pub fn add(&mut self, name: &str, script: &XmlScript) {
-        let program = Program::compile(name, script);
+        self.insert(Program::compile(name, script));
+    }
+
+    fn insert(&mut self, program: Program) {
         self.programs
             .insert(program.name.clone(), Arc::new(program));
     }
@@ -1053,7 +1062,7 @@ fn place(program: &Program, label: &str) -> Place {
     Place {
         file: program.name.clone(),
         label: label.to_string(),
-        version: VERSION,
+        version: program.version,
     }
 }
 
