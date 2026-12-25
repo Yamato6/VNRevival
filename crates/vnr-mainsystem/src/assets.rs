@@ -195,9 +195,14 @@ pub fn property(text: &str, key: &str) -> Option<String> {
 
 impl Assets {
     pub fn open(root: &Path) -> Result<Self, String> {
+        Self::open_packs(root, &PACKS)
+    }
+
+    /// Opens the packs of `names` (`BGDATA`) from the pack folder.
+    pub fn open_packs(root: &Path, names: &[&str]) -> Result<Self, String> {
         let dir = pack_dir(root).ok_or("the pack folder is missing")?;
         let mut packs = HashMap::new();
-        for name in PACKS {
+        for &name in names {
             let mut list = Vec::new();
             for n in (0..100).rev() {
                 if let Some(path) = find_ci(&dir, &format!("{name}{n:03}.CMP")) {

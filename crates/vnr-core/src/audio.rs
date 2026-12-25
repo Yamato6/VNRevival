@@ -117,6 +117,15 @@ impl Clip {
         self
     }
 
+    /// Puts `intro` before the clip: it plays once, and a clip that
+    /// loops goes back to where it looped before.
+    pub fn after(mut self, intro: &Clip) -> Self {
+        let frames = intro.frames();
+        self.samples.splice(0..0, intro.samples.iter().copied());
+        self.loop_start = self.loop_start.map(|start| start + frames);
+        self
+    }
+
     /// Makes the clip play once and end.
     pub fn without_loop(mut self) -> Self {
         self.loop_start = None;
@@ -626,6 +635,16 @@ mod tests {
 
     fn left(out: &[i16]) -> Vec<i16> {
         out.iter().step_by(2).copied().collect()
+    }
+
+    #[test]
+    fn an_intro_plays_once() {
+        let intro = Clip::stereo(vec![1, 1, 2, 2]);
+        let track = Clip::stereo(vec![3, 3, 4, 4, 5, 5]);
+        let whole = track.clone().looping_from(1).after(&intro);
+        assert_eq!(whole.samples, [1, 1, 2, 2, 3, 3, 4, 4, 5, 5]);
+        assert_eq!(whole.loop_start, Some(3));
+        assert_eq!(track.after(&intro).loop_start, None);
     }
 
     #[test]

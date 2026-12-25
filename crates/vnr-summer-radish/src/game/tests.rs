@@ -1,0 +1,475 @@
+use std::collections::BTreeSet;
+
+use overflow_mainsystem::Pack;
+use overflow_mainsystem::xml_script::{Node, Operator, ResourceView, ValueKind, XmlScript};
+use vnr_core::app::SAMPLES_PER_FRAME;
+use vnr_core::find_ci;
+use vnr_mainsystem::assets::pack_dir;
+
+use super::*;
+use crate::assets::{intro_path, music_path};
+use crate::stage::Base;
+use crate::vm::Picture;
+
+fn game_dir() -> Option<PathBuf> {
+    let dir = std::env::var_os("SUMMER_RADISH_GAME_DIR");
+    if dir.is_none() {
+        eprintln!("SUMMER_RADISH_GAME_DIR not set, skipping");
+    }
+    dir.map(PathBuf::from)
+}
+
+fn open() -> Option<Game> {
+    Some(Game::new(&game_dir()?, String::new()).unwrap())
+}
+
+/// Every script, by member name.
+fn scripts(root: &Path) -> Vec<(String, XmlScript)> {
+    let path = find_ci(&pack_dir(root).unwrap(), "SCRIPT.cmp").unwrap();
+    let mut pack = Pack::open(&path).unwrap();
+    (pack.entries().to_vec().into_iter())
+        .map(|entry| {
+            let data = pack.read(&entry).unwrap();
+            (entry.name, XmlScript::parse(&data).unwrap())
+        })
+        .collect()
+}
+
+/// Runs a game frame by frame, with its sound.
+struct Player {
+    game: Game,
+    canvas: Canvas,
+    mixer: Mixer,
+    audio: Vec<i16>,
+    number: u64,
+}
+
+impl Player {
+    fn new(game: Game) -> Self {
+        Self {
+            game,
+            canvas: Canvas::new(stage::WIDTH, stage::HEIGHT),
+            mixer: Mixer::new(8),
+            audio: vec![0; SAMPLES_PER_FRAME],
+            number: 0,
+        }
+    }
+
+    fn step(&mut self, input: &[InputEvent]) -> SessionEvent {
+        let mut frame = Frame {
+            number: self.number,
+            input,
+            canvas: &mut self.canvas,
+            mixer: &self.mixer,
+        };
+        self.number += 1;
+        let event = self.game.update(&mut frame);
+        self.mixer.mix(&mut self.audio);
+        event
+    }
+
+    fn click(&mut self) {
+        self.step(&[InputEvent::MouseDown {
+            button: MouseButton::Left,
+            x: 400,
+            y: 300,
+        }]);
+    }
+
+    /// Goes on until a message is written whole.
+    fn message(&mut self) -> String {
+        for _ in 0..60 * 60 {
+            self.step(&[]);
+            if let (Mode::Message, Some((m, _))) = (&self.game.mode, &self.game.message)
+                && m.state == State::End
+            {
+                return m.text.clone();
+            }
+            if matches!(self.game.mode, Mode::Choice { .. }) {
+                self.game.pick(0);
+            }
+        }
+        panic!("no message in {}", self.game.script());
+    }
+
+    fn shot(&self, name: &str) {
+        shot(&self.canvas, name);
+    }
+}
+
+/// Writes a picture to `SUMMER_RADISH_SHOTS` if set.
+fn shot(canvas: &Canvas, name: &str) {
+    if let Some(dir) = std::env::var_os("SUMMER_RADISH_SHOTS") {
+        let path = Path::new(&dir).join(format!("{name}.png"));
+        canvas.save_png(&path).unwrap();
+    }
+}
+
+/// A track is its intro, once, and the loop after it; one that does not
+/// loop has none.
+#[test]
+fn music_has_its_intro() {
+    let Some(mut game) = open() else { return };
+    let name = "01メインテーマ";
+    let started = std::time::Instant::now();
+    let track = game.assets.music(name, true).unwrap();
+    println!("{} frames in {:?}", track.frames(), started.elapsed());
+    let intro = game.assets.sound(&intro_path(name)).unwrap();
+    let only = game.assets.sound(&music_path(name)).unwrap();
+    assert!(track.is_looping());
+    assert_eq!(track.frames(), intro.frames() + only.frames());
+    let ending = game.assets.music("エンディング", false).unwrap();
+    assert!(!ending.is_looping());
+}
+
+/// The scene a mouth picture belongs to: 踊子's sprite and its patch.
+#[test]
+fn an_added_mouth_is_drawn_on_its_sprite() {
+    let Some(mut game) = open() else { return };
+    let picture = |name: &str| Picture {
+        name: name.into(),
+        suffix: 0,
+    };
+    game.stage.load_back("GRAPHIC/BG002_1.BGD".into());
+    let sprite = picture_path(Kind::Character, &picture("ST_YHK3a"));
+    game.stage.load_char(4, sprite, -1);
+    game.show_stage();
+    assert!(game.mouths.is_empty());
+    let added = picture_path(Kind::Added, &picture("ST_YHK3a"));
+    game.stage.load_added(4, added);
+    game.show_stage();
+    assert_eq!(game.mouths.len(), 1);
+    assert_eq!(game.mouths[0].character, 4);
+    let mut canvas = Canvas::new(stage::WIDTH, stage::HEIGHT);
+    game.draw(&mut canvas);
+    shot(&canvas, "added");
+}
+
+/// Every value a suffix argument can take.
+fn suffixes(game: &Game, node: &Node) -> Vec<i32> {
+    match node {
+        Node::Value { kind, text } => match (kind, text.as_str()) {
+            (ValueKind::Int, n) => vec![n.parse().unwrap()],
+            (ValueKind::Local, "時間") => vec![4096, 4097, 4098],
+            (ValueKind::Local, "制服番号") => vec![2, 3, 4],
+            (ValueKind::Local, "EV制服") => vec![24, 25, 26],
+            (ValueKind::Global, hair) if hair.starts_with("HAIR") => {
+                // One of the options of CONFIG.INI.
+                assert!(game.vm.globals.variables.contains_key(hair), "{hair}");
+                vec![0, 0x1_0000]
+            }
+            other => panic!("{other:?}"),
+        },
+        Node::Operator { op, args } => {
+            assert_eq!(*op, Operator::Add);
+            let right = suffixes(game, &args[1]);
+            (suffixes(game, &args[0]).iter())
+                .flat_map(|l| right.iter().map(move |r| l + r))
+                .collect()
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Every file the scripts ask for is found under the name the game gives
+/// it, but for the 93 voices the original lacks too.
+#[test]
+fn every_file_of_the_scripts_is_there() {
+    let Some(game) = open() else { return };
+    let mut missing = BTreeSet::new();
+    let mut voices = BTreeSet::new();
+    let mut checked = 0;
+    let mut check = |path: String| {
+        checked += 1;
+        if !game.assets.has(&path) {
+            missing.insert(path);
+        }
+    };
+    for (name, script) in scripts(&game.root) {
+        for node in script.walk() {
+            if let Some(ResourceView::Message(m)) = node.resource_view() {
+                assert!(m.name_plate < SPEAKERS.len() as i32, "{name}: {m:?}");
+                assert!(game.config.character(m.style).is_some(), "{name}: {m:?}");
+                for voice in m.voice.into_iter().chain(m.renamed_voice) {
+                    if !voice.is_empty() && !game.assets.has(&voice_path(voice)) {
+                        voices.insert(voice.to_string());
+                    }
+                }
+            }
+            let Node::Function { name: f, args } = node else {
+                continue;
+            };
+            let Some(first) = args.first().and_then(|a| a.value(ValueKind::Str)) else {
+                continue;
+            };
+            let kind = match f.as_str() {
+                "LOADBACK" => Kind::Background,
+                "LOADEVENT" => Kind::Event,
+                "LOADCHAR" => Kind::Character,
+                "LOADADDCHAR" => Kind::Added,
+                "PLAYSE" => {
+                    check(effect_path(first));
+                    continue;
+                }
+                "PLAYBGM" => {
+                    check(music_path(first));
+                    if first != "エンディング" {
+                        check(intro_path(first));
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            let suffixes = (args.get(1)).map_or(vec![0], |a| suffixes(&game, a));
+            for suffix in suffixes {
+                let name = first.to_string();
+                check(picture_path(kind, &Picture { name, suffix }));
+            }
+        }
+    }
+    println!("{checked} files, {} voices missing", voices.len());
+    assert!(missing.is_empty(), "{missing:?}");
+    assert!(checked > 4000, "{checked}");
+    assert_eq!(voices.len(), 93);
+}
+
+/// A sprite's mouths belong to the character whose slot the scripts load
+/// it in, which is the colour set of their lines too.
+#[test]
+fn mouths_belong_to_the_slot() {
+    let Some(mut game) = open() else { return };
+    let mut slots = BTreeSet::new();
+    for (name, script) in scripts(&game.root) {
+        for node in script.walk() {
+            if let Node::Function { name: f, args } = node
+                && f == "LOADCHAR"
+                && let Some(ValueKind::Int) = args.get(1).and_then(|a| match a {
+                    Node::Value { kind, .. } => Some(*kind),
+                    _ => None,
+                })
+            {
+                let picture = Picture {
+                    name: args[0].value(ValueKind::Str).unwrap().into(),
+                    suffix: args[1].value(ValueKind::Int).unwrap().parse().unwrap(),
+                };
+                let slot: i32 = args[2].value(ValueKind::Int).unwrap().parse().unwrap();
+                if !slots.insert((picture.name.clone(), slot)) {
+                    continue;
+                }
+                let path = picture_path(Kind::Character, &picture);
+                for mouth in game.assets.picture(&path).unwrap().mouths {
+                    assert_eq!(mouth.character, slot, "{name}: {path}");
+                }
+            }
+        }
+    }
+    assert!(slots.len() > 30, "{slots:?}");
+}
+
+/// The prologue, a click after each message; pictures go to
+/// `SUMMER_RADISH_SHOTS` if set.
+#[test]
+fn the_prologue_plays() {
+    let Some(mut game) = open() else { return };
+    game.start(Start::NewGame).unwrap();
+    let mut p = Player::new(game);
+    assert_eq!(p.step(&[]), SessionEvent::Continue);
+    let Mode::Choice { items, .. } = &p.game.mode else {
+        panic!("{:?}", p.game.mode);
+    };
+    assert_eq!(items.len(), 3, "the uniform is asked for");
+    p.shot("sr000");
+    p.game.pick(1);
+    let mut faces = 0;
+    for i in 1..=60 {
+        let text = p.message();
+        if i == 1 {
+            assert_eq!(text, "えーっと……。");
+            assert_eq!(p.game.vm.local_int("制服番号"), 3);
+            assert!(p.mixer.is_playing(CHANNEL_MUSIC + p.game.music_channel));
+        }
+        p.shot(&format!("sr{i:03}"));
+        faces += usize::from(!p.game.mouths.is_empty());
+        p.click();
+    }
+    assert!(faces > 0);
+    let history = p.game.history();
+    assert!(history.len() >= 60);
+    assert_eq!(history[1].speaker.as_deref(), Some("瞬"));
+    assert!(history.iter().any(|h| h.voice.is_some()));
+}
+
+/// Picks numbers from a seed.
+fn pick(seed: &mut u64, n: usize) -> usize {
+    *seed = seed
+        .wrapping_mul(6_364_136_223_846_793_005)
+        .wrapping_add(1_442_695_040_888_963_407);
+    (*seed >> 33) as usize % n
+}
+
+/// Skips through a game with the choices of a seed; `each` runs at every
+/// message.
+fn skip_through(game: &mut Game, mut seed: u64, mut each: impl FnMut(&mut Game)) -> usize {
+    game.player.skip_unread = true;
+    game.start(Start::NewGame).unwrap();
+    let mut messages = 0;
+    for frame in 0..10_000_000u64 {
+        game.frame = frame;
+        game.skipping = true;
+        match &game.mode {
+            Mode::Choice { items, .. } => {
+                assert!(!items.is_empty(), "{}", game.script());
+                let i = pick(&mut seed, items.len());
+                game.pick(i);
+            }
+            Mode::Message => {
+                messages += 1;
+                each(game);
+            }
+            Mode::Ended => {
+                assert_eq!(game.event.take(), Some(SessionEvent::ToMenu));
+                return messages;
+            }
+            _ => {}
+        }
+        game.tick();
+        game.run();
+    }
+    panic!("no end, in {}", game.script());
+}
+
+#[test]
+fn games_reach_the_menu() {
+    let Some(mut game) = open() else { return };
+    for seed in 0..4 {
+        let messages = skip_through(&mut game, seed, |_| {});
+        println!("seed {seed}: {messages} messages");
+        assert!(messages > 500);
+        assert_eq!(game.vm.file(), "");
+    }
+}
+
+/// Going back to a recorded step gives the scene and the music that were
+/// there.
+#[test]
+fn a_recorded_step_brings_the_scene_back() {
+    let Some(mut game) = open() else { return };
+    let mut other = open().unwrap();
+    let (mut n, mut checked, mut people) = (0, 0, 0);
+    skip_through(&mut game, 7, |game| {
+        n += 1;
+        if n % 97 != 0 {
+            return;
+        }
+        checked += 1;
+        other.go_to(game.vm.history().to_vec()).unwrap();
+        other.run();
+        let at = format!("{} message {n}", game.script());
+        assert_eq!(other.mode, Mode::Message, "{at}");
+        let text = |g: &Game| g.message.as_ref().map(|(m, _)| m.text.clone());
+        assert_eq!(text(&other), text(game), "{at}");
+        assert_eq!(other.music, game.music, "{at}");
+        assert_eq!(other.shown.base, game.shown.base, "{at}");
+        let who = |g: &Game| -> BTreeSet<(i32, String)> {
+            (g.shown.figures.iter())
+                .map(|f| (f.slot, f.path.clone()))
+                .collect()
+        };
+        assert_eq!(who(&other), who(game), "{at}");
+        people += who(game).len();
+        if !who(game).is_empty() {
+            let mut canvas = Canvas::new(stage::WIDTH, stage::HEIGHT);
+            other.draw(&mut canvas);
+            shot(&canvas, &format!("step{n:04}"));
+        }
+    });
+    println!("{checked} steps, {people} characters");
+    assert!(checked > 10 && people > 0);
+}
+
+/// The original's saves open on a scene with its text.
+#[test]
+fn original_saves_open() {
+    let Some(game) = open() else { return };
+    let Some(saves) = find_ci(&game.root, "SAVE") else {
+        eprintln!("no SAVE folder, skipping");
+        return;
+    };
+    let mut p = Player::new(game);
+    for entry in std::fs::read_dir(saves).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().to_uppercase();
+        if !name.starts_with("LOCAL") || !name.ends_with(".DAT") {
+            continue;
+        }
+        let data = std::fs::read(&path).unwrap();
+        let data = overflow_mainsystem::xml_save::LocalData::parse(&data).unwrap();
+        p.game.go_to(data.records).unwrap();
+        for _ in 0..120 {
+            p.step(&[]);
+        }
+        p.shot(&name);
+        assert!(
+            matches!(p.game.mode, Mode::Message | Mode::Choice { .. }),
+            "{name}: {:?}",
+            p.game.mode
+        );
+        assert!(matches!(
+            p.game.shown.base,
+            Some(Base::Background(_) | Base::Event(_))
+        ));
+    }
+}
+
+/// Auto mode moves on by itself, after the voice; skipping stops at text
+/// not read yet.
+#[test]
+fn auto_goes_on_and_skip_stops_at_new_text() {
+    let Some(mut game) = open() else { return };
+    game.start(Start::NewGame).unwrap();
+    let mut p = Player::new(game);
+    p.step(&[]);
+    p.game.pick(0);
+    p.message();
+    // Not read: Ctrl does nothing.
+    let ctrl = [InputEvent::KeyDown(Key::Control)];
+    p.step(&ctrl);
+    for _ in 0..120 {
+        p.step(&[]);
+    }
+    assert_eq!(p.game.history.len(), 2, "the uniform and one line");
+    p.step(&[InputEvent::KeyUp(Key::Control)]);
+
+    p.game.set_auto(true);
+    let mut with_voice = 0;
+    for _ in 0..60 * 50 {
+        let before = p.game.history.len();
+        let voice = p.mixer.is_playing(CHANNEL_VOICE);
+        p.step(&[]);
+        if p.game.history.len() > before && voice {
+            with_voice += 1;
+        }
+    }
+    let read = p.game.history.len();
+    assert!(read > 15, "{read}");
+    // A line may only take over from a voice that is already over.
+    assert_eq!(with_voice, 0);
+    p.game.set_auto(false);
+
+    // Again from the start: skipping passes what was read and stops.
+    p.game.start(Start::NewGame).unwrap();
+    p.step(&[]);
+    p.game.pick(0);
+    p.step(&ctrl);
+    for _ in 0..600 {
+        p.step(&[]);
+    }
+    let line = p.game.message.as_ref().map(|(_, line)| line.clone());
+    assert!(
+        line.as_ref().is_some_and(|l| !l.seen),
+        "{:?} {line:?}, {read} read, {} now",
+        p.game.mode,
+        p.game.history.len()
+    );
+    assert!((read - 1..=read + 1).contains(&p.game.history.len()));
+}

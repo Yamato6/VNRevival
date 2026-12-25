@@ -8,7 +8,12 @@
 //! crate from VNTools-rs, whose `FORMATS.md` documents the engine this
 //! backend follows.
 
+pub mod assets;
+pub mod config;
+pub mod game;
+pub mod stage;
 pub mod vm;
+pub mod window;
 
 use std::path::Path;
 
@@ -70,7 +75,7 @@ impl Backend for SummerRadish {
         game: &GameInfo,
         _options: &LaunchOptions,
     ) -> Result<Box<dyn Session>, BackendError> {
-        Err(format!("{} is not playable yet", game.title).into())
+        Ok(Box::new(game::Game::new(&game.root, game.title.clone())?))
     }
 }
 

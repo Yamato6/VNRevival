@@ -64,11 +64,11 @@ const FLAG_RESULT: u32 = 33;
 /// each time the mouths move, past [`MOUTH_MS`] since the last
 /// (`FUN_10009a70`), frame 0 while the voice is quieter than
 /// [`MOUTH_LEVEL`] (`FUN_1001b070`).
-const MOUTH_PATTERN: [usize; 16] = [2, 1, 2, 0, 1, 2, 1, 0, 2, 1, 2, 0, 1, 0, 1, 0];
-const MOUTH_MS: u64 = 125;
-const MOUTH_LEVEL: u16 = 0x40;
+pub const MOUTH_PATTERN: [usize; 16] = [2, 1, 2, 0, 1, 2, 1, 0, 2, 1, 2, 0, 1, 0, 1, 0];
+pub const MOUTH_MS: u64 = 125;
+pub const MOUTH_LEVEL: u16 = 0x40;
 /// How much of the voice ahead [`MOUTH_LEVEL`] is measured over: 10 ms.
-const MOUTH_WINDOW: usize = 441;
+pub const MOUTH_WINDOW: usize = 441;
 /// `Ending` (`FUN_10002980`): each card and picture stays 18.25 s,
 /// its 2 s cross-fade included; the last is held 4 s more, then the
 /// screen and the song fade out in 1 s.
