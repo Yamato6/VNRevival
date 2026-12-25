@@ -473,3 +473,131 @@ fn auto_goes_on_and_skip_stops_at_new_text() {
     );
     assert!((read - 1..=read + 1).contains(&p.game.history.len()));
 }
+
+/// Each wipe takes its time, white and black cover the old screen at
+/// once, and the window stays over all of them until a choice.
+#[test]
+fn wipes_take_their_time_under_the_window() {
+    let Some(mut game) = open() else { return };
+    game.start(Start::NewGame).unwrap();
+    let mut p = Player::new(game);
+    p.step(&[]);
+    p.game.pick(0);
+    p.message();
+    let window = |c: &Canvas| (0..800).map(|x| c.pixel(x, 595)).collect::<Vec<_>>();
+    p.step(&[]);
+    let before = window(&p.canvas);
+    let paths = ["GRAPHIC/BG002_1.BGD", "GRAPHIC/BG013_0.BGD"];
+    let wipes = [
+        (1, 300),
+        (2, 1000),
+        (3, 1000),
+        (4, 1000),
+        (0x100, 1000),
+        (0x400, 3000),
+        (0x8000, 4000),
+    ];
+    for (i, (kind, ms)) in wipes.into_iter().enumerate() {
+        p.game.stage.load_back(paths[i % 2].into());
+        p.game.frame = p.number;
+        p.game.start_wipe(kind);
+        assert_eq!(p.game.mode, Mode::Wipe);
+        let wipe = p.game.wipe.clone().unwrap();
+        assert!(!wipe.done(p.number + frames(ms) - 1), "{kind:#x}");
+        assert!(wipe.done(p.number + frames(ms)), "{kind:#x}");
+        p.game.draw(&mut p.canvas);
+        match kind {
+            3 => assert_eq!(p.canvas.pixel(400, 100), Color::WHITE),
+            4 => assert_eq!(p.canvas.pixel(400, 100), Color::BLACK),
+            _ => {}
+        }
+        p.game.frame += frames(ms) / 2;
+        p.game.draw(&mut p.canvas);
+        p.shot(&format!("wipe{kind:04x}"));
+        // The window is opaque enough there to tell it from no window.
+        assert_ne!(window(&p.canvas), window(&p.game.shown_canvas), "{kind:#x}");
+    }
+    assert!(!before.is_empty());
+    // Nothing takes time while skipping, nor without a wipe.
+    p.game.mode = Mode::Running;
+    p.game.start_wipe(0);
+    assert_eq!(p.game.mode, Mode::Running);
+    p.game.skipping = true;
+    p.game.start_wipe(2);
+    assert_eq!(p.game.mode, Mode::Running);
+    p.game.ask(Vec::new());
+    assert!(!p.game.window_shown);
+}
+
+/// The choices are where `Select_Run` puts them.
+#[test]
+fn choices_stand_around_the_middle() {
+    let Some(mut game) = open() else { return };
+    let item = |text: &str, number, seen| Item {
+        text: text.into(),
+        number,
+        seen,
+    };
+    let items = vec![item("はい", 0, false), item("いいえ、違います", 1, true)];
+    let wide = (game.font.measure(&items[1].text, 28.0)).ceil() as i32 + 16;
+    let mut at = |x, y| (game.window).choice_at(&mut game.font, &items, &game.look, (x, y));
+    // Two of 42 pixels, 8 apart: 254 to 295 and 304 to 345.
+    assert_eq!(
+        [253, 254, 295, 296].map(|y| at(400, y)),
+        [None, Some(0), Some(0), None]
+    );
+    assert_eq!(
+        [303, 304, 345, 346].map(|y| at(400, y)),
+        [None, Some(1), Some(1), None]
+    );
+    let left = (800 - (wide + 64)) / 2;
+    assert_eq!([left - 1, left].map(|x| at(x, 260)), [None, Some(0)]);
+    game.mode = Mode::Choice {
+        items,
+        hover: Some(1),
+    };
+    let mut canvas = Canvas::new(stage::WIDTH, stage::HEIGHT);
+    game.draw(&mut canvas);
+    shot(&canvas, "choices");
+}
+
+/// The original scrolls a text of more than four lines; here it goes on
+/// on another page. At the default look that is one text at most.
+#[test]
+fn every_message_fits_the_window() {
+    let Some(mut game) = open() else { return };
+    let (mut messages, mut long) = (0, Vec::new());
+    for (name, script) in scripts(&game.root) {
+        for node in script.walk() {
+            if let Some(ResourceView::Message(m)) = node.resource_view() {
+                messages += 1;
+                let text = game.expand(m.text);
+                let width = game.window.text_width() as f32;
+                if game.font.wrap(&text, game.look.size, width).len() > game.look.lines {
+                    long.push(format!("{name}: {text}"));
+                }
+            }
+        }
+    }
+    println!("{messages} messages, {} long: {long:#?}", long.len());
+    assert!(messages > 11_000);
+    assert!(long.len() <= 1);
+}
+
+/// Sprites in front of a mouth would be drawn under it.
+#[test]
+fn no_mouth_is_behind_a_sprite() {
+    let Some(mut game) = open() else { return };
+    let mut seen = BTreeSet::new();
+    let mut covered = BTreeSet::new();
+    for seed in [1, 2, 3] {
+        skip_through(&mut game, seed, |game| {
+            if game.shown.figures.len() < 2 || !seen.insert(format!("{:?}", game.shown.figures)) {
+                return;
+            }
+            covered.extend(game.shown.covered_mouths(&mut game.assets, &game.positions));
+        });
+    }
+    println!("{} groups", seen.len());
+    assert!(seen.len() > 50 && covered.is_empty(), "{covered:#?}");
+}

@@ -173,3 +173,9 @@ types of `xml_save`. A save is that list; loading runs the script again
 from the last checkpoint with the recorded choices, showing nothing. A
 checkpoint holds only the locals that changed since the one before, so
 going back applies all of them in order.
+
+**D26. サマー・ラディッシュ・バケーション！！ turns the page where the original
+scrolls.** A text of more than four lines scrolls up by itself in the
+original. Here it waits for a click and goes on on the next page, as in
+the other backends, since larger text settings make many texts long; at
+the default look only one of the 11 592 messages is.

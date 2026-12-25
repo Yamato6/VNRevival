@@ -6,11 +6,10 @@
 //! also their number, and stands at one of the three positions of
 //! `GRAPHIC.INI`.
 //!
-//! Two points follow the scripts and are not read from the program yet
-//! (provisional): a new background or event picture takes the characters
-//! away, since the scripts load the next scene over them without
-//! `ERASECHAR`; and the picture of `LOADADDCHAR`, a mouth for a sprite
-//! drawn without one, shows only on the sprite of its name.
+//! A new background or event picture takes the characters away
+//! (`FUN_10004d50`). The picture of `LOADADDCHAR`, a mouth for a sprite
+//! drawn without one, shows over whatever its slot holds until the slot is
+//! erased (`FUN_10003070` builds the screen).
 
 use overflow_mainsystem::ini::Profile;
 use overflow_mainsystem::xml_script::POSITION_UNLESS_ALONE;
@@ -38,7 +37,7 @@ pub struct Figure {
     /// `LOADCHAR`'s argument.
     pub position: i32,
     /// Where they stand, an index into [`Positions`].
-    pub place: Option<usize>,
+    pub place: usize,
 }
 
 /// What one screen shows.
@@ -48,6 +47,8 @@ pub struct Stage {
     pub figures: Vec<Figure>,
     /// Pictures of `LOADADDCHAR` by slot.
     pub added: Vec<(i32, String)>,
+    /// Characters came or went since they were last laid out.
+    moved: bool,
 }
 
 /// `[Charactor]` of `GRAPHIC.INI`: how far each position is moved.
@@ -68,14 +69,9 @@ impl Positions {
         Self(list)
     }
 
-    fn x(&self, place: Option<usize>) -> i32 {
-        (self.0.get(place.unwrap_or(0)).copied()).unwrap_or(0)
+    fn x(&self, place: usize) -> i32 {
+        self.0.get(place).copied().unwrap_or(0)
     }
-}
-
-/// The file name of a member, for comparing.
-fn file(path: &str) -> String {
-    path.rsplit('/').next().unwrap_or(path).to_uppercase()
 }
 
 impl Stage {
@@ -97,6 +93,7 @@ impl Stage {
     /// `Graphic_LoadChar` (`0x10004b00`): the character of `slot`, in
     /// place of the one there.
     pub fn load_char(&mut self, slot: i32, path: String, position: i32) {
+        self.moved = true;
         match self.figures.iter_mut().find(|f| f.slot == slot) {
             Some(f) => {
                 f.path = path;
@@ -106,7 +103,7 @@ impl Stage {
                 slot,
                 path,
                 position,
-                place: None,
+                place: 0,
             }),
         }
     }
@@ -121,55 +118,67 @@ impl Stage {
 
     /// `Graphic_EraseChar` (`0x10003fd0`).
     pub fn erase_char(&mut self, slot: i32) {
+        self.moved = true;
         self.figures.retain(|f| f.slot != slot);
         self.added.retain(|(s, _)| *s != slot);
     }
 
     /// `Graphic_LayoutChars` (`0x10001cc0`): gives every character a
-    /// place out of `count`.
+    /// place out of `count`, in the order they were loaded. A place holds
+    /// one character: one without a position of their own gives way to the
+    /// next that wants it, and against one placed by number the newcomer
+    /// keeps the place they had.
     pub fn lay_out(&mut self, count: usize) {
-        let alone = self.figures.len() == 1;
-        let mut taken = Vec::new();
-        for f in &mut self.figures {
-            if f.position < 0 {
-                continue;
-            }
-            let unless_alone = f.position & POSITION_UNLESS_ALONE != 0;
-            let place = if unless_alone && alone {
-                0
-            } else {
-                (f.position & 0xffff) as usize
+        if !std::mem::take(&mut self.moved) {
+            return;
+        }
+        let people = self.figures.len();
+        let alone = people == 1;
+        let mut taken: Vec<Option<usize>> = vec![None; count];
+        for i in 0..people {
+            let f = &self.figures[i];
+            let mut place = match f.position {
+                _ if alone && (f.position < 0 || f.position & POSITION_UNLESS_ALONE != 0) => 0,
+                p if p < 0 => f.place,
+                p if p & POSITION_UNLESS_ALONE != 0 => (p & 0xffff) as usize,
+                p => p as usize,
             };
-            f.place = Some(place);
-            taken.push(place);
-        }
-        for f in &mut self.figures {
-            if f.position >= 0 {
-                continue;
+            if place >= count {
+                place = 0;
             }
-            let kept = if alone { Some(0) } else { f.place };
-            let place = kept
-                .filter(|p| !taken.contains(p))
-                .or_else(|| (0..count).find(|p| !taken.contains(p)))
-                .unwrap_or(0);
-            f.place = Some(place);
-            taken.push(place);
+            if let Some(there) = taken[place] {
+                if self.figures[there].position >= 0 {
+                    continue;
+                }
+                if let Some(free) = (0..count).find(|&p| p != place && taken[p].is_none()) {
+                    taken[free] = Some(there);
+                    self.figures[there].place = free;
+                }
+            }
+            taken[place] = Some(i);
+            self.figures[i].place = place;
+        }
+        // Of two, one without a position leaves the middle.
+        if count > 2
+            && people == 2
+            && let Some(middle) = taken[0]
+            && self.figures[middle].position < 0
+            && let Some(side) = [1, 2].into_iter().find(|&p| taken[p].is_none())
+        {
+            self.figures[middle].place = side;
         }
     }
 
-    /// The picture added to a character, if it belongs to their sprite.
-    fn added_to(&self, figure: &Figure) -> Option<&str> {
-        let (_, path) = self.added.iter().find(|(s, _)| *s == figure.slot)?;
-        (file(path) == file(&figure.path)).then_some(path)
-    }
-
-    /// Each picture over the bottom layer with its slot and position.
+    /// Each picture over the bottom layer with its slot and position,
+    /// back to front: who was loaded first stands before the others, and
+    /// the picture added to a slot before its character.
     fn layers<'a>(&'a self, positions: &Positions) -> Vec<(i32, &'a str, i32)> {
         let mut out = Vec::new();
-        for f in &self.figures {
+        for f in self.figures.iter().rev() {
             let x = positions.x(f.place);
             out.push((f.slot, f.path.as_str(), x));
-            out.extend(self.added_to(f).map(|path| (f.slot, path, x)));
+            let added = self.added.iter().find(|(s, _)| *s == f.slot);
+            out.extend(added.map(|(_, path)| (f.slot, path.as_str(), x)));
         }
         out
     }
@@ -187,6 +196,38 @@ impl Stage {
                 canvas.draw(&p.sprite, p.x + x, p.y, 255);
             }
         }
+    }
+
+    /// The mouths a sprite in front covers, for the tests.
+    #[cfg(test)]
+    pub fn covered_mouths(&self, assets: &mut Assets, positions: &Positions) -> Vec<String> {
+        let layers = self.layers(positions);
+        let mut out = Vec::new();
+        for (i, (slot, path, x)) in layers.iter().enumerate() {
+            let p = assets.picture(path).unwrap();
+            for m in &p.mouths {
+                let (w, h) = (m.frames[0].width as i32, m.frames[0].height as i32);
+                let (mx, my) = (p.x + x + m.x, p.y + m.y);
+                for (other, over, ox) in &layers[i + 1..] {
+                    let q = assets.picture(over).unwrap();
+                    let solid = |x: i32, y: i32| {
+                        let (x, y) = (x - q.x - ox, y - q.y);
+                        let (sw, sh) = (q.sprite.width as i32, q.sprite.height as i32);
+                        (0..sw).contains(&x)
+                            && (0..sh).contains(&y)
+                            && q.sprite.pixels[((y * sw + x) * 4 + 3) as usize] > 0
+                    };
+                    let n = (my..my + h)
+                        .flat_map(|y| (mx..mx + w).map(move |x| (x, y)))
+                        .filter(|&(x, y)| solid(x, y))
+                        .count();
+                    if other != slot && n > 0 {
+                        out.push(format!("{path} by {over}: {n} of {}", w * h));
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// The mouths of the screen and whose they are.
@@ -227,9 +268,7 @@ mod tests {
 
     fn places(stage: &mut Stage) -> Vec<(i32, usize)> {
         stage.lay_out(3);
-        (stage.figures.iter())
-            .map(|f| (f.slot, f.place.unwrap()))
-            .collect()
+        (stage.figures.iter()).map(|f| (f.slot, f.place)).collect()
     }
 
     #[test]
@@ -248,9 +287,23 @@ mod tests {
         assert_eq!(places(&mut stage), [(3, 0)]);
         stage.load_char(5, "b".into(), 0);
         assert_eq!(places(&mut stage), [(3, 1), (5, 0)]);
-        // Another picture in the slot stays where the last one stood.
+        // Another picture in the slot starts from where the last one
+        // stood, but without a number it leaves the middle to nobody.
         stage.load_char(5, "c".into(), -1);
+        assert_eq!(places(&mut stage), [(3, 1), (5, 2)]);
+
+        // Two that both came without one.
+        let mut stage = Stage::default();
+        stage.load_char(3, "a".into(), -1);
+        stage.load_char(5, "b".into(), -1);
+        assert_eq!(places(&mut stage), [(3, 1), (5, 2)]);
+        // A place taken by number is not given up; a third fills in.
+        let mut stage = Stage::default();
+        stage.load_char(3, "a".into(), 1);
+        stage.load_char(5, "b".into(), 1);
         assert_eq!(places(&mut stage), [(3, 1), (5, 0)]);
+        stage.load_char(6, "c".into(), 9);
+        assert_eq!(places(&mut stage), [(3, 1), (5, 0), (6, 0)]);
     }
 
     #[test]
@@ -261,9 +314,17 @@ mod tests {
         stage.load_char(4, "GRAPHIC/ST_B2A.CHR".into(), -1);
         let x = Positions(vec![5]);
         assert_eq!(stage.layers(&x).len(), 2);
-        // The mouth goes with its own sprite only.
+        // The mouth stays with the slot, and the first to come is in front.
         stage.load_char(4, "GRAPHIC/ST_B1a.CHR".into(), -1);
-        assert_eq!(stage.layers(&x), [(4, "GRAPHIC/ST_B1a.CHR", 5)]);
+        stage.load_char(7, "GRAPHIC/ST_C.CHR".into(), -1);
+        assert_eq!(
+            stage.layers(&x),
+            [
+                (7, "GRAPHIC/ST_C.CHR", 5),
+                (4, "GRAPHIC/ST_B1a.CHR", 5),
+                (4, "GRAPHIC/ADDCHAR/ST_B2a.CHR", 5)
+            ]
+        );
         stage.load_back("GRAPHIC/BG.BGD".into());
         assert_eq!(stage.base, Some(Base::Background("GRAPHIC/BG.BGD".into())));
         assert!(stage.figures.is_empty() && stage.added.is_empty());

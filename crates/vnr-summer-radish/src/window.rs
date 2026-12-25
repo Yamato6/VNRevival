@@ -1,9 +1,9 @@
 //! The message window and the choices (`Message.sdll`), laid out by
 //! `MESSAGE.INI`. The text itself is a [`Message`] of `vnr-mainsystem`.
 //!
-//! What `MESSAGE.INI` does not say is provisional: where the choices
-//! stand, the place of the name on its plate, and which button shows
-//! which picture.
+//! `Margin` is the room over and under each line, not one around the
+//! text: 28 pixels of text make the lines 32 apart (`Message_Show`
+//! `0x10004030`).
 
 use std::sync::Arc;
 
@@ -153,7 +153,7 @@ type Plate = [Sprite; 3];
 pub struct Window {
     frame: Sprite,
     frame_at: (i32, i32),
-    /// Where the text goes, without its margin.
+    /// Where the text goes, from the top of the first line's glyphs.
     text: Area,
     name_base: Sprite,
     name_at: (i32, i32),
@@ -178,9 +178,22 @@ pub struct Item {
 }
 
 /// Room between two choices.
-const CHOICE_GAP: i32 = 14;
-/// Choices are at least this wide.
-const CHOICE_WIDTH: i32 = 400;
+const CHOICE_GAP: i32 = 8;
+/// Room on each side of a choice's text, inside the middle of its plate.
+const CHOICE_MARGIN: i32 = 8;
+
+/// What a window with a message shows besides the text.
+#[derive(Debug, Clone, Copy)]
+pub struct Shown<'a> {
+    /// The row of the name picture, and what to write in its place.
+    pub plate: i32,
+    pub name: Option<&'a str>,
+    pub pace: Pace,
+    pub hover: Option<Button>,
+    /// How long the mark has been there, if it is.
+    pub mark: Option<u64>,
+    pub can_save: bool,
+}
 
 impl Window {
     pub fn load(assets: &mut Assets) -> Result<Self, String> {
@@ -200,10 +213,9 @@ impl Window {
         let margin = ini.int("Message", "Margin", 0);
         let full = message("Area");
         let text = Area {
-            x: full.x + margin,
             y: full.y + margin,
-            w: full.w - 2 * margin,
-            h: full.h - 2 * margin,
+            w: full.w - 2,
+            ..full
         };
         let marks = (0..3)
             .map(|i| {
@@ -225,9 +237,10 @@ impl Window {
                 let button = Button::named(kind)?;
                 let picture = message(&format!("Menu{i:02}Area"));
                 let (x, y) = point(&format!("Menu{i:02}Pos"));
-                // Skip and auto have two more pictures for when they are on.
+                // These have two more pictures: for a mode that is on, and
+                // for when the game can be saved.
                 let count = match button {
-                    Button::Skip | Button::Auto => 4,
+                    Button::Skip | Button::Auto | Button::QuickSave => 4,
                     _ => 2,
                 };
                 Some(MenuButton {
@@ -288,21 +301,17 @@ impl Window {
             .map(|b| b.button)
     }
 
-    /// Draws the window with a message. `plate` is the row of the name
-    /// picture, `name` what to write in its place.
-    #[allow(clippy::too_many_arguments)]
+    /// Draws the window with a message.
     pub fn draw(
         &self,
         canvas: &mut Canvas,
         font: &mut Font,
         pen: &mut Pen,
         message: &Message,
-        plate: i32,
-        name: Option<&str>,
         look: &Look,
-        pace: Pace,
-        hover: Option<Button>,
+        shown: Shown<'_>,
     ) {
+        let pace = shown.pace;
         let t = self.text;
         if look.high_contrast {
             canvas.fill_rect(t.x, t.y, t.w as u32, t.h as u32, Color::BLACK);
@@ -310,18 +319,20 @@ impl Window {
         let (x, y) = self.frame_at;
         canvas.draw(&self.frame, x, y, look.window.max(1));
         for b in &self.buttons {
-            let on = b.button == Button::Skip && pace == Pace::Skip
-                || b.button == Button::Auto && pace == Pace::Auto;
-            let lit = hover == Some(b.button);
-            // The plain picture is part of the frame.
-            if (on || lit)
-                && let Some(p) = b.pictures.get(usize::from(lit) + 2 * usize::from(on))
-            {
+            // `FUN_10002d70`.
+            let on = match b.button {
+                Button::Skip => pace == Pace::Skip,
+                Button::Auto => pace == Pace::Auto,
+                Button::QuickSave => shown.can_save,
+                _ => false,
+            };
+            let lit = shown.hover == Some(b.button);
+            if let Some(p) = b.pictures.get(usize::from(lit) + 2 * usize::from(on)) {
                 canvas.draw(p, b.place.x, b.place.y, 255);
             }
         }
-        if plate >= 0 {
-            self.draw_name(canvas, font, pen, plate, name, look);
+        if shown.plate >= 0 {
+            self.draw_name(canvas, font, pen, shown.plate, shown.name, look);
         }
         if message.state == State::Done {
             return;
@@ -331,9 +342,14 @@ impl Window {
             let y = t.y + i as i32 * look.line;
             pen.line(canvas, font, t.x as f32, y as f32, line, style);
         }
-        if matches!(message.state, State::Page | State::End) && pace != Pace::Skip {
-            let mark = &self.marks[usize::from(pace == Pace::Auto)];
-            let n = (message.elapsed / mark.ms) as usize % mark.frames.len();
+        if let Some(ms) = shown.mark {
+            // `FUN_10002a90`.
+            let mark = &self.marks[match pace {
+                Pace::Normal => 0,
+                Pace::Auto => 1,
+                Pace::Skip => 2,
+            }];
+            let n = (ms / mark.ms) as usize % mark.frames.len();
             canvas.draw(&mark.frames[n], mark.at.0, mark.at.1, 255);
         }
     }
@@ -377,18 +393,17 @@ impl Window {
         }
     }
 
-    /// Where each choice stands: one under the other in the middle of
-    /// the screen over the window.
+    /// Where each choice stands: one under the other around the middle of
+    /// the screen, all as wide as the widest (`Select_Run` `0x10008bd0`).
     fn choice_places(&self, font: &mut Font, items: &[Item], look: &Look) -> Vec<Area> {
         let ends = (self.plates.first()).map_or(0, |p| (p[0].width + p[2].width) as i32);
         let widest = (items.iter())
             .map(|i| font.measure(&i.text, look.size).ceil() as i32)
             .max()
             .unwrap_or(0);
-        let w = (widest + ends).max(CHOICE_WIDTH).min(canvas_width());
+        let w = (widest + 2 * CHOICE_MARGIN + ends).min(canvas_width());
         let step = self.plate_height + CHOICE_GAP;
-        let height = step * items.len() as i32 - CHOICE_GAP;
-        let top = ((self.frame_at.1 - height) / 2).max(0);
+        let top = (canvas_height() - step * items.len() as i32 + CHOICE_GAP) / 2;
         (0..items.len() as i32)
             .map(|i| Area {
                 x: (canvas_width() - w) / 2,
@@ -437,4 +452,8 @@ impl Window {
 
 fn canvas_width() -> i32 {
     crate::stage::WIDTH as i32
+}
+
+fn canvas_height() -> i32 {
+    crate::stage::HEIGHT as i32
 }

@@ -13,7 +13,6 @@
 //! title and the name entry, uniforms and maps are plain choices, and the
 //! movie and the shop's pictures are left out.
 
-use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -33,7 +32,7 @@ use crate::assets::{self, Assets, Kind, effect_path, picture_path, voice_path};
 use crate::config::{Config, NAMES};
 use crate::stage::{self, Positions, Stage};
 use crate::vm::{Answer, Line, Machine, Request, START, Stop};
-use crate::window::{Button, Item, SPEAKERS, Window};
+use crate::window::{Button, Item, SPEAKERS, Shown, Window};
 
 /// Mixer channels: music has two that take turns.
 pub const CHANNEL_MUSIC: usize = 0;
@@ -54,13 +53,14 @@ const WAIT_HELD: i32 = 1;
 const RENAMED: i32 = 1;
 const READ_OTHERWISE: i32 = 2;
 
-/// The mouths while a voice plays.
+/// Set in the colour set of a sung line: its voice moves no mouth.
+const SUNG: i32 = 0x8000;
+
+/// The mouth of who speaks.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Lip {
     character: i32,
-    step: usize,
     frame: usize,
-    moved: Option<u64>,
 }
 
 /// Where the game is.
@@ -79,7 +79,7 @@ enum Mode {
         effect: bool,
         held: bool,
     },
-    /// Until the wipes are over.
+    /// Until the wipe is over.
     Wipe,
     /// The game is over and the interface was told.
     Ended,
@@ -122,15 +122,21 @@ pub struct Game {
     stage: Stage,
     shown: Stage,
     shown_canvas: Canvas,
-    wipes: VecDeque<Wipe>,
+    wipe: Option<Wipe>,
     mouths: Vec<ScreenMouth>,
     lip: Option<Lip>,
+    /// The step of the pattern the mouths are at, which goes on from line
+    /// to line, and when they moved last.
+    mouth_step: usize,
+    mouth_moved: Option<u64>,
 
     /// The message on screen and its line.
     message: Option<(Message, Line)>,
     window_shown: bool,
     /// Hidden by the player until a click.
     window_hidden: bool,
+    /// Milliseconds the mark of the window has been there.
+    mark: Option<u64>,
     hover: Option<Button>,
     pointer: (i32, i32),
     overlay: bool,
@@ -189,12 +195,15 @@ impl Game {
             stage: Stage::default(),
             shown: Stage::default(),
             shown_canvas,
-            wipes: VecDeque::new(),
+            wipe: None,
             mouths: Vec::new(),
             lip: None,
+            mouth_step: 0,
+            mouth_moved: None,
             message: None,
             window_shown: false,
             window_hidden: false,
+            mark: None,
             hover: None,
             pointer: (0, 0),
             overlay: false,
@@ -224,11 +233,12 @@ impl Game {
         self.stage = Stage::default();
         self.shown = Stage::default();
         self.repaint();
-        self.wipes.clear();
+        self.wipe = None;
         self.lip = None;
         self.message = None;
         self.window_shown = false;
         self.window_hidden = false;
+        self.mark = None;
         self.music = None;
         self.skipping = false;
         self.end_wait = 0;
@@ -349,6 +359,7 @@ impl Game {
         self.shown
             .paint(&mut self.shown_canvas, &mut self.assets, &self.positions);
         self.mouths = self.shown.mouths(&mut self.assets, &self.positions);
+        self.mouth_step = 0;
     }
 
     /// Brings the screen being built in at once.
@@ -358,30 +369,27 @@ impl Game {
         self.repaint();
     }
 
-    /// `WIPE` (`Graphic_StartWipe` `0x100035f0`).
-    fn wipe(&mut self, kind: i32) {
+    /// `WIPE` (`Graphic_StartWipe` `0x100035f0`). White and black take
+    /// the old screen's place at once and only the new one fades in
+    /// (`Wipe_Fade.mod` `0x10001310`, with the flag at `+0x30` set).
+    fn start_wipe(&mut self, kind: i32) {
         let old = self.shown_canvas.clone();
         self.show_stage();
         let new = self.shown_canvas.clone();
-        let through = |c| vec![(WipeKind::ToColor(c), 500), (WipeKind::FromColor(c), 500)];
-        let parts = match kind {
+        let (kind, ms) = match kind {
             0 => return,
-            1 => vec![(WipeKind::Cross, 300)],
-            3 => through(Color::WHITE),
-            4 => through(Color::BLACK),
+            1 => (WipeKind::Cross, 300),
+            3 => (WipeKind::FromColor(Color::WHITE), 1000),
+            4 => (WipeKind::FromColor(Color::BLACK), 1000),
             // The masks of 0x100 on are never used, nor in the packs.
-            5 | 0x400..=0x6ff => vec![(WipeKind::Cross, 3000)],
-            0x8000 => vec![(WipeKind::Cross, 4000)],
-            _ => vec![(WipeKind::Cross, 1000)],
+            5 | 0x400..=0x6ff => (WipeKind::Cross, 3000),
+            0x8000 => (WipeKind::Cross, 4000),
+            _ => (WipeKind::Cross, 1000),
         };
         if self.skipping {
             return;
         }
-        let mut start = self.frame;
-        for (kind, ms) in parts {
-            (self.wipes).push_back(Wipe::new(kind, old.clone(), new.clone(), start, ms));
-            start += frames(u64::from(ms));
-        }
+        self.wipe = Some(Wipe::new(kind, old, new, self.frame, ms));
         self.mode = Mode::Wipe;
     }
 
@@ -445,9 +453,9 @@ impl Game {
             && !(self.skipping && self.may_skip(&line))
         {
             self.play_line_voice(voice);
-            self.lip = Some(Lip {
+            self.lip = (line.style & SUNG == 0).then_some(Lip {
                 character,
-                ..Lip::default()
+                frame: 0,
             });
         }
         let speaker = match line.name_plate {
@@ -474,6 +482,7 @@ impl Game {
         message.set_width(&mut self.font, &self.look, self.window.text_width());
         self.message = Some((message, line));
         self.window_shown = true;
+        self.mark = None;
         self.end_wait = 0;
         self.mode = Mode::Message;
     }
@@ -490,8 +499,10 @@ impl Game {
         self.player.skip_unread || line.seen
     }
 
+    /// Asks for a choice; the window goes until the next message.
     fn ask(&mut self, items: Vec<Item>) {
         self.skipping = false;
+        self.window_shown = false;
         self.mode = Mode::Choice { items, hover: None };
     }
 
@@ -605,8 +616,8 @@ impl Game {
                 return;
             }
             Request::Wipe(kind) => {
-                self.window_shown = false;
-                self.wipe(kind);
+                // The window stays over it.
+                self.start_wipe(kind);
                 if self.mode == Mode::Wipe {
                     return;
                 }
@@ -783,13 +794,10 @@ impl Game {
                 }
             }
             Mode::Wipe => {
-                if self.skipping {
-                    self.wipes.clear();
-                }
-                while self.wipes.front().is_some_and(|w| w.done(self.frame)) {
-                    self.wipes.pop_front();
-                }
-                if self.wipes.is_empty() {
+                // A click ends it too (`Fn_WIPE` `0x10005110`).
+                let over = (self.wipe.as_ref()).is_none_or(|w| w.done(self.frame));
+                if over || click || self.skipping {
+                    self.wipe = None;
                     self.done();
                 }
             }
@@ -817,45 +825,49 @@ impl Game {
             skip,
             auto,
         };
-        message.update(input, self.player.chars_per_second(), 1000 / u64::from(FPS));
+        let ms = 1000 / u64::from(FPS);
+        message.update(input, self.player.chars_per_second(), ms);
+        // The mark waits for a click, or says that the text goes on alone.
+        let marked = matches!(message.state, State::Page | State::End);
+        self.mark =
+            (marked || self.auto || self.skipping).then(|| self.mark.map_or(0, |shown| shown + ms));
         if message.state == State::Done {
+            self.mark = None;
             self.stop(CHANNEL_VOICE);
             self.lip = None;
             self.done();
         }
     }
 
-    /// Moves the mouths with the voice, as `GObj_SubAnime.mod` is driven
-    /// in 妹でいこう！.
+    /// Moves the mouths with the voice, with the pattern and the times of
+    /// 妹でいこう！ (`FUN_10001f20` of `Graphic.sdll`, `DAT_10017040`).
     fn animate(&mut self) {
         let now = self.frame * 1000 / u64::from(FPS);
         let level = (self.mixer.as_ref()).and_then(|m| m.peak(CHANNEL_VOICE, MOUTH_WINDOW));
         let speaking = self.playing(CHANNEL_VOICE);
         let Some(lip) = &mut self.lip else { return };
-        if !speaking {
-            lip.frame = 0;
-        } else if lip.moved.is_none_or(|t| now >= t + MOUTH_MS) {
-            lip.moved = Some(now);
+        if (self.mouth_moved).is_none_or(|t| now < t || now >= t + MOUTH_MS) {
+            self.mouth_moved = Some(now);
             lip.frame = match level {
-                Some(l) if l > MOUTH_LEVEL => MOUTH_PATTERN[lip.step],
+                Some(l) if speaking && l > MOUTH_LEVEL => MOUTH_PATTERN[self.mouth_step],
                 _ => 0,
             };
-            lip.step = (lip.step + 1) % MOUTH_PATTERN.len();
+            self.mouth_step = (self.mouth_step + 1) % MOUTH_PATTERN.len();
         }
     }
 
     fn draw(&mut self, canvas: &mut Canvas) {
         self.pen = Pen::new(self.overlay);
-        if let Some(wipe) = self.wipes.front() {
+        if let Some(wipe) = &self.wipe {
             wipe.draw(canvas, self.frame);
-            return;
-        }
-        canvas.blend_from(&self.shown_canvas, 255);
-        for m in &self.mouths {
-            let frame = (self.lip.as_ref())
-                .filter(|l| l.character == m.character)
-                .map_or(0, |l| l.frame);
-            m.draw(canvas, frame);
+        } else {
+            canvas.blend_from(&self.shown_canvas, 255);
+            for m in &self.mouths {
+                let frame = (self.lip.as_ref())
+                    .filter(|l| l.character == m.character)
+                    .map_or(0, |l| l.frame);
+                m.draw(canvas, frame);
+            }
         }
         if let Mode::Choice { items, hover } = &self.mode {
             (self.window).draw_choices(
@@ -876,6 +888,7 @@ impl Game {
             (_, true) => Pace::Auto,
             _ => Pace::Normal,
         };
+        let can_save = self.can_save();
         if let Some((message, line)) = &self.message {
             // The hero's plate says his default name.
             let written =
@@ -885,11 +898,15 @@ impl Game {
                 &mut self.font,
                 &mut self.pen,
                 message,
-                line.name_plate,
-                written,
                 &self.look,
-                pace,
-                self.hover,
+                Shown {
+                    plate: line.name_plate,
+                    name: written,
+                    pace,
+                    hover: self.hover,
+                    mark: self.mark,
+                    can_save,
+                },
             );
         }
     }

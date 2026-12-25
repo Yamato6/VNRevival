@@ -75,10 +75,9 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
 - [x] Crate and detection
 - [x] Script machine: the XML scripts and their functions, recorded steps
 - [x] Scene, sound and text; every file the scripts ask for is found
-- [ ] The original message window, choices and wipes
-- [ ] Confirm in `Graphic.sdll` and `Message.sdll` what follows the scripts for now: a new background or
-  event picture takes the characters away, `LOADADDCHAR` shows only on the sprite of its name, the
-  drawing order of the characters, the window hidden during a wipe, the timing of the mouths
+- [x] The original message window, choices, wipes, mouths and places of the characters, as
+  `Graphic.sdll` and `Message.sdll` do them
+- [ ] Compare the window and a choice with screenshots of the original
 - [ ] Title, name entry, uniforms, maps, the part-time job, staff roll, opening movie
 - [ ] CG, sound and replay modes
 - [ ] Saves, globals kept across playthroughs, import of the original's `SAVE` folder, settings
