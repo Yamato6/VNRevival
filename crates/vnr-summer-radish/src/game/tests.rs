@@ -68,12 +68,40 @@ impl Player {
         event
     }
 
-    fn click(&mut self) {
+    fn click_at(&mut self, x: i32, y: i32) -> SessionEvent {
         self.step(&[InputEvent::MouseDown {
             button: MouseButton::Left,
-            x: 400,
-            y: 300,
-        }]);
+            x,
+            y,
+        }])
+    }
+
+    fn click(&mut self) {
+        self.click_at(400, 300);
+    }
+
+    /// Lets a new game get to the uniform, with the names as they are.
+    fn begin(&mut self) {
+        assert_eq!(self.step(&[]), SessionEvent::AskOptions);
+        assert_eq!(self.game.mode, Mode::Names);
+        self.game.dismissed();
+        assert_eq!(self.step(&[]), SessionEvent::Continue);
+        assert!(matches!(self.game.mode, Mode::Choice { .. }));
+    }
+
+    /// Goes on until the title waits for the player.
+    fn title(&mut self) {
+        for _ in 0..60 * 60 {
+            self.step(&[]);
+            if self.game.mode == Mode::Title && self.game.wipe.is_none() {
+                return;
+            }
+        }
+        panic!("no title: {:?}", self.game.mode);
+    }
+
+    fn places(&self) -> Vec<(Pick, i32, i32)> {
+        self.game.menu.as_ref().unwrap().title.places()
     }
 
     /// Goes on until a message is written whole.
@@ -273,7 +301,7 @@ fn the_prologue_plays() {
     let Some(mut game) = open() else { return };
     game.start(Start::NewGame).unwrap();
     let mut p = Player::new(game);
-    assert_eq!(p.step(&[]), SessionEvent::Continue);
+    p.begin();
     let Mode::Choice { items, .. } = &p.game.mode else {
         panic!("{:?}", p.game.mode);
     };
@@ -325,6 +353,10 @@ fn skip_through(game: &mut Game, mut seed: u64, mut each: impl FnMut(&mut Game))
             Mode::Message => {
                 messages += 1;
                 each(game);
+            }
+            Mode::Names => {
+                game.event = None;
+                game.dismissed();
             }
             Mode::Ended => {
                 assert_eq!(game.event.take(), Some(SessionEvent::ToMenu));
@@ -428,7 +460,7 @@ fn auto_goes_on_and_skip_stops_at_new_text() {
     let Some(mut game) = open() else { return };
     game.start(Start::NewGame).unwrap();
     let mut p = Player::new(game);
-    p.step(&[]);
+    p.begin();
     p.game.pick(0);
     p.message();
     // Not read: Ctrl does nothing.
@@ -458,7 +490,7 @@ fn auto_goes_on_and_skip_stops_at_new_text() {
 
     // Again from the start: skipping passes what was read and stops.
     p.game.start(Start::NewGame).unwrap();
-    p.step(&[]);
+    p.begin();
     p.game.pick(0);
     p.step(&ctrl);
     for _ in 0..600 {
@@ -481,7 +513,7 @@ fn wipes_take_their_time_under_the_window() {
     let Some(mut game) = open() else { return };
     game.start(Start::NewGame).unwrap();
     let mut p = Player::new(game);
-    p.step(&[]);
+    p.begin();
     p.game.pick(0);
     p.message();
     let window = |c: &Canvas| (0..800).map(|x| c.pixel(x, 595)).collect::<Vec<_>>();
@@ -600,4 +632,186 @@ fn no_mouth_is_behind_a_sprite() {
     }
     println!("{} groups", seen.len());
     assert!(seen.len() > 50 && covered.is_empty(), "{covered:#?}");
+}
+
+/// The first start shows the warning and the logo, then the title; the
+/// next ones only the title. Its buttons stand where `EasyTitle_Load`
+/// puts them and do what they say.
+#[test]
+fn the_title_starts_a_game() {
+    let Some(mut game) = open() else { return };
+    game.start(Start::OriginalTitle).unwrap();
+    let mut p = Player::new(game);
+    let mut seen = BTreeSet::new();
+    while p.game.mode != Mode::Title {
+        p.step(&[]);
+        if let Some(Base::Event(path)) = &p.game.shown.base {
+            seen.insert(path.clone());
+        }
+        assert!(p.number < 60 * 60, "{:?}", p.game.mode);
+    }
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    // The warning's 5 s, the logo's 3 s and their four wipes.
+    assert!(p.number >= 12 * 60, "{} frames", p.number);
+    assert!(p.game.at_title());
+    p.title();
+    p.shot("title");
+    assert_eq!(p.game.music.as_ref().unwrap().name, "01メインテーマ");
+    // Without saves nor an ending: three buttons of 40 in 342 to 533.
+    let name = |n: &str| Pick::Name(n.into());
+    assert_eq!(
+        p.places(),
+        [
+            (name("START"), 285, 382),
+            (Pick::Config, 285, 422),
+            (Pick::Exit, 285, 462)
+        ]
+    );
+    assert_eq!(p.click_at(300, 430), SessionEvent::OpenSettings);
+    p.shot("title_lit");
+    assert_eq!(p.game.mode, Mode::Title);
+    // Off the buttons nothing happens.
+    assert_eq!(p.click_at(300, 415), SessionEvent::Continue);
+    assert!(p.game.wipe.is_none());
+
+    // The keys go around the column.
+    let key = |k| [InputEvent::KeyDown(k)];
+    p.step(&key(Key::Up));
+    p.step(&key(Key::Down));
+    p.step(&key(Key::Enter));
+    assert!(p.game.wipe.is_some(), "it fades out");
+    let mut event = SessionEvent::Continue;
+    for _ in 0..40 {
+        event = p.step(&[]);
+        if event != SessionEvent::Continue {
+            break;
+        }
+    }
+    assert_eq!(event, SessionEvent::AskOptions);
+    p.shot("names");
+    p.game.set_option("ChangeName01", "太郎").unwrap();
+    p.game.dismissed();
+    assert!(p.game.renamed(RENAMED) && !p.game.renamed(READ_OTHERWISE));
+    assert_eq!(p.game.name(1), "太郎");
+    for _ in 0..60 * 10 {
+        p.step(&[]);
+    }
+    assert!(
+        matches!(p.game.mode, Mode::Choice { .. }),
+        "{:?}",
+        p.game.mode
+    );
+
+    // Back to the title: no warning nor logo any more.
+    p.game.start(Start::OriginalTitle).unwrap();
+    let from = p.number;
+    p.title();
+    assert!(p.number - from < 60, "{} frames", p.number - from);
+    p.click_at(300, 470);
+    let events: Vec<_> = (0..40).map(|_| p.step(&[])).collect();
+    assert!(events.contains(&SessionEvent::Exit));
+}
+
+/// Once the game has been finished the title has its second page, and
+/// つづきから comes back to it when nothing is loaded.
+#[test]
+fn the_title_opens_its_extras() {
+    let Some(mut game) = open() else { return };
+    game.started = true;
+    (game.vm.globals.variables).insert("clear".into(), Value::Int(1));
+    game.start(Start::OriginalTitle).unwrap();
+    let mut p = Player::new(game);
+    p.title();
+    let picks = |p: &Player| p.places().into_iter().map(|b| b.0).collect::<Vec<_>>();
+    assert_eq!(
+        p.places(),
+        [
+            (Pick::Name("START".into()), 285, 362),
+            (Pick::Config, 285, 402),
+            (Pick::Page(1), 285, 442),
+            (Pick::Exit, 285, 482)
+        ]
+    );
+    p.click_at(300, 450);
+    p.click();
+    assert!(p.game.wipe.is_none(), "a click ends the fade");
+    p.shot("title_extras");
+    let name = |n: &str| Pick::Name(n.into());
+    assert_eq!(
+        picks(&p),
+        [name("_CG"), name("_SOUND"), name("_REPLAY"), Pick::Page(0)]
+    );
+    p.game.pick_title(Pick::Load);
+    let events: Vec<_> = (0..40).map(|_| p.step(&[])).collect();
+    assert!(events.contains(&SessionEvent::OpenLoad));
+    assert_eq!(p.canvas.pixel(400, 300), Color::BLACK);
+    p.game.dismissed();
+    p.title();
+    assert_eq!(picks(&p).len(), 4);
+}
+
+/// The credits end where the original does: at the logo the ending chose
+/// and the title, or in the interface's menu.
+#[test]
+fn the_credits_go_back_to_the_title() {
+    let Some(mut game) = open() else { return };
+    game.start(Start::OriginalTitle).unwrap();
+    game.vm.set_local(NEXT_LOGO, Value::Int(4));
+    game.quit(QUIT_RESTART);
+    assert_eq!(game.event, None);
+    let global = |g: &Game, name: &str| g.vm.globals.variables.get(name).cloned();
+    assert_eq!(global(&game, FIRST_START), Some(Value::Int(-1)));
+    assert_eq!(global(&game, LOGO), Some(Value::Int(4)));
+    let mut p = Player::new(game);
+    p.title();
+    assert!(p.number > 5 * 60, "the logo is shown: {}", p.number);
+    p.game.original = false;
+    p.game.quit(QUIT_RESTART);
+    assert_eq!(p.game.event, Some(SessionEvent::ToMenu));
+}
+
+/// The opening movie follows its sound, holds while the interface is
+/// open, and a click ends it after its first second.
+#[test]
+fn the_opening_movie_plays() {
+    let Some(mut game) = open() else { return };
+    let mut p = {
+        game.mode = Mode::Running;
+        Player::new(game)
+    };
+    p.game.mixer = Some(p.mixer.clone());
+    assert!(!p.game.play_movie(""));
+    assert!(p.game.play_movie("summer_op.mpg"));
+    for _ in 0..30 {
+        p.step(&[]);
+    }
+    assert!(p.mixer.is_playing(CHANNEL_MOVIE) && p.game.hides_pointer());
+    p.click();
+    assert_eq!(p.game.mode, Mode::Movie, "too early");
+    for _ in 0..60 * 8 {
+        p.step(&[]);
+    }
+    p.shot("movie");
+    let mut colors = BTreeSet::new();
+    for y in (0..600).step_by(20) {
+        for x in (0..800).step_by(20) {
+            let c = p.canvas.pixel(x, y);
+            colors.insert((c.r, c.g, c.b));
+        }
+    }
+    assert!(colors.len() > 50, "{} colours", colors.len());
+    p.game.freeze(true);
+    let at = p.mixer.position(CHANNEL_MOVIE);
+    p.mixer.mix(&mut p.audio);
+    assert_eq!(p.mixer.position(CHANNEL_MOVIE), at);
+    p.game.freeze(false);
+    p.game.clicked = true;
+    p.game.frame = p.number;
+    p.game.tick();
+    assert!(p.game.movie.is_none() && !p.mixer.is_playing(CHANNEL_MOVIE));
+    assert_eq!(p.game.mode, Mode::Running);
+
+    // Skipping passes over it.
+    p.game.skipping = true;
+    assert!(!p.game.play_movie("summer_op.mpg"));
 }

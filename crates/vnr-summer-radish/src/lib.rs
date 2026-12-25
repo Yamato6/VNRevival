@@ -11,7 +11,9 @@
 pub mod assets;
 pub mod config;
 pub mod game;
+pub mod names;
 pub mod stage;
+pub mod title;
 pub mod vm;
 pub mod window;
 

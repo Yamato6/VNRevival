@@ -18,6 +18,7 @@ chrono.workspace = true
 fast_image_resize.workspace = true
 rustysynth.workspace = true
 lewton.workspace = true
+mpeg1.workspace = true
 
 [lints]
 workspace = true

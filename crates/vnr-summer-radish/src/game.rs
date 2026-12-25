@@ -9,19 +9,24 @@
 //! ([`Machine::replaying`]) the requests only change the state; the scene
 //! is drawn and the music started once it gets there.
 //!
-//! The game's own screens are not here yet: a new game goes past the
-//! title and the name entry, uniforms and maps are plain choices, and the
-//! movie and the shop's pictures are left out.
+//! A game starts from the original's title, or straight at the name
+//! entry when the interface's menu asked for a new one: the script then
+//! goes unseen through its logo and title.
+//!
+//! Uniforms and maps are still plain choices, and the shop's pictures and
+//! the extras of the title are left out.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use overflow_mainsystem::xml_save::{Record, Value};
 use overflow_mainsystem::xml_script::{BGM_FADE_MS, MAPS, PLACES, PLAYER_NAME_BASE};
+use vnr_core::mpeg::Movie;
 use vnr_core::ui::Surface;
 use vnr_core::{
-    BackendError, Canvas, Clip, Color, FPS, Font, FontFamily, Frame, HistoryEntry, InputEvent, Key,
-    Mixer, MouseButton, SaveData, Session, SessionEvent, Settings as PlayerSettings, Sprite, Start,
+    BackendError, Canvas, Clip, Color, FPS, Font, FontFamily, Frame, GameOption, HistoryEntry,
+    InputEvent, Key, Language, Mixer, MouseButton, SaveData, Session, SessionEvent,
+    Settings as PlayerSettings, Sprite, Start,
 };
 use vnr_mainsystem::game::{MOUTH_LEVEL, MOUTH_MS, MOUTH_PATTERN, MOUTH_WINDOW};
 use vnr_mainsystem::message::{Input, Look, Message, Pace, Pen, State};
@@ -30,7 +35,9 @@ use vnr_mainsystem::wipe::{Kind as WipeKind, Wipe};
 
 use crate::assets::{self, Assets, Kind, effect_path, picture_path, voice_path};
 use crate::config::{Config, NAMES};
+use crate::names;
 use crate::stage::{self, Positions, Stage};
+use crate::title::{self, Pick, Title};
 use crate::vm::{Answer, Line, Machine, Request, START, Stop};
 use crate::window::{self, Button, Item, SPEAKERS, Shown, Window};
 
@@ -38,7 +45,8 @@ use crate::window::{self, Button, Item, SPEAKERS, Shown, Window};
 pub const CHANNEL_MUSIC: usize = 0;
 pub const CHANNEL_SOUND: usize = 2;
 pub const CHANNEL_VOICE: usize = 3;
-const CHANNELS: usize = 4;
+pub const CHANNEL_MOVIE: usize = 4;
+const CHANNELS: usize = 5;
 
 /// Steps of the script, and requests served, per frame at most.
 const STEP_BUDGET: usize = 200_000;
@@ -52,6 +60,18 @@ const WAIT_HELD: i32 = 1;
 /// how it is read does.
 const RENAMED: i32 = 1;
 const READ_OTHERWISE: i32 = 2;
+
+/// What `Engine_Run` (`0x100036d0`) tells `START`: not 0 passes over the
+/// warning, and a negative number over the logo; others pick its voice.
+const FIRST_START: &str = "初回起動";
+const LOGO: &str = "ロゴ表示";
+/// Set by the endings: the logo the game starts again with.
+const NEXT_LOGO: &str = "次回ロゴ";
+/// The quit code that starts the game again, at the end of the credits.
+const QUIT_RESTART: i32 = 1;
+/// Input does not end the movie before this (`0x10004fa0` of
+/// `Graphic.sdll`, `0x10001820` of `Movie.mod`).
+const MOVIE_HELD_MS: u64 = 1000;
 
 /// Set in the colour set of a sung line: its voice moves no mouth.
 const SUNG: i32 = 0x8000;
@@ -81,6 +101,12 @@ enum Mode {
     },
     /// Until the wipe is over.
     Wipe,
+    /// The title menu, [`Game::menu`].
+    Title,
+    /// The interface asks for the hero's names.
+    Names,
+    /// [`Game::movie`] plays.
+    Movie,
     /// The game is over and the interface was told.
     Ended,
 }
@@ -91,6 +117,24 @@ struct Entry {
     speaker: Option<String>,
     text: String,
     voice: Option<String>,
+}
+
+/// What comes once the title has faded out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Leave {
+    Answer(String),
+    Load,
+    Exit,
+}
+
+/// The title menu while the script waits for it.
+#[derive(Debug, Clone)]
+struct Menu {
+    title: Title,
+    page: usize,
+    leaving: Option<Leave>,
+    /// Out of sight, behind the load screen.
+    away: bool,
 }
 
 /// The track that plays.
@@ -117,6 +161,14 @@ pub struct Game {
     event: Option<SessionEvent>,
     /// On the way from `START` to the first scene, without the title.
     booting: bool,
+    /// The original's title is where the game starts and ends.
+    original: bool,
+    /// The original's start-up has been shown: from then on it goes
+    /// straight to the title.
+    started: bool,
+    menu: Option<Menu>,
+    /// The movie, and the frame it started at.
+    movie: Option<(Movie, Option<u64>)>,
 
     /// The screen being built and the one shown.
     stage: Stage,
@@ -192,6 +244,10 @@ impl Game {
             mode: Mode::Ended,
             event: None,
             booting: false,
+            original: false,
+            started: false,
+            menu: None,
+            movie: None,
             stage: Stage::default(),
             shown: Stage::default(),
             shown_canvas,
@@ -234,6 +290,8 @@ impl Game {
         self.shown = Stage::default();
         self.repaint();
         self.wipe = None;
+        self.menu = None;
+        self.movie = None;
         self.lip = None;
         self.message = None;
         self.window_shown = false;
@@ -252,6 +310,27 @@ impl Game {
         self.music = None;
         self.mode = Mode::Ended;
         self.event = Some(SessionEvent::ToMenu);
+    }
+
+    /// Runs `START` as the original's engine does.
+    fn boot(&mut self, first_start: i32, logo: i32) -> Result<(), String> {
+        self.reset();
+        for (name, value) in [(FIRST_START, first_start), (LOGO, logo)] {
+            (self.vm.globals.variables).insert(name.into(), Value::Int(value));
+        }
+        self.vm.start(START)
+    }
+
+    /// The script ended with `code`.
+    fn quit(&mut self, code: i32) {
+        if !self.original || code != QUIT_RESTART {
+            return self.end();
+        }
+        let logo = self.vm.local_int(NEXT_LOGO);
+        if let Err(e) = self.boot(-1, logo) {
+            eprintln!("{e}");
+            self.end();
+        }
     }
 
     /// Goes back to the last of the recorded steps of a game.
@@ -423,10 +502,9 @@ impl Game {
         let mut changed = 0;
         for i in 0..NAMES {
             let own = self.config.names[i].clone();
-            let typed = match self.vm.globals.variables.get(&format!("ChangeName{i:02}")) {
-                Some(Value::Str(name)) if !name.is_empty() => name.clone(),
-                _ => own.clone(),
-            };
+            let typed = names::typed(&self.vm.globals.variables, i)
+                .unwrap_or(&own)
+                .to_string();
             if typed != own {
                 changed |= if i < 2 { RENAMED } else { READ_OTHERWISE };
             }
@@ -523,6 +601,207 @@ impl Game {
             .collect()
     }
 
+    // --- the title
+
+    /// Whether the title has つづきから: not before there are saves.
+    fn has_saves(&self) -> bool {
+        false
+    }
+
+    /// `EASYTITLE` (`Fn_EASYTITLE` `0x100010a0`).
+    fn open_title(&mut self, ini: &str, page: i32) {
+        let name = ini.rsplit('/').next().unwrap_or(ini);
+        let name = name.split('.').next().unwrap_or(name);
+        let (vm, saves) = (&self.vm, self.has_saves());
+        let shown = |name: &str, flag: &str| match name {
+            "START" | "CONFIG" | "EXIT" => true,
+            "LOAD" => saves,
+            _ => flag.is_empty() || vm.is_set(flag),
+        };
+        let title =
+            (self.assets.profile(name)).and_then(|ini| Title::load(&ini, &mut self.assets, shown));
+        match title {
+            Ok(title) => {
+                self.skipping = false;
+                self.window_shown = false;
+                self.menu = Some(Menu {
+                    title,
+                    page: usize::try_from(page).unwrap_or(0),
+                    leaving: None,
+                    away: false,
+                });
+                self.mode = Mode::Title;
+                let old = self.shown_canvas.clone();
+                self.turn_title(old);
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                self.answer(Answer::Text("START".into()));
+            }
+        }
+    }
+
+    fn title_canvas(&mut self) -> Canvas {
+        let mut canvas = self.shown_canvas.clone();
+        if let Some(menu) = &self.menu {
+            menu.title.draw(&mut canvas, &mut self.assets);
+        }
+        canvas
+    }
+
+    fn fade_title(&mut self, old: Canvas, new: Canvas) {
+        self.wipe = Some(Wipe::new(
+            WipeKind::Cross,
+            old,
+            new,
+            self.frame,
+            title::FADE_MS,
+        ));
+    }
+
+    /// Brings the page of the menu in over `old`.
+    fn turn_title(&mut self, old: Canvas) {
+        let Some(menu) = &mut self.menu else { return };
+        menu.away = false;
+        menu.title.turn(menu.page, self.pointer);
+        let new = self.title_canvas();
+        self.fade_title(old, new);
+    }
+
+    /// `EasyTitle_Choose` (`0x10002420`).
+    fn pick_title(&mut self, pick: Pick) {
+        let old = self.title_canvas();
+        let Some(menu) = &mut self.menu else { return };
+        menu.leaving = Some(match pick {
+            Pick::Page(page) => {
+                menu.page = page;
+                return self.turn_title(old);
+            }
+            Pick::Config => {
+                self.event = Some(SessionEvent::OpenSettings);
+                return;
+            }
+            Pick::Load => Leave::Load,
+            Pick::Exit => Leave::Exit,
+            Pick::Name(name) => Leave::Answer(name),
+        });
+        let new = self.shown_canvas.clone();
+        self.fade_title(old, new);
+    }
+
+    fn title_input(&mut self, frame: &Frame<'_>) {
+        for event in frame.input {
+            // A click or Enter ends the fade and does nothing else.
+            let fading = self.wipe.is_some();
+            let Some(menu) = &mut self.menu else { return };
+            let title = &mut menu.title;
+            let mut pick = None;
+            match event {
+                InputEvent::MouseMove { x, y } => {
+                    self.pointer = (*x, *y);
+                    if !fading {
+                        title.point(self.pointer);
+                    }
+                }
+                InputEvent::MouseDown {
+                    button: MouseButton::Left,
+                    x,
+                    y,
+                } => {
+                    self.pointer = (*x, *y);
+                    if fading {
+                        self.clicked = true;
+                    } else {
+                        pick = title.click(self.pointer);
+                    }
+                }
+                InputEvent::KeyDown(Key::Enter | Key::Space) if fading => self.clicked = true,
+                InputEvent::KeyDown(Key::Enter | Key::Space) => pick = title.enter(),
+                InputEvent::KeyDown(Key::Up) if !fading => title.step(-1),
+                InputEvent::KeyDown(Key::Down) if !fading => title.step(1),
+                _ => {}
+            }
+            if let Some(pick) = pick.filter(|_| !menu.away) {
+                return self.pick_title(pick);
+            }
+        }
+    }
+
+    fn tick_title(&mut self) {
+        if let Some(wipe) = &self.wipe {
+            if !wipe.done(self.frame) && !self.clicked {
+                return;
+            }
+            self.wipe = None;
+            // The mouse may have moved meanwhile.
+            if let Some(menu) = &mut self.menu {
+                menu.title.point(self.pointer);
+            }
+        }
+        let Some(menu) = &mut self.menu else { return };
+        match menu.leaving.take() {
+            Some(Leave::Answer(name)) => {
+                self.menu = None;
+                self.answer(Answer::Text(name));
+            }
+            Some(Leave::Load) => {
+                menu.away = true;
+                self.event = Some(SessionEvent::OpenLoad);
+            }
+            Some(Leave::Exit) => {
+                self.end();
+                self.event = Some(SessionEvent::Exit);
+            }
+            None => {}
+        }
+    }
+
+    // --- the movie
+
+    /// `PLAYMOVIE` (`Fn_PLAYMOVIE` `0x10006260`); `false` if there is
+    /// nothing to show.
+    fn play_movie(&mut self, name: &str) -> bool {
+        self.stop_music();
+        if name.is_empty() || self.skipping {
+            return false;
+        }
+        match Movie::open(&self.root, name) {
+            Ok(movie) => {
+                self.window_shown = false;
+                self.movie = Some((movie, None));
+                self.mode = Mode::Movie;
+                true
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                false
+            }
+        }
+    }
+
+    fn tick_movie(&mut self) {
+        let volume = self.channel_volume(CHANNEL_MOVIE);
+        let mixer = self.mixer.as_ref();
+        let over = match &mut self.movie {
+            Some((movie, started)) => {
+                let since = *started.get_or_insert_with(|| {
+                    movie.start(mixer, CHANNEL_MOVIE, volume, self.frame);
+                    self.frame
+                });
+                let held = self.frame < since + frames(MOVIE_HELD_MS);
+                !movie.advance(mixer, CHANNEL_MOVIE, self.frame)
+                    || self.skipping
+                    || self.clicked && !held
+            }
+            None => true,
+        };
+        if over {
+            self.stop(CHANNEL_MOVIE);
+            self.movie = None;
+            self.done();
+        }
+    }
+
     // --- the script
 
     fn answer(&mut self, answer: Answer) {
@@ -558,7 +837,8 @@ impl Game {
                     eprintln!("the script stopped: {e}");
                     self.end();
                 }
-                Stop::Quit(_) | Stop::NestedEnd(_) | Stop::Idle => self.end(),
+                Stop::Quit(code) => self.quit(code),
+                Stop::NestedEnd(_) | Stop::Idle => self.end(),
             }
         }
     }
@@ -622,9 +902,16 @@ impl Game {
                     return;
                 }
             }
-            Request::Title { .. } => {
-                // The original's title is not there yet: the interface's.
-                return self.end();
+            Request::Title { ini, page } => return self.open_title(&ini, page),
+            Request::NameEntry if !self.vm.replaying() => {
+                self.mode = Mode::Names;
+                self.event = Some(SessionEvent::AskOptions);
+                return;
+            }
+            Request::Movie(name) => {
+                if self.play_movie(&name) {
+                    return;
+                }
             }
             Request::MessageWindow(on) => self.window_shown = on && self.message.is_some(),
             Request::LoadBack(p) => self.stage.load_back(picture_path(Kind::Background, &p)),
@@ -662,8 +949,7 @@ impl Game {
             Request::StopSe => self.stop(CHANNEL_SOUND),
             Request::NameEntry | Request::DefaultName => self.default_names(),
             // Screens of the game's own that are not there yet.
-            Request::Movie(_)
-            | Request::ByteView(_)
+            Request::ByteView(_)
             | Request::SoundMode(_)
             | Request::CgMode(_)
             | Request::ReplayMode(_) => {}
@@ -675,6 +961,22 @@ impl Game {
 
     fn input(&mut self, frame: &Frame<'_>) {
         self.clicked = false;
+        match self.mode {
+            Mode::Title => return self.title_input(frame),
+            Mode::Movie => {
+                for event in frame.input {
+                    match event {
+                        InputEvent::MouseDown { .. }
+                        | InputEvent::KeyDown(Key::Enter | Key::Space) => self.clicked = true,
+                        InputEvent::KeyDown(Key::Control) => self.skipping = true,
+                        InputEvent::MouseMove { x, y } => self.pointer = (*x, *y),
+                        _ => {}
+                    }
+                }
+                return;
+            }
+            _ => {}
+        }
         let mut advance = false;
         let mut pick = None;
         let mut moved = None;
@@ -801,7 +1103,9 @@ impl Game {
                     self.done();
                 }
             }
-            Mode::Running | Mode::Choice { .. } | Mode::Ended => {}
+            Mode::Title => self.tick_title(),
+            Mode::Movie => self.tick_movie(),
+            Mode::Running | Mode::Choice { .. } | Mode::Names | Mode::Ended => {}
         }
     }
 
@@ -858,6 +1162,14 @@ impl Game {
 
     fn draw(&mut self, canvas: &mut Canvas) {
         self.pen = Pen::new(self.overlay);
+        if let Some((movie, _)) = &self.movie {
+            return movie.draw(canvas);
+        }
+        if self.wipe.is_none()
+            && let Some(menu) = self.menu.as_ref().filter(|m| !m.away)
+        {
+            return menu.title.draw(canvas, &mut self.assets);
+        }
         if let Some(wipe) = &self.wipe {
             wipe.draw(canvas, self.frame);
         } else {
@@ -926,9 +1238,11 @@ impl Session for Game {
         if let Start::Scene(id) = start {
             return Err(format!("no scene {id}"));
         }
-        self.reset();
-        self.booting = start == Start::NewGame;
-        self.vm.start(START)
+        self.original = start == Start::OriginalTitle;
+        self.booting = !self.original;
+        let first = self.original && !std::mem::replace(&mut self.started, self.original);
+        let shown = if first { 0 } else { -1 };
+        self.boot(shown, shown)
     }
 
     fn update(&mut self, frame: &mut Frame<'_>) -> SessionEvent {
@@ -944,6 +1258,51 @@ impl Session for Game {
         self.run();
         self.draw(frame.canvas);
         self.event.take().unwrap_or(SessionEvent::Continue)
+    }
+
+    /// The player is done with what the game asked the interface for.
+    fn dismissed(&mut self) {
+        match self.mode {
+            Mode::Names => {
+                self.default_names();
+                self.done();
+            }
+            Mode::Title if self.menu.as_ref().is_some_and(|m| m.away) => {
+                let old = self.shown_canvas.clone();
+                self.turn_title(old);
+            }
+            _ => {}
+        }
+    }
+
+    fn at_title(&self) -> bool {
+        self.mode == Mode::Title
+    }
+
+    /// `Movie.mod` hides the pointer while it plays (`0x100014c0`).
+    fn hides_pointer(&self) -> bool {
+        self.movie.is_some()
+    }
+
+    fn freeze(&mut self, frozen: bool) {
+        if let Some(mixer) = &self.mixer
+            && self.movie.is_some()
+        {
+            mixer.set_paused(CHANNEL_MOVIE, frozen);
+        }
+    }
+
+    fn options(&mut self, language: Language) -> Vec<GameOption> {
+        names::fields(&self.vm.globals.variables, &self.config.names, language)
+    }
+
+    fn set_option(&mut self, id: &str, value: &str) -> Result<(), String> {
+        names::set(&mut self.vm.globals.variables, id, value)?;
+        // A game under way takes the new name too.
+        if self.vm.in_game() && !self.vm.replaying() {
+            self.default_names();
+        }
+        Ok(())
     }
 
     fn set_overlay(&mut self, on: bool) {

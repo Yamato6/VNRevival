@@ -31,7 +31,7 @@ use crate::assets::Assets;
 use crate::cockpit::{self, Button};
 use crate::config::{self, Config, Options};
 use crate::extras::{self, Extras};
-use crate::movie::Movie;
+use crate::movie::{self, Movie};
 use crate::options::GameOptions;
 use crate::rec::{self, Rec};
 use crate::scene::{self, Content, DEFAULT_Z, FADE_STEPS, HEIGHT, OO_STEPS, Place, Scene, WIDTH};
@@ -1023,7 +1023,7 @@ impl Game {
 
     /// Plays the opening movie.
     fn play_movie(&mut self) -> Result<(), String> {
-        let movie = Movie::open(&self.root)?;
+        let movie = Movie::open(&self.root, movie::FILE)?;
         self.e.sound.stop_all(0);
         self.e.movie = Some(movie);
         self.e.movie_started = false;

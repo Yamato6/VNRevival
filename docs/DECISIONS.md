@@ -187,3 +187,10 @@ proportion to its default, so it can only make the window lighter; the
 "shadow" edge does nothing here, "outline" works as elsewhere. Text is
 placed by the font's em box, so fonts with tall lines do not sit lower
 than ＭＳ Ｐゴシック does.
+
+**D28. サマー・ラディッシュ・バケーション！！'s opening movie fills the
+screen, and its names are asked for by the interface.** The original
+stretches the movie in full screen only; in a window it plays at 640 × 480
+in a black frame. The names use the interface's options screen in place of
+the Windows dialog, at the same point of a new game, and can be changed
+later in Settings → Game, which the original does not allow.

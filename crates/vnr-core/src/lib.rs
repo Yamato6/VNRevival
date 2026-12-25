@@ -21,6 +21,7 @@ pub mod lang;
 pub mod library;
 pub mod midi;
 pub mod mods;
+pub mod mpeg;
 pub mod ogg;
 pub mod saves;
 pub mod session;
