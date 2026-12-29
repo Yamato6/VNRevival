@@ -425,7 +425,7 @@ vntools adv2 text export "<game>/PACK/SCRIPT.DAT" --output text --lang es
 Translate them with any PO editor (Poedit, Lokalize, Weblate…), and
 check them with `vntools adv2 text check "<game>/PACK/SCRIPT.DAT" text`.
 The rules (placeholders such as `$N0`, line breaks) are in
-[VNTools-rs's guide](https://github.com/Yamato6/VNTools-rs/tree/main/overflow-adv2#translating).
+[VNTools-rs's guide](https://github.com/Yamato6/VNTools-rs/tree/main/engines/overflow-adv2#translating).
 Problems found while playing (a file that cannot be read, a text made
 for another version of the game) are printed in the terminal; start
 VNRevival from one to see them. Text with spaces wraps between words.
@@ -441,7 +441,7 @@ vntools tcd3 text check "<game>/DATA2.TCD" text
 They hold the messages, the characters' names (all in `init.po`) and the
 choices. Ruby (`[reading,text]`), emphasis dots (`[text]`) and the game's
 inline commands (`@CR`, `@FS(22)`…) are explained in
-[VNTools-rs's guide](https://github.com/Yamato6/VNTools-rs/tree/main/topcat-tcd3#translating).
+[VNTools-rs's guide](https://github.com/Yamato6/VNTools-rs/tree/main/engines/topcat-tcd3#translating).
 Its `mod.json` needs no `names`: the names are translated in the PO
 files.
 

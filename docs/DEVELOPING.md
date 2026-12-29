@@ -952,14 +952,14 @@ create `.cargo/config.toml` (ignored by git) with:
 
 ```toml
 [patch."https://github.com/Yamato6/VNTools-rs"]
-overflow-adv2 = { path = "../VNTools-rs/overflow-adv2" }
-overflow-lpp = { path = "../VNTools-rs/overflow-lpp" }
-topcat-tcd3 = { path = "../VNTools-rs/topcat-tcd3" }
-overflow-adv3 = { path = "../VNTools-rs/overflow-adv3" }
-overflow-mainsystem = { path = "../VNTools-rs/overflow-mainsystem" }
-indeo = { path = "../VNTools-rs/indeo" }
-mpeg1 = { path = "../VNTools-rs/mpeg1" }
-vntools-po = { path = "../VNTools-rs/vntools-po" }
+overflow-adv2 = { path = "../VNTools-rs/engines/overflow-adv2" }
+overflow-lpp = { path = "../VNTools-rs/engines/overflow-lpp" }
+topcat-tcd3 = { path = "../VNTools-rs/engines/topcat-tcd3" }
+overflow-adv3 = { path = "../VNTools-rs/engines/overflow-adv3" }
+overflow-mainsystem = { path = "../VNTools-rs/engines/overflow-mainsystem" }
+indeo = { path = "../VNTools-rs/codecs/indeo" }
+mpeg1 = { path = "../VNTools-rs/codecs/mpeg1" }
+vntools-po = { path = "../VNTools-rs/tools/vntools-po" }
 ```
 
 Comment the patch out again before committing, so that `Cargo.lock`
