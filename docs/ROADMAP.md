@@ -110,7 +110,7 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
 - [x] Detected beside Ver1.1 by its own module (`SummerRadish2.sdll`) and property file (`SRadish2.conf`);
   patch packs listed
 - [x] Script machine: the patch scripts, the game's own functions, the scrolling pictures
-- [ ] Scene, sound and text; the affection meter
+- [x] Scene, sound and text; the affection meter
 - [ ] Message window and wipes, compared with the original
 - [ ] Title, opening movie, uniforms and maps, extras, staff roll
 - [ ] Saves, globals, settings, translations

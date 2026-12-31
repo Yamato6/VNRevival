@@ -44,6 +44,9 @@ pub struct Figure {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Stage {
     pub base: Option<Base>,
+    /// Where the bottom layer's top left is (`LOADBACK`'s `x`, `y`), moved
+    /// by `SCROLLCG`.
+    pub at: (i32, i32),
     pub figures: Vec<Figure>,
     /// Pictures of `LOADADDCHAR` by slot.
     pub added: Vec<(i32, String)>,
@@ -75,14 +78,25 @@ impl Positions {
 }
 
 impl Stage {
-    pub fn load_back(&mut self, path: String) {
+    pub fn load_back(&mut self, path: String, at: (i32, i32)) {
         self.base = Some(Base::Background(path));
+        self.at = at;
         self.clear_characters();
     }
 
-    pub fn load_event(&mut self, path: String) {
+    pub fn load_event(&mut self, path: String, at: (i32, i32)) {
         self.base = Some(Base::Event(path));
+        self.at = at;
         self.clear_characters();
+    }
+
+    /// `Graphic_MoveEvent` (`0x100012e0`): only an event picture moves.
+    pub fn move_event(&mut self, at: (i32, i32)) -> bool {
+        let event = matches!(self.base, Some(Base::Event(_)));
+        if event {
+            self.at = at;
+        }
+        event
     }
 
     fn clear_characters(&mut self) {
@@ -189,7 +203,7 @@ impl Stage {
         if let Some(Base::Background(path) | Base::Event(path)) = &self.base
             && let Some(p) = assets.picture(path)
         {
-            canvas.draw(&p.sprite, p.x, p.y, 255);
+            canvas.draw(&p.sprite, p.x + self.at.0, p.y + self.at.1, 255);
         }
         for (_, path, x) in self.layers(positions) {
             if let Some(p) = assets.picture(path) {
@@ -238,19 +252,22 @@ impl Stage {
         {
             out.extend(p.mouths.into_iter().map(|m| ScreenMouth {
                 character: m.character,
-                x: p.x + m.x,
-                y: p.y + m.y,
+                x: p.x + self.at.0 + m.x,
+                y: p.y + self.at.1 + m.y,
                 mouth: m,
                 closed_drawn: true,
                 tint: 0,
             }));
         }
-        for (slot, path, x) in self.layers(positions) {
+        for (_, path, x) in self.layers(positions) {
             let Some(p) = assets.picture(path) else {
                 continue;
             };
+            // A part moves with the voice of its own character
+            // (`0x10001f20`), whom Ver1.1 always loads in the slot of the
+            // same number; Summer Radish 2 does not.
             out.extend(p.mouths.into_iter().map(|m| ScreenMouth {
-                character: slot,
+                character: m.character,
                 x: p.x + x + m.x,
                 y: p.y + m.y,
                 mouth: m,
@@ -309,7 +326,7 @@ mod tests {
     #[test]
     fn a_new_scene_starts_empty() {
         let mut stage = Stage::default();
-        stage.load_event("GRAPHIC/EV_A.CGD".into());
+        stage.load_event("GRAPHIC/EV_A.CGD".into(), (0, 0));
         stage.load_added(4, "GRAPHIC/ADDCHAR/ST_B2a.CHR".into());
         stage.load_char(4, "GRAPHIC/ST_B2A.CHR".into(), -1);
         let x = Positions(vec![5]);
@@ -325,8 +342,14 @@ mod tests {
                 (4, "GRAPHIC/ADDCHAR/ST_B2a.CHR", 5)
             ]
         );
-        stage.load_back("GRAPHIC/BG.BGD".into());
+        stage.load_back("GRAPHIC/BG.BGD".into(), (3, 4));
         assert_eq!(stage.base, Some(Base::Background("GRAPHIC/BG.BGD".into())));
         assert!(stage.figures.is_empty() && stage.added.is_empty());
+        // A background stays where it was put.
+        assert!(!stage.move_event((-400, 0)));
+        assert_eq!(stage.at, (3, 4));
+        stage.load_event("GRAPHIC/EV10.CGD".into(), (0, 0));
+        assert!(stage.move_event((-400, 0)));
+        assert_eq!(stage.at, (-400, 0));
     }
 }

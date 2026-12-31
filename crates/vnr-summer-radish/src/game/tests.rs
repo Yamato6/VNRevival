@@ -202,7 +202,7 @@ fn an_added_mouth_is_drawn_on_its_sprite() {
         name: name.into(),
         suffix: 0,
     };
-    game.stage.load_back("GRAPHIC/BG002_1.BGD".into());
+    game.stage.load_back("GRAPHIC/BG002_1.BGD".into(), (0, 0));
     let sprite = picture_path(Kind::Character, &picture("ST_YHK3a"));
     game.stage.load_char(4, sprite, -1);
     game.show_stage();
@@ -219,12 +219,17 @@ fn an_added_mouth_is_drawn_on_its_sprite() {
 
 /// Every value a suffix argument can take.
 fn suffixes(game: &Game, node: &Node) -> Vec<i32> {
+    let (uniform, event) = game.vm.edition().uniform_bases();
     match node {
         Node::Value { kind, text } => match (kind, text.as_str()) {
             (ValueKind::Int, n) => vec![n.parse().unwrap()],
             (ValueKind::Local, "時間") => vec![4096, 4097, 4098],
-            (ValueKind::Local, "制服番号") => vec![2, 3, 4],
-            (ValueKind::Local, "EV制服") => vec![24, 25, 26],
+            (ValueKind::Local, "制服番号") => (uniform..uniform + 3).collect(),
+            (ValueKind::Local, "EV制服") => (event..event + 3).collect(),
+            // `kanjyou.XML`: 1 to 10 hearts, the affection + 0x2000.
+            (ValueKind::Local, love) if love.starts_with("LOVE") => (0x2001..=0x200a).collect(),
+            // Summer Radish 2 sets it to 1 (`S2_000`, `arbeit`) or 2 (`S2_RINN`).
+            (ValueKind::Local, "FLAG310") => vec![1, 2],
             (ValueKind::Global, hair) if hair.starts_with("HAIR") => {
                 // One of the options of CONFIG.INI.
                 assert!(game.vm.globals.variables.contains_key(hair), "{hair}");
@@ -248,6 +253,19 @@ fn suffixes(game: &Game, node: &Node) -> Vec<i32> {
 #[test]
 fn every_file_of_the_scripts_is_there() {
     let Some(game) = open() else { return };
+    let (checked, missing, voices) = files_of_the_scripts(&game, scripts(&game.root));
+    println!("{checked} files, {} voices missing", voices.len());
+    assert!(missing.is_empty(), "{missing:?}");
+    assert!(checked > 4000, "{checked}");
+    assert_eq!(voices.len(), 93);
+}
+
+/// The files the scripts ask for (how many) that are not there, and the
+/// voices not there.
+fn files_of_the_scripts(
+    game: &Game,
+    scripts: Vec<(String, XmlScript)>,
+) -> (usize, BTreeSet<String>, BTreeSet<String>) {
     let mut missing = BTreeSet::new();
     let mut voices = BTreeSet::new();
     let mut checked = 0;
@@ -257,10 +275,11 @@ fn every_file_of_the_scripts_is_there() {
             missing.insert(path);
         }
     };
-    for (name, script) in scripts(&game.root) {
+    for (name, script) in scripts {
         for node in script.walk() {
             if let Some(ResourceView::Message(m)) = node.resource_view() {
-                assert!(m.name_plate < SPEAKERS.len() as i32, "{name}: {m:?}");
+                let speakers = game.window.speakers;
+                assert!(m.name_plate < speakers.len() as i32, "{name}: {m:?}");
                 assert!(game.config.character(m.style).is_some(), "{name}: {m:?}");
                 for voice in m.voice.into_iter().chain(m.renamed_voice) {
                     if !voice.is_empty() && !game.assets.has(&voice_path(voice)) {
@@ -292,17 +311,14 @@ fn every_file_of_the_scripts_is_there() {
                 }
                 _ => continue,
             };
-            let suffixes = (args.get(1)).map_or(vec![0], |a| suffixes(&game, a));
+            let suffixes = (args.get(1)).map_or(vec![0], |a| suffixes(game, a));
             for suffix in suffixes {
                 let name = first.to_string();
                 check(picture_path(kind, &Picture { name, suffix }));
             }
         }
     }
-    println!("{checked} files, {} voices missing", voices.len());
-    assert!(missing.is_empty(), "{missing:?}");
-    assert!(checked > 4000, "{checked}");
-    assert_eq!(voices.len(), 93);
+    (checked, missing, voices)
 }
 
 /// A sprite's mouths belong to the character whose slot the scripts load
@@ -310,8 +326,20 @@ fn every_file_of_the_scripts_is_there() {
 #[test]
 fn mouths_belong_to_the_slot() {
     let Some(mut game) = open() else { return };
+    let scripts = scripts(&game.root);
+    let slots = slots_of_the_mouths(&mut game, scripts, |slot, character| slot == character);
+    assert!(slots.len() > 30, "{slots:?}");
+}
+
+/// Checks `fits(slot, character)` for the mouths of each sprite loaded
+/// with a constant name and slot; the (name, slot) pairs.
+fn slots_of_the_mouths(
+    game: &mut Game,
+    scripts: Vec<(String, XmlScript)>,
+    fits: impl Fn(i32, i32) -> bool,
+) -> BTreeSet<(String, i32)> {
     let mut slots = BTreeSet::new();
-    for (name, script) in scripts(&game.root) {
+    for (name, script) in scripts {
         for node in script.walk() {
             if let Node::Function { name: f, args } = node
                 && f == "LOADCHAR"
@@ -330,12 +358,13 @@ fn mouths_belong_to_the_slot() {
                 }
                 let path = picture_path(Kind::Character, &picture);
                 for mouth in game.assets.picture(&path).unwrap().mouths {
-                    assert_eq!(mouth.character, slot, "{name}: {path}");
+                    let character = mouth.character;
+                    assert!(fits(slot, character), "{name}: {path} {slot} {character}");
                 }
             }
         }
     }
-    assert!(slots.len() > 30, "{slots:?}");
+    slots
 }
 
 /// The prologue, a click after each message; pictures go to
@@ -664,7 +693,7 @@ fn wipes_take_their_time_under_the_window() {
         (0x8000, 4000),
     ];
     for (i, (kind, ms)) in wipes.into_iter().enumerate() {
-        p.game.stage.load_back(paths[i % 2].into());
+        p.game.stage.load_back(paths[i % 2].into(), (0, 0));
         p.game.frame = p.number;
         p.game.start_wipe(kind);
         assert_eq!(p.game.mode, Mode::Wipe);
@@ -1186,7 +1215,7 @@ fn the_shop_shows_the_job() {
     let Some(mut game) = open() else { return };
     game.mode = Mode::Running;
     assert!(!game.show_byte_view(9) && !game.show_byte_view(15));
-    game.stage.load_back("GRAPHIC/BG006_0.BGD".into());
+    game.stage.load_back("GRAPHIC/BG006_0.BGD".into(), (0, 0));
     game.show_stage();
     let before = game.shown_canvas.pixel(216, 161);
     for place in 10..15 {
@@ -2008,3 +2037,6 @@ fn routes_of_the_walkthrough() {
     assert_eq!(opened.len(), 19);
     assert!(shots.iter().flatten().all(|&s| s), "{shots:?}");
 }
+
+/// サマーラディッシュ２ on the same game.
+mod two;

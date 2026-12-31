@@ -16,7 +16,8 @@ use vnr_mainsystem::message::{GLYPH, Look, Message, Pace, Pen, State, cut};
 use crate::assets::Assets;
 use crate::config::Face;
 
-/// Speakers by row of `MESSNAME.TEXB`: what each name plate says.
+/// Ver1.1's speakers by row of `MESSNAME.TEXB`: what each name plate
+/// says.
 pub const SPEAKERS: [&str; 38] = [
     "瞬",
     "ちっちゃな女の子",
@@ -56,6 +57,64 @@ pub const SPEAKERS: [&str; 38] = [
     "ＴＶ",
     "客",
     "宅配便",
+];
+
+/// Summer Radish 2's speakers by row of `MESFRAME/NAME.TEXB`, without the
+/// spaces that centre short names on the plate. Row 0 is りでる: the hero
+/// has no plate.
+pub const SPEAKERS2: [&str; 52] = [
+    "りでる",
+    "お母さん",
+    "さゆら",
+    "空",
+    "時",
+    "初花おばさま",
+    "男",
+    "りん",
+    "理香",
+    "止",
+    "妹",
+    "妹たち",
+    "ロボ",
+    "客Ａ",
+    "客Ｂ",
+    "一同",
+    "赤ちゃん",
+    "客Ｃ",
+    "客Ｄ",
+    "客",
+    "救急隊員",
+    "行列客",
+    "ジャイ子",
+    "柊葉月",
+    "宮前ゆずる",
+    "御台場らんこ",
+    "ことぶき司",
+    "クレア＆フェルオルド",
+    "ぽよん",
+    "マリィ",
+    "らん",
+    "すず",
+    "ミミ",
+    "ティークちゃん",
+    "ちえ",
+    "しずこ",
+    "はじめ",
+    "ゆい",
+    "バグ子＆姉",
+    "杉山亜以",
+    "女性",
+    "業者Ａ",
+    "業者Ｂ",
+    "客ＡＢＣ",
+    "ばぐ子",
+    "姉さん",
+    "クレア",
+    "フェルオルド",
+    "らんこ",
+    "司",
+    "ぱよん",
+    "女の子",
 ];
 
 /// How much wider the original's bold ＭＳ Ｐ明朝 is than the plain one, in
@@ -214,6 +273,8 @@ pub struct Window {
     name_at: (i32, i32),
     names: Arc<Sprite>,
     name: Area,
+    /// What each row of `names` says.
+    pub speakers: &'static [&'static str],
     marks: Vec<Mark>,
     buttons: Vec<MenuButton>,
     /// Plain and lit, then the same for a choice taken before.
@@ -255,7 +316,7 @@ pub struct Shown<'a> {
 }
 
 impl Window {
-    pub fn load(assets: &mut Assets) -> Result<Self, String> {
+    pub fn load(assets: &mut Assets, speakers: &'static [&'static str]) -> Result<Self, String> {
         let ini = assets.profile("MESSAGE")?;
         let mut texture = |section: &str, key: &str| {
             let path = ini.get(section, key).unwrap_or("");
@@ -340,6 +401,7 @@ impl Window {
             name_at: point("NameBasePos"),
             names,
             name: message("NameArea"),
+            speakers,
             marks,
             buttons,
             plates,
@@ -437,7 +499,7 @@ impl Window {
             ..self.name
         };
         let written = shown.name.or_else(|| {
-            let speaker = SPEAKERS.get(shown.plate as usize).copied();
+            let speaker = self.speakers.get(shown.plate as usize).copied();
             speaker.filter(|_| look.high_contrast)
         });
         match written {

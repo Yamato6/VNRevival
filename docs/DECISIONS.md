@@ -271,3 +271,12 @@ functions the game registers (an unknown one is reported once and skipped),
 the uniform bases, and later the tables of its screens. Scripts are read
 through the pack group of both games, so a patch pack's copy is the one
 that runs.
+
+**D38. A mouth moves with the voice of its own character.** The parts of
+a picture carry the character they belong to, and the engine moves those
+of who speaks (and of the characters `ADDVOICEANIMECHAR` adds for one
+line), whatever slot holds the sprite. Ver1.1 always loads a character in
+the slot of the same number, so the slot gave the same answer there;
+Summer Radish 2 does not (さゆら, 2, stands in slot 3). The name plates
+are a table per edition (`Edition::speakers`); plate 0 is the hero's, and
+written with his name, only in Ver1.1 (in Summer Radish 2 it is りでる's).

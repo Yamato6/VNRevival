@@ -45,7 +45,7 @@ use crate::stage::{self, Positions, Stage};
 use crate::store::{self, Options, Store};
 use crate::title::{self, Pick, Title};
 use crate::vm::{Answer, Library, Line, Machine, Request, START, Said, Stop};
-use crate::window::{self, Button, Fonts, Item, SPEAKERS, Shown, Window};
+use crate::window::{self, Button, Fonts, Item, Shown, Window};
 
 /// Mixer channels: music has two that take turns.
 pub const CHANNEL_MUSIC: usize = 0;
@@ -98,10 +98,11 @@ const TRANSLATION_OPTION: &str = "translation";
 /// Set in the colour set of a sung line: its voice moves no mouth.
 const SUNG: i32 = 0x8000;
 
-/// The mouth of who speaks.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// The mouths of who speaks: the speaker, and those `ADDVOICEANIMECHAR`
+/// added for the line.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Lip {
-    character: i32,
+    characters: Vec<i32>,
     frame: usize,
 }
 
@@ -125,6 +126,14 @@ enum Mode {
     Screen,
     /// Until the wipe is over.
     Wipe,
+    /// `SCROLLCG` moves the event picture from `from` to `to`, from frame
+    /// `start` over `ms`.
+    Scroll {
+        from: (i32, i32),
+        to: (i32, i32),
+        start: u64,
+        ms: u64,
+    },
     /// The title menu, [`Game::menu`].
     Title,
     /// The CG, sound or replay mode, [`Game::extras`].
@@ -283,12 +292,12 @@ impl Game {
             config.take_profile(&profile);
         }
         let positions = Positions::read(&assets.profile("GRAPHIC")?);
-        let window = Window::load(&mut assets)?;
+        let edition = Edition::of(root).unwrap_or(Edition::Vacation);
+        let window = Window::load(&mut assets, edition.speakers())?;
         let files = extras::Files::load(&mut assets)?;
         let player = PlayerSettings::default();
         let mut shown_canvas = Canvas::new(stage::WIDTH, stage::HEIGHT);
         shown_canvas.clear(Color::BLACK);
-        let edition = Edition::of(root).unwrap_or(Edition::Vacation);
         let mut vm = Machine::new(library, edition);
         config.set_globals(&mut vm.globals.variables);
         Ok(Self {
@@ -658,6 +667,30 @@ impl Game {
         self.repaint();
     }
 
+    /// `SCROLLCG` (`0x10005fd0`): the event picture shown moves to `to`
+    /// in a straight line over `ms`; whether the game waits for it. The
+    /// replay and skipping put it there at once.
+    fn scroll(&mut self, to: (i32, i32), ms: i32) -> bool {
+        let from = self.shown.at;
+        self.stage.move_event(to);
+        if !self.shown.move_event(from) {
+            return false;
+        }
+        let ms = u64::try_from(ms).unwrap_or(0);
+        if self.vm.replaying() || self.skipping || ms == 0 {
+            self.shown.move_event(to);
+            self.repaint();
+            return false;
+        }
+        self.mode = Mode::Scroll {
+            from,
+            to,
+            start: self.frame,
+            ms,
+        };
+        true
+    }
+
     /// `WIPE` (`Graphic_StartWipe` `0x100035f0`). White and black take
     /// the old screen's place at once and only the new one fades in
     /// (`Wipe_Fade.mod` `0x10001310`, with the flag at `+0x30` set).
@@ -785,7 +818,7 @@ impl Game {
         match line.name_plate {
             0 if self.plate_written() => Some(self.shown_name(1, &self.name(1))),
             n => (usize::try_from(n).ok())
-                .and_then(|n| SPEAKERS.get(n))
+                .and_then(|n| self.window.speakers.get(n))
                 .map(|s| s.to_string()),
         }
     }
@@ -793,7 +826,7 @@ impl Game {
     /// Whether the hero's plate is written: its picture has his default
     /// name in Japanese.
     fn plate_written(&self) -> bool {
-        self.renamed(RENAMED) || self.mod_name(1).is_some()
+        self.vm.edition().hero_plate() && (self.renamed(RENAMED) || self.mod_name(1).is_some())
     }
 
     /// The voice of a line, if its character has it on.
@@ -822,8 +855,11 @@ impl Game {
             && !(self.skipping && self.may_skip(&line))
         {
             self.play_line_voice(voice);
-            self.lip = (line.style & SUNG == 0).then_some(Lip {
-                character,
+            self.lip = (line.style & SUNG == 0).then(|| Lip {
+                characters: [character]
+                    .into_iter()
+                    .chain(line.also_speaking.clone())
+                    .collect(),
                 frame: 0,
             });
         }
@@ -1529,15 +1565,21 @@ impl Game {
                 }
             }
             Request::MessageWindow(on) => self.window_shown = on && self.message.is_some(),
-            Request::LoadBack { picture, .. } => {
-                self.stage
-                    .load_back(picture_path(Kind::Background, &picture));
+            Request::LoadBack { picture, x, y } => {
+                let path = picture_path(Kind::Background, &picture);
+                self.stage.load_back(path, (x, y));
             }
-            Request::LoadEvent { picture, .. } => {
-                self.stage.load_event(picture_path(Kind::Event, &picture));
+            Request::LoadEvent { picture, x, y } => {
+                let path = picture_path(Kind::Event, &picture);
+                self.stage.load_event(path, (x, y));
             }
-            // Summer Radish 2's; shown from B2 on.
-            Request::ScrollCg { .. } | Request::AffectionMeter(_) => {}
+            Request::ScrollCg { ms, x, y } => {
+                if self.scroll((x, y), ms) {
+                    return;
+                }
+            }
+            // No script calls them: `kanjyou.XML` draws its own meter.
+            Request::AffectionMeter(_) => {}
             Request::LoadChar {
                 picture,
                 slot,
@@ -1734,6 +1776,30 @@ impl Game {
                     self.done();
                 }
             }
+            Mode::Scroll {
+                from,
+                to,
+                start,
+                ms,
+            } => {
+                // `Graphic_PollInput` (`0x100013a0`): a click ends it.
+                let t = (self.frame.saturating_sub(start) * 1000 / u64::from(FPS)).min(ms);
+                let over = t >= ms || click || self.skipping;
+                let at = if over {
+                    to
+                } else {
+                    let step =
+                        |a: i32, b: i32| a + ((i64::from(b - a) * t as i64) / ms as i64) as i32;
+                    (step(from.0, to.0), step(from.1, to.1))
+                };
+                if self.shown.at != at {
+                    self.shown.move_event(at);
+                    self.repaint();
+                }
+                if over {
+                    self.done();
+                }
+            }
             Mode::Title => self.tick_title(),
             Mode::Screen => self.tick_screen(),
             Mode::Extras => self.tick_extras(),
@@ -1827,7 +1893,7 @@ impl Game {
             canvas.blend_from(&self.shown_canvas, 255);
             for m in &self.mouths {
                 let frame = (self.lip.as_ref())
-                    .filter(|l| l.character == m.character)
+                    .filter(|l| l.characters.contains(&m.character))
                     .map_or(0, |l| l.frame);
                 m.draw(canvas, frame);
             }

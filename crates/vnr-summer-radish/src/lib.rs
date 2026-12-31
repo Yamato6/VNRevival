@@ -60,6 +60,20 @@ impl Edition {
         }
     }
 
+    /// What each name plate says, by row.
+    pub fn speakers(self) -> &'static [&'static str] {
+        match self {
+            Edition::Vacation => &window::SPEAKERS,
+            Edition::Two => &window::SPEAKERS2,
+        }
+    }
+
+    /// Whether name plate 0 is the hero's, written with his name once he
+    /// is renamed (Ver1.1; in Summer Radish 2 it is りでる's).
+    pub fn hero_plate(self) -> bool {
+        self == Edition::Vacation
+    }
+
     /// What `UNISELECT` adds to the uniform chosen to set `制服番号` and
     /// `EV制服`.
     pub fn uniform_bases(self) -> (i32, i32) {
@@ -199,10 +213,10 @@ impl Backend for SummerRadish2 {
 
     fn open(
         &self,
-        _game: &GameInfo,
-        _options: &LaunchOptions,
+        game: &GameInfo,
+        options: &LaunchOptions,
     ) -> Result<Box<dyn Session>, BackendError> {
-        Err("サマーラディッシュ２ is detected but not playable yet".into())
+        SummerRadish.open(game, options)
     }
 }
 
