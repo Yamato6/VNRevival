@@ -2235,9 +2235,10 @@ impl Game {
         }
         if let Some((at, parts, part)) = next {
             // Leaving a message by a click stops its voice unless the
-            // settings say otherwise (`0x410630`, setting 18).
+            // settings say otherwise (`0x410630`, setting 18, shown as
+            // VNRevival's `keep_voice`).
             let page_ends = part >= parts.len() || parts[part - 1].wait == Wait::Page;
-            if page_ends && (skip || (advance && e.options.click_stops_voice)) {
+            if page_ends && (skip || (advance && !e.player.keep_voice)) {
                 e.sound.stop(VOICE, 0);
             }
             let ended = parts[part - 1].wait;

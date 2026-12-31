@@ -284,6 +284,12 @@ const TEXTS: &[(&str, &str, &str, &str)] = &[
         "オートはボイスを待つ",
     ),
     (
+        "settings.keep_voice",
+        "Voices play on after a click",
+        "La voz sigue al avanzar el texto",
+        "クリックでボイスを止めない",
+    ),
+    (
         "settings.skip_unread",
         "Skip unread text",
         "Saltar texto no leído",

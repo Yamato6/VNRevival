@@ -1970,7 +1970,7 @@ impl Game {
                     ms,
                 );
                 if m.state == State::Done {
-                    if !skip {
+                    if !skip && !e.player.keep_voice {
                         e.stop(CHANNEL_VOICE);
                     }
                     e.lip = None;
@@ -2892,6 +2892,65 @@ mod tests {
         assert_eq!(ys, vec![200, 264]);
         assert_eq!(choice_at(&items, x, 270), Some(1));
         assert_eq!(choice_at(&items, x, 100), None);
+    }
+
+    /// A click on to the next message cuts the voice, as in the original,
+    /// unless the player keeps it: then it plays on.
+    #[test]
+    fn a_click_cuts_the_voice_unless_kept() {
+        let Some(dir) = game_dir() else { return };
+        let games: Vec<(Game, Mixer)> = [false, true]
+            .into_iter()
+            .map(|keep| {
+                let mut game = Game::new(&dir, String::new()).unwrap();
+                game.engine.player.keep_voice = keep;
+                game.start(Start::NewGame).unwrap();
+                (game, Mixer::new(16))
+            })
+            .collect();
+        let [(mut cut, cut_mixer), (mut kept, kept_mixer)]: [(Game, Mixer); 2] =
+            games.try_into().ok().unwrap();
+        let mut canvas = Canvas::new(stage::WIDTH, stage::HEIGHT);
+        let mut step = |game: &mut Game, mixer: &Mixer, input: &[InputEvent]| {
+            game.update(&mut Frame {
+                number: game.engine.frame + 1,
+                input,
+                canvas: &mut canvas,
+                mixer,
+            });
+        };
+        let click = [InputEvent::MouseDown {
+            button: MouseButton::Left,
+            x: 400,
+            y: 300,
+        }];
+        let at_end = |game: &Game| {
+            (game.engine.message.as_ref())
+                .is_some_and(|m| m.state == State::End && game.engine.mode == Mode::Message)
+        };
+        let long = || Arc::new(vnr_core::audio::Clip::mono(&vec![1000; 44_100 * 20]));
+        // At the end of each message both play a long voice and take the
+        // click; one of the messages after it has no voice of its own.
+        let mut checked = false;
+        for _ in 0..60 * 600 {
+            let (a, b) = (at_end(&cut), at_end(&kept));
+            assert_eq!(a, b, "the two games went apart");
+            if !a {
+                step(&mut cut, &cut_mixer, &[]);
+                step(&mut kept, &kept_mixer, &[]);
+                continue;
+            }
+            cut_mixer.play(CHANNEL_VOICE, long(), 256);
+            kept_mixer.play(CHANNEL_VOICE, long(), 256);
+            step(&mut cut, &cut_mixer, &click);
+            step(&mut kept, &kept_mixer, &click);
+            assert!(kept_mixer.is_playing(CHANNEL_VOICE));
+            if !cut_mixer.is_playing(CHANNEL_VOICE) {
+                checked = true;
+                break;
+            }
+        }
+        assert!(checked, "no click cut a voice");
     }
 
     /// As an overlay, the screen comes without its text, and the overlay

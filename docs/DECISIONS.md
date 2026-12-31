@@ -290,3 +290,10 @@ the left end's width, as `Select_Run` does. The width of a text is
 VNRevival's own: GDI's hinted advances are not emulated, so glyphs, and
 the plates sized by them, may sit a few pixels from the original's with
 the game's own font.
+
+**D40. Letting a voice play on after a click is one setting for every
+game.** `keep_voice` (off by default, so the originals' cut stays) is
+read by each backend where its original stops the voice on leaving a
+message; a new voice and skipping still stop it. Pure Mail and Pleasure
+Box never cut it on a click, so it changes nothing there. In 果てしなく青い
+it is the original's setting 18, shown on both screens.

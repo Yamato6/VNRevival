@@ -478,6 +478,9 @@ impl Engine {
         let style = self.ini.style(Ini::style_index(self.text_mode));
         match &voice {
             Some(v) if style.voice => self.play_voice(v),
+            // A message without a voice lets the last one finish when
+            // the player asked for it.
+            None if self.player.keep_voice && !self.skipping => {}
             _ => self.stop(CHANNEL_VOICE),
         }
         self.message = Some(message);
@@ -1599,7 +1602,7 @@ impl Game {
                     ms,
                 );
                 if m.state == State::Done {
-                    if !skip {
+                    if !skip && !e.player.keep_voice {
                         e.stop(CHANNEL_VOICE);
                     }
                     self.resume();

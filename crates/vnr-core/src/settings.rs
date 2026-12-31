@@ -103,6 +103,9 @@ pub struct Settings {
     pub auto_speed: u8,
     /// Auto mode waits for the voice to end.
     pub wait_voice: bool,
+    /// Going on to the next message lets the voice play to its end
+    /// instead of cutting it (a new voice or skipping still does).
+    pub keep_voice: bool,
     /// Skipping (Ctrl) also skips text not read yet.
     pub skip_unread: bool,
 }
@@ -131,6 +134,7 @@ impl Default for Settings {
             high_contrast: false,
             auto_speed: 5,
             wait_voice: true,
+            keep_voice: false,
             skip_unread: false,
         }
     }
@@ -247,7 +251,7 @@ mod tests {
         assert_eq!(partial.outline, Outline::Shadow);
         assert_eq!(partial.upscale, Upscale::Off);
         assert!(!partial.clean_audio && !partial.clean_movies);
-        assert!(partial.wait_voice && !partial.skip_unread);
+        assert!(partial.wait_voice && !partial.skip_unread && !partial.keep_voice);
         // "Unlock all" belongs to each game now: an old global value
         // unlocks nothing and is not written back.
         fs::write(&path, br#"{"unlock_all": true, "music": 2}"#).unwrap();

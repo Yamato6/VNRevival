@@ -335,7 +335,7 @@ each speaker's text colour (`[FontData]` `FontColorNN`, which
 `DEFINE.OBJ` picks for every character), each character's typing
 speed and size (`{spacing p}`, scaled from the player's text size, for
 the larger sound words), voices with per-character switches and moving mouths (a click
-on to the next page cuts the voice, as in the original), choices,
+on to the next page cuts the voice, as in the original, unless the player keeps it), choices,
 backgrounds, CGs and two character slots with their animation patches,
 every transition code with the original timings (fades, mask wipes,
 the dithered wipes and fades to and from black or white), screen
@@ -478,7 +478,7 @@ deliberate:
   quick row its quick save).
 - The settings VNRevival also has (screen mode, volumes, text speed,
   auto mode, window opacity, skipping unread text, waiting for the
-  voice) are VNRevival's, shown and changed on both screens; F2, F3, F4
+  voice, a click stopping the voice (setting 18)) are VNRevival's, shown and changed on both screens; F2, F3, F4
   and the pause menu open VNRevival's screens, the cockpit and the title
   the original's. The extras are there twice too: the title's buttons
   open the original's, the interface's menu VNRevival's.

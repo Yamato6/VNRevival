@@ -124,6 +124,7 @@ enum Setting {
     HighContrast,
     AutoSpeed,
     WaitVoice,
+    KeepVoice,
     SkipUnread,
 }
 
@@ -158,6 +159,7 @@ impl Setting {
                 Setting::TextSpeed,
                 Setting::AutoSpeed,
                 Setting::WaitVoice,
+                Setting::KeepVoice,
                 Setting::SkipUnread,
             ],
         }
@@ -180,6 +182,7 @@ impl Setting {
             Setting::CleanAudio => &mut s.clean_audio,
             Setting::HighContrast => &mut s.high_contrast,
             Setting::WaitVoice => &mut s.wait_voice,
+            Setting::KeepVoice => &mut s.keep_voice,
             Setting::SkipUnread => &mut s.skip_unread,
             _ => return None,
         })
@@ -208,6 +211,7 @@ impl Setting {
             Setting::HighContrast => "settings.high_contrast",
             Setting::AutoSpeed => "settings.auto_speed",
             Setting::WaitVoice => "settings.wait_voice",
+            Setting::KeepVoice => "settings.keep_voice",
             Setting::SkipUnread => "settings.skip_unread",
         }
     }

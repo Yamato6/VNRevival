@@ -248,7 +248,8 @@ as in the original; it is in the scene list of the extras too.
 The game's own **settings** (システム設定: the cockpit's system button, or
 設定 on the title) has the original's rows and sliders. What VNRevival
 also has (full screen, volumes, text speed, auto mode, window opacity,
-skipping unread text, waiting for the voice) is VNRevival's setting
+skipping unread text, waiting for the voice, a click stopping the voice)
+is VNRevival's setting
 itself: changing it on either screen changes both. Among the others is
 the original's vertical writing (縦書き) for the side window.
 
@@ -762,6 +763,10 @@ limited instead of distorting.
 * *Text speed*: up to instant.
 * *Auto mode speed*.
 * *Auto mode waits for voices*.
+* *Voices play on after a click*: going on to the next message lets the
+  voice finish instead of cutting it; the next voice, or skipping, still
+  stops it. Pure Mail and Pleasure Box always let it finish, as the
+  originals do.
 * *Skip unread text*.
 
 **Game** appears for games with options of their own: for Pure Mail,

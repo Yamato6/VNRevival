@@ -1862,7 +1862,9 @@ impl Game {
             (marked || self.auto || self.skipping).then(|| self.mark.map_or(0, |shown| shown + ms));
         if message.state == State::Done {
             self.mark = None;
-            self.stop(CHANNEL_VOICE);
+            if skip || !self.player.keep_voice {
+                self.stop(CHANNEL_VOICE);
+            }
             self.lip = None;
             self.done();
         }

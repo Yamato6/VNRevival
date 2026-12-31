@@ -236,8 +236,6 @@ pub struct Options {
     /// The music and effects drop to 70 % under a voice (setting 17 = 0,
     /// `0x42baf0`).
     pub duck: bool,
-    /// A click stops the voice (setting 18 = 0).
-    pub click_stops_voice: bool,
     /// Skipping goes on after a choice (setting 19 = 1).
     pub skip_after_choice: bool,
     /// Auto mode goes on after a choice (setting 20 = 1).
@@ -254,7 +252,6 @@ impl Options {
             no_effects: at(8) != 0,
             vertical: at(16) != 0,
             duck: at(17) == 0,
-            click_stops_voice: at(18) == 0,
             skip_after_choice: at(19) != 0,
             auto_after_choice: at(20) != 0,
             click_ends_auto: at(21) == 0,
@@ -352,6 +349,7 @@ impl Config {
         let v = &mut self.values;
         v[7] = u32::from(p.fullscreen);
         v[14] = u32::from(p.skip_unread);
+        v[18] = u32::from(p.keep_voice);
         if p.wait_voice {
             v[22] = 0;
         } else if v[22] == 0 {
@@ -405,6 +403,7 @@ impl Config {
         let p = &mut self.player;
         p.fullscreen = false;
         p.skip_unread = false;
+        p.keep_voice = false;
         p.wait_voice = true;
         p.text_speed = 7;
         p.auto_speed = 5;
@@ -513,6 +512,7 @@ impl Config {
                         match setting {
                             7 => self.player.fullscreen = on,
                             14 => self.player.skip_unread = on,
+                            18 => self.player.keep_voice = on,
                             22 => self.player.wait_voice = !on,
                             _ => {}
                         }

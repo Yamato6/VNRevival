@@ -1838,9 +1838,11 @@ impl Game {
                     let auto = e.auto && !voice_busy && now >= done + e.player.auto_wait(total);
                     if advance || skip || auto {
                         // Leaving a page stops its voice (`MsgWin_Update`
-                        // state 0x3eb).
+                        // state 0x3eb), unless the player keeps it.
                         e.mode = Mode::Running;
-                        e.stop(CHANNEL_VOICE);
+                        if skip || !e.player.keep_voice {
+                            e.stop(CHANNEL_VOICE);
+                        }
                     }
                 }
             }
@@ -1895,7 +1897,9 @@ impl Game {
                 let fixed = *fixed;
                 if !e.playing(CHANNEL_VOICE) || (advance && !fixed) || skip {
                     e.mode = Mode::Running;
-                    e.stop(CHANNEL_VOICE);
+                    if skip || !e.player.keep_voice {
+                        e.stop(CHANNEL_VOICE);
+                    }
                 }
             }
             Mode::Screen { menu, kind } => {
