@@ -112,7 +112,7 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
 - [x] Script machine: the patch scripts, the game's own functions, the scrolling pictures
 - [x] Scene, sound and text; the affection meter
 - [x] Message window and wipes, compared with the original
-- [ ] Title, opening movie, uniforms and maps, extras, staff roll
+- [x] Title, opening movie, uniforms and maps, extras, staff roll, compared with the original
 - [ ] Saves, globals, settings, translations
 - [ ] Every ending reached headless from a walkthrough; interface tour
 - [ ] Manual, developer notes and the supported games table

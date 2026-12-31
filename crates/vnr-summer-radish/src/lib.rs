@@ -25,7 +25,9 @@ pub mod window;
 use std::path::Path;
 
 use overflow_mainsystem::Pack;
-use overflow_mainsystem::xml_script::{self, Signature, UNIFORM_BASES};
+use overflow_mainsystem::xml_script::{
+    self, PLACES, SUMMER_RADISH2_PLACES, Signature, UNIFORM_BASES,
+};
 use vnr_core::{Backend, BackendError, GameInfo, LaunchOptions, Session, find_ci, resolve_ci};
 use vnr_mainsystem::assets::{pack_dir, property_file};
 
@@ -72,6 +74,24 @@ impl Edition {
     /// is renamed (Ver1.1; in Summer Radish 2 it is りでる's).
     pub fn hero_plate(self) -> bool {
         self == Edition::Vacation
+    }
+
+    /// The places by number, which `MAPSELECT` gives and whose variable
+    /// `CHAR_<place>` says who is there.
+    pub fn places(self) -> &'static [&'static str] {
+        match self {
+            Edition::Vacation => &PLACES,
+            Edition::Two => &SUMMER_RADISH2_PLACES,
+        }
+    }
+
+    /// The opening movie, in the game's folder: `S2_000` plays it in
+    /// Summer Radish 2, `proro` in Ver1.1.
+    pub fn opening_movie(self) -> &'static str {
+        match self {
+            Edition::Vacation => "summer_op.mpg",
+            Edition::Two => "opening.mpg",
+        }
     }
 
     /// What `UNISELECT` adds to the uniform chosen to set `制服番号` and

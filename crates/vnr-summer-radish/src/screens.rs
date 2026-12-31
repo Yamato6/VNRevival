@@ -1,19 +1,21 @@
-//! The game's own screens (`SummerRadish.sdll`): the maps of `MAPSELECT`
-//! and the uniforms of `UNISELECT`, each with its picture, a click map and
-//! what is drawn over the place that is lit.
+//! The game's own screens (`SummerRadish.sdll`, `SummerRadish2.sdll`): the
+//! maps of `MAPSELECT` and the uniforms of `UNISELECT`, each with its
+//! picture, a click map and what is drawn over the place that is lit.
 //!
 //! The mouse lights the place under it once it has moved four pixels or
 //! more; the keys go from place to place by the program's own tables
-//! (`Map_Run` `0x10001510`, `Uniform_Run` `0x100052c0`). A uniform is then
-//! shown whole, and asked about after a click.
+//! (Ver1.1: `Map_Run` `0x10001510`, `Uniform_Run` `0x100052c0`; Summer
+//! Radish 2: `Map_Run` `0x10001980`, `Uniform_Open` `0x10003720`). A
+//! uniform is then shown whole, and asked about after a click.
 
 use std::sync::Arc;
 
 use overflow_mainsystem::Cmap;
-use overflow_mainsystem::xml_script::MAPS;
+use overflow_mainsystem::xml_script::{MAPS, PlaceMap, SUMMER_RADISH2_MAPS};
 use vnr_core::{Canvas, Key, Sprite};
 use vnr_mainsystem::message::cut;
 
+use crate::Edition;
 use crate::assets::Assets;
 
 /// Screens come out of black and go back to it in this time, and a uniform
@@ -28,14 +30,12 @@ pub const BYTE_VIEW_FIRST: i32 = 10;
 /// The mouse has moved from this many pixels on.
 const MOVED: i32 = 4;
 
-/// What the uniform screen says, of `SOUND.cmp`.
-const SAY_CHOOSE: &str = "systemmsg_0000";
-const SAY_UNIFORM: [&str; 3] = ["systemmsg_0004", "systemmsg_0008", "systemmsg_0012"];
-const SAY_SURE: &str = "systemmsg_0016";
-const SAY_YES: &str = "systemmsg_0020";
+/// `SummerRadish2.sdll` plays this after いいえ as 1.1 does, but its
+/// `SOUND.cmp` does not hold it: nothing is heard.
 const SAY_NO: &str = "systemmsg_0024";
 
 /// A place of a map (tables of `0x100154b0`).
+#[derive(Debug)]
 struct Spot {
     /// The lit picture, in the map's sheet: left, top, width, height.
     chip: [u32; 4],
@@ -57,7 +57,10 @@ const fn spot(chip: [u32; 4], at: (i32, i32), face: (i32, i32), keys: [usize; 4]
 }
 
 /// The places of each map by area, and where the keys go from none.
-const SPOTS: [([usize; 4], &[Spot]); 3] = [
+type Spots = ([usize; 4], &'static [Spot]);
+
+/// Ver1.1's maps.
+const SPOTS: [Spots; 3] = [
     (
         [0, 0, 0, 0],
         &[
@@ -95,29 +98,180 @@ const SPOTS: [([usize; 4], &[Spot]); 3] = [
     ),
 ];
 
-/// The night map shows nobody in the first place (`Map_Open`).
-const NIGHT: usize = 1;
-const FACE_SIZE: (u32, u32) = (98, 62);
-const FACES: i32 = 8;
+/// Summer Radish 2's eleven places, the same on its four maps (table at
+/// `0x10016070` for the keys): with nothing lit, up and left light the
+/// last area and down and right the second; the code reads the row after
+/// the lit one, so up and left stay, down and right go two on (9 to 0),
+/// and from the last area no key moves.
+const SPOTS2: &[Spot] = &[
+    spot([0, 0, 231, 213], (208, 386), (322, 449), [0, 2, 0, 2]),
+    spot([232, 0, 236, 197], (431, 350), (569, 398), [1, 3, 1, 3]),
+    spot([469, 0, 247, 202], (299, 260), (422, 324), [2, 4, 2, 4]),
+    spot([717, 0, 174, 127], (409, 197), (411, 194), [3, 5, 3, 5]),
+    spot([0, 214, 169, 122], (581, 319), (662, 319), [4, 6, 4, 6]),
+    spot([170, 214, 185, 134], (491, 146), (519, 140), [5, 7, 5, 7]),
+    spot([356, 214, 157, 231], (642, 217), (703, 242), [6, 8, 6, 8]),
+    spot([514, 214, 270, 210], (45, 0), (225, 64), [7, 9, 7, 9]),
+    spot([0, 446, 235, 187], (65, 193), (134, 308), [8, 10, 8, 10]),
+    spot([236, 446, 184, 134], (560, 95), (655, 144), [9, 0, 9, 0]),
+    spot([421, 446, 303, 198], (319, 0), (416, 87), [10, 10, 10, 10]),
+];
+const SPOTS2_FROM_NONE: [usize; 4] = [10, 1, 10, 1];
 
-/// The uniforms stand in another order on the screen than in the sheet
-/// (`0x100155ec`, `0x1001561c`): blue, white, green.
-const UNIFORM_SIZE: (u32, u32) = (362, 548);
-const UNIFORMS_AT: [(i32, i32); 3] = [(220, 52), (20, 52), (420, 52)];
-/// Left and right of each uniform, and from none (`0x10015650`,
-/// `0x10015660`).
+/// How each game draws its maps.
+struct MapLayout {
+    maps: &'static [PlaceMap],
+    spots: &'static [Spots],
+    face_size: (u32, u32),
+    /// The cell of `MAP/FACE.TEXB` for the value of `CHAR_<place>`.
+    face: fn(i32) -> i32,
+    /// The map whose first place shows nobody.
+    faceless: Option<usize>,
+    /// What opening each map plays.
+    opening: fn(usize) -> Option<&'static str>,
+    /// The day, the time and the lit place's name (Summer Radish 2).
+    labels: bool,
+}
+
+/// Ver1.1 (`Map_Open` `0x10001f30`): cell `v` − 2 of 98 × 62, 14 being
+/// cell 7; the night map shows nobody in the first place.
+const MAPS1: MapLayout = MapLayout {
+    maps: &MAPS,
+    spots: &SPOTS,
+    face_size: (98, 62),
+    face: |v| match v {
+        14 => 7,
+        v => v - 2,
+    },
+    faceless: Some(1),
+    opening: |_| None,
+    labels: false,
+};
+
+/// Summer Radish 2: cell `v` − 1 of 90 × 90, from 10 on the last (the
+/// unknown face); the morning map opens with its own sound.
+const MAPS2: MapLayout = MapLayout {
+    maps: &SUMMER_RADISH2_MAPS,
+    spots: &[
+        (SPOTS2_FROM_NONE, SPOTS2),
+        (SPOTS2_FROM_NONE, SPOTS2),
+        (SPOTS2_FROM_NONE, SPOTS2),
+        (SPOTS2_FROM_NONE, SPOTS2),
+    ],
+    face_size: (90, 90),
+    face: |v| if v > 9 { 5 } else { v - 1 },
+    faceless: None,
+    opening: |map| {
+        Some(if map == 0 {
+            "SE/SELMAP/018"
+        } else {
+            "SE/SELMAP/016"
+        })
+    },
+    labels: true,
+};
+
+/// Summer Radish 2's day (`DATE` − 801, of 14) and time of day (the map),
+/// from `MAP/TIME.TEXB`, and the lit place's name, from
+/// `MAP/MAPNAME.TEXB`.
+const DAY: ([u32; 4], (i32, i32)) = ([55, 0, 104, 32], (637, 37));
+const DAYS: i32 = 14;
+const FIRST_DATE: i32 = 801;
+const TIME: ([u32; 4], (i32, i32)) = ([0, 0, 55, 32], (741, 37));
+const NAME: ([u32; 4], (i32, i32)) = ([0, 0, 210, 75], (28, 494));
+
+/// How each game draws its uniform screen.
+#[derive(Debug)]
+struct UniformLayout {
+    /// Each uniform's lit picture is a cell of the sheet, in a row.
+    cell: (u32, u32),
+    at: [(i32, i32); 3],
+    /// Each uniform whole.
+    shown: [&'static str; 3],
+    panel: ([u32; 4], (i32, i32)),
+    /// はい and いいえ, lit.
+    answers: [([u32; 4], (i32, i32)); 2],
+    /// Where `KAKUNIN.CMAP` starts.
+    answers_map_at: (i32, i32),
+    /// The sound of opening, of each uniform, of the question, of はい, of
+    /// leaving a uniform and of いいえ.
+    say_choose: &'static str,
+    say_uniform: [&'static str; 3],
+    say_sure: &'static str,
+    say_yes: &'static str,
+    say_leave: &'static str,
+    say_no: &'static str,
+}
+
+/// Ver1.1 (`0x10004ec0`): the uniforms stand in another order on the
+/// screen than in the sheet (`0x100155ec`, `0x1001561c`): blue, white,
+/// green.
+const UNIFORMS1: UniformLayout = UniformLayout {
+    cell: (362, 548),
+    at: [(220, 52), (20, 52), (420, 52)],
+    shown: [
+        "UNIFORM/KAKUNIN_A.CGD",
+        "UNIFORM/KAKUNIN_B.CGD",
+        "UNIFORM/KAKUNIN_C.CGD",
+    ],
+    panel: ([0, 0, 386, 90], (208, 362)),
+    answers: [
+        ([0, 90, 100, 28], (288, 413)),
+        ([100, 90, 100, 28], (414, 413)),
+    ],
+    answers_map_at: (288, 413),
+    say_choose: "systemmsg_0000",
+    say_uniform: ["systemmsg_0004", "systemmsg_0008", "systemmsg_0012"],
+    say_sure: "systemmsg_0016",
+    say_yes: "systemmsg_0020",
+    say_leave: SAY_NO,
+    say_no: SAY_NO,
+};
+
+/// Summer Radish 2 (`Uniform_Open` `0x10003720`): the first uniform in the
+/// middle.
+const UNIFORMS2: UniformLayout = UniformLayout {
+    cell: (375, 600),
+    at: [(208, 0), (0, 0), (425, 0)],
+    shown: [
+        "UNIFORM/deccru.CGD",
+        "UNIFORM/declem.CGD",
+        "UNIFORM/decsuk.CGD",
+    ],
+    panel: ([0, 0, 387, 92], (209, 363)),
+    answers: [
+        ([0, 92, 133, 30], (257, 410)),
+        ([133, 92, 133, 30], (416, 410)),
+    ],
+    answers_map_at: (209, 363),
+    say_choose: "SE/SELUNI/000",
+    say_uniform: ["SE/SELUNI/004", "SE/SELUNI/002", "SE/SELUNI/006"],
+    say_sure: "SE/SELUNI/008",
+    say_yes: "SE/SELUNI/014",
+    say_leave: "SE/SELUNI/010",
+    say_no: SAY_NO,
+};
+
+/// Left and right of each uniform, and from none (Ver1.1 `0x10015650`,
+/// `0x10015660`; Summer Radish 2 `0x100164a0`, `0x100164b0`: the same).
 const UNIFORM_LEFT: [usize; 3] = [1, 2, 0];
 const UNIFORM_RIGHT: [usize; 3] = [2, 0, 1];
 const UNIFORM_FROM_NONE: (usize, usize) = (2, 1);
-
-const PANEL: [u32; 4] = [0, 0, 386, 90];
-const PANEL_AT: (i32, i32) = (208, 362);
-/// はい and いいえ, lit.
-const ANSWERS: [[u32; 4]; 2] = [[0, 90, 100, 28], [100, 90, 100, 28]];
-const ANSWERS_AT: [(i32, i32); 2] = [(288, 413), (414, 413)];
 const YES: usize = 0;
-/// Where `KAKUNIN.CMAP` starts.
-const ANSWERS_MAP_AT: (i32, i32) = (288, 413);
+
+fn map_layout(edition: Edition) -> &'static MapLayout {
+    match edition {
+        Edition::Vacation => &MAPS1,
+        Edition::Two => &MAPS2,
+    }
+}
+
+fn uniform_layout(edition: Edition) -> &'static UniformLayout {
+    match edition {
+        Edition::Vacation => &UNIFORMS1,
+        Edition::Two => &UNIFORMS2,
+    }
+}
 
 /// What the player did, for the game to carry out. Each line is a sound
 /// effect.
@@ -150,6 +304,14 @@ pub struct Screen {
     view: View,
     base: Arc<Sprite>,
     areas: Cmap,
+    /// The place number of each area of a map.
+    places: &'static [u8],
+    /// Where the keys go on a map.
+    spots: Spots,
+    /// Each place's name, under the lights.
+    names: Vec<Piece>,
+    /// Always there, under the lights: the day and the time.
+    labels: Vec<Piece>,
     /// The lit picture of each place.
     lights: Vec<Piece>,
     /// Always there, over the lights.
@@ -163,6 +325,7 @@ pub struct Screen {
 /// What the uniform screen asks with.
 #[derive(Debug, Clone)]
 struct Confirm {
+    layout: &'static UniformLayout,
     pictures: Vec<Arc<Sprite>>,
     areas: Cmap,
     panel: Piece,
@@ -185,40 +348,66 @@ fn piece(sheet: &Sprite, [x, y, w, h]: [u32; 4], at: (i32, i32)) -> Piece {
     (cut(sheet, x, y, w, h), at)
 }
 
+/// Cell `n` of a column of cells the size of `part`'s, if the sheet has it.
+fn cell(sheet: &Sprite, n: i32, ([x, y, w, h], at): ([u32; 4], (i32, i32))) -> Option<Piece> {
+    let top = y + h * u32::try_from(n).ok()?;
+    (top + h <= sheet.height).then(|| piece(sheet, [x, top, w, h], at))
+}
+
 impl Screen {
-    /// `Map_Open` (`0x10001f30`). `who` is the variable `CHAR_<place>` of
-    /// a place number.
+    /// `Map_Open` (Ver1.1 `0x10001f30`, Summer Radish 2 `0x100034b0`), and
+    /// what it plays. `var` reads a variable: `CHAR_<place>` for the faces,
+    /// `DATE` for the day.
     pub fn map(
+        edition: Edition,
         map: i32,
         assets: &mut Assets,
-        who: impl Fn(u8) -> i32,
+        var: impl Fn(&str) -> i32,
         pointer: (i32, i32),
-    ) -> Result<Self, String> {
+    ) -> Result<(Self, Option<&'static str>), String> {
+        let layout = map_layout(edition);
         let n = (usize::try_from(map).ok())
-            .filter(|&n| n < MAPS.len())
+            .filter(|&n| n < layout.maps.len())
             .ok_or_else(|| format!("no map {map}"))?;
-        let (data, spots) = (&MAPS[n], SPOTS[n].1);
+        let (data, spots) = (&layout.maps[n], layout.spots[n].1);
+        let names = edition.places();
         let sheet = picture(assets, data.chips)?;
         let cells = picture(assets, "MAP/FACE.TEXB")?;
+        let (w, h) = layout.face_size;
         // The face of the first place is over all the others.
         let faces = (spots.iter().zip(data.places).enumerate())
             .rev()
-            .filter(|(area, _)| (n, *area) != (NIGHT, 0))
+            .filter(|(area, _)| layout.faceless != Some(n) || *area != 0)
             .filter_map(|(_, (spot, &place))| {
-                let cell = match who(place) {
-                    14 => 7,
-                    v => v - 2,
-                };
-                let (w, h) = FACE_SIZE;
-                (0..FACES)
-                    .contains(&cell)
-                    .then(|| piece(&cells, [0, cell as u32 * h, w, h], spot.face))
+                let v = var(&format!("CHAR_{}", names[usize::from(place)]));
+                cell(&cells, (layout.face)(v), ([0, 0, w, h], spot.face))
             })
             .collect();
+        let (mut labels, mut place_names) = (Vec::new(), Vec::new());
+        if layout.labels {
+            let time = picture(assets, "MAP/TIME.TEXB")?;
+            let day = var("DATE") - FIRST_DATE;
+            labels.extend(
+                (0..DAYS)
+                    .contains(&day)
+                    .then(|| cell(&time, day, DAY))
+                    .flatten(),
+            );
+            labels.extend(cell(&time, n as i32, TIME));
+            let sheet = picture(assets, "MAP/MAPNAME.TEXB")?;
+            place_names = (data.places.iter())
+                .map(|&place| cell(&sheet, place.into(), NAME))
+                .collect::<Option<_>>()
+                .ok_or("MAP/MAPNAME.TEXB: too few names")?;
+        }
         let mut screen = Self {
             view: View::Map(n),
             base: picture(assets, data.picture)?,
             areas: click_map(assets, data.click_map)?,
+            places: data.places,
+            spots: layout.spots[n],
+            names: place_names,
+            labels,
             lights: (spots.iter())
                 .map(|s| piece(&sheet, s.chip, s.at))
                 .collect(),
@@ -228,27 +417,30 @@ impl Screen {
             pointer,
         };
         screen.lit = screen.at(pointer);
-        Ok(screen)
+        Ok((screen, (layout.opening)(n)))
     }
 
-    /// The uniform screen (`0x10004ec0`), with the first one lit wherever
-    /// the mouse is, and what it says.
+    /// The uniform screen (Ver1.1 `0x10004ec0`, Summer Radish 2
+    /// `0x10003720`), with the first one lit wherever the mouse is, and
+    /// what it says.
     pub fn uniforms(
+        edition: Edition,
         assets: &mut Assets,
         pointer: (i32, i32),
     ) -> Result<(Self, &'static str), String> {
+        let layout = uniform_layout(edition);
         let sheet = picture(assets, "UNIFORM/UNICHOICE.TEXB")?;
         let answers = picture(assets, "UNIFORM/KAKUNIN.TEXB")?;
-        let (w, h) = UNIFORM_SIZE;
+        let (w, h) = layout.cell;
         let confirm = Confirm {
-            pictures: ["A", "B", "C"]
-                .iter()
-                .map(|c| picture(assets, &format!("UNIFORM/KAKUNIN_{c}.CGD")))
+            layout,
+            pictures: (layout.shown.iter())
+                .map(|name| picture(assets, name))
                 .collect::<Result<_, _>>()?,
             areas: click_map(assets, "UNIFORM/KAKUNIN.CMAP")?,
-            panel: piece(&answers, PANEL, PANEL_AT),
-            answers: (ANSWERS.iter().zip(ANSWERS_AT))
-                .map(|(&part, at)| piece(&answers, part, at))
+            panel: piece(&answers, layout.panel.0, layout.panel.1),
+            answers: (layout.answers.iter())
+                .map(|&(part, at)| piece(&answers, part, at))
                 .collect(),
             pointer,
         };
@@ -256,7 +448,11 @@ impl Screen {
             view: View::Uniforms,
             base: picture(assets, "UNIFORM/UNICHOICE.CGD")?,
             areas: click_map(assets, "UNIFORM/UNICHOICE.CMAP")?,
-            lights: (UNIFORMS_AT.iter().zip(0..))
+            places: &[],
+            spots: ([0; 4], &[]),
+            names: Vec::new(),
+            labels: Vec::new(),
+            lights: (layout.at.iter().zip(0..))
                 .map(|(&at, i)| piece(&sheet, [i * w, 0, w, h], at))
                 .collect(),
             faces: Vec::new(),
@@ -264,7 +460,7 @@ impl Screen {
             lit: Some(0),
             pointer,
         };
-        Ok((screen, SAY_CHOOSE))
+        Ok((screen, layout.say_choose))
     }
 
     /// The place at `point`.
@@ -272,7 +468,7 @@ impl Screen {
         let (area, count) = match (self.view, &self.confirm) {
             (View::Shown(_), _) => return None,
             (View::Sure(_), Some(c)) => {
-                let (left, top) = ANSWERS_MAP_AT;
+                let (left, top) = c.layout.answers_map_at;
                 (c.areas.region_at(x - left, y - top), c.answers.len())
             }
             _ => (self.areas.region_at(x, y), self.lights.len()),
@@ -299,8 +495,8 @@ impl Screen {
         };
         let sideways = side >= 2;
         self.lit = match self.view {
-            View::Map(n) => {
-                let (none, spots) = SPOTS[n];
+            View::Map(_) => {
+                let (none, spots) = self.spots;
                 Some(self.lit.map_or(none, |lit| spots[lit].keys)[side])
             }
             View::Uniforms if sideways => Some(match (self.lit, key == Key::Left) {
@@ -337,17 +533,17 @@ impl Screen {
             return self.ask(point);
         }
         let lit = self.lit?;
-        match self.view {
-            View::Map(n) => Some(Cue::Answer(None, MAPS[n].places[lit].into())),
-            View::Uniforms => {
-                if let Some(c) = &mut self.confirm {
-                    c.pointer = self.pointer;
-                }
+        match (self.view, &mut self.confirm) {
+            (View::Map(_), _) => Some(Cue::Answer(None, self.places[lit].into())),
+            (View::Uniforms, Some(c)) => {
+                c.pointer = self.pointer;
                 self.view = View::Shown(lit);
                 self.lit = None;
-                Some(Cue::Turn(SAY_UNIFORM[lit]))
+                Some(Cue::Turn(c.layout.say_uniform[lit]))
             }
-            View::Sure(n) if lit == YES => Some(Cue::Answer(Some(SAY_YES), n as i32)),
+            (View::Sure(n), Some(c)) if lit == YES => {
+                Some(Cue::Answer(Some(c.layout.say_yes), n as i32))
+            }
             _ => self.back(),
         }
     }
@@ -363,26 +559,29 @@ impl Screen {
     }
 
     fn ask(&mut self, point: (i32, i32)) -> Option<Cue> {
-        let View::Shown(n) = self.view else {
+        let (View::Shown(n), Some(c)) = (self.view, &self.confirm) else {
             return None;
         };
+        let line = c.layout.say_sure;
         self.view = View::Sure(n);
         self.pointer = point;
         self.lit = self.at(point);
-        Some(Cue::Say(SAY_SURE))
+        Some(Cue::Say(line))
     }
 
     /// Back to the uniforms as they were left.
     fn back(&mut self) -> Option<Cue> {
-        let (View::Shown(n) | View::Sure(n)) = self.view else {
+        let (View::Shown(n) | View::Sure(n), Some(c)) = (self.view, &self.confirm) else {
             return None;
+        };
+        let line = match self.view {
+            View::Shown(_) => c.layout.say_leave,
+            _ => c.layout.say_no,
         };
         self.view = View::Uniforms;
         self.lit = Some(n);
-        if let Some(c) = &self.confirm {
-            self.pointer = c.pointer;
-        }
-        Some(Cue::Turn(SAY_NO))
+        self.pointer = c.pointer;
+        Some(Cue::Turn(line))
     }
 
     pub fn draw(&self, canvas: &mut Canvas) {
@@ -394,13 +593,17 @@ impl Screen {
             }
             &c.pictures[n]
         } else {
+            // Back to front: the lit place's name, the day and time, the
+            // light and the faces.
+            pieces.extend(self.lit.and_then(|lit| self.names.get(lit)));
+            pieces.extend(self.labels.iter().rev());
             pieces.extend(self.lit.map(|lit| &self.lights[lit]));
             pieces.extend(&self.faces);
             &self.base
         };
         canvas.draw(base, 0, 0, 255);
         for (sprite, (x, y)) in pieces {
-            canvas.draw(sprite, *x, *y, 255);
+            canvas.draw_7bit(sprite, *x, *y);
         }
     }
 
@@ -452,7 +655,7 @@ impl Screen {
             .filter_map(|lit| {
                 let i = (self.areas.ids.iter()).position(|&id| usize::from(id) == lit + 1)?;
                 let n = match self.view {
-                    View::Map(n) => MAPS[n].places[lit].into(),
+                    View::Map(_) => self.places[lit].into(),
                     _ => lit as i32,
                 };
                 Some((n, ((i % width) as i32, (i / width) as i32)))

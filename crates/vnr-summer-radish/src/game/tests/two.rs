@@ -1,6 +1,7 @@
 //! サマーラディッシュ２ (`SUMMER_RADISH2_GAME_DIR`).
 
 use overflow_mainsystem::PackGroup;
+use overflow_mainsystem::xml_script::SUMMER_RADISH2_PLACES;
 
 use super::*;
 
@@ -165,6 +166,11 @@ fn auto_goes_on_and_skip_stops_at_new_text() {
     p.game.set_auto(false);
 
     p.game.start(Start::NewGame).unwrap();
+    // The uniforms first: skipping does not pass a screen.
+    while p.game.mode != Mode::Screen {
+        p.step(&[]);
+    }
+    take(&mut p.game, 0);
     p.step(&[InputEvent::KeyDown(Key::Control)]);
     for _ in 0..600 {
         p.step(&[]);
@@ -300,4 +306,380 @@ fn choices_stand_where_the_original_puts_them() {
         .unwrap();
     let middle = right + 1 - left - 30 - 35;
     assert_eq!(left, (800 - middle) / 2 - 30);
+}
+
+/// The warning, the logo and the title's one page: the extras wait for
+/// `clear`; つづきから for a save.
+#[test]
+fn the_title_starts_a_game2() {
+    let Some(mut game) = open2() else { return };
+    no_original_saves(&mut game);
+    game.start(Start::OriginalTitle).unwrap();
+    let mut p = Player::new(game);
+    let mut seen = BTreeSet::new();
+    while p.game.mode != Mode::Title {
+        p.step(&[]);
+        if let Some(Base::Event(path)) = &p.game.shown.base {
+            seen.insert(path.clone());
+        }
+        assert!(p.number < 60 * 60, "{:?}", p.game.mode);
+    }
+    println!("{seen:?} after {} frames", p.number);
+    p.title();
+    p.shot("sr2_title");
+    assert_eq!(
+        p.game.music.as_ref().unwrap().name,
+        "SummerRadish2_Full_Cho"
+    );
+    println!("{:?}", p.places());
+
+    let Some(mut game) = open2() else { return };
+    no_original_saves(&mut game);
+    game.started = true;
+    (game.vm.globals.variables).insert("clear".into(), Value::Int(1));
+    game.start(Start::OriginalTitle).unwrap();
+    let mut p = Player::new(game);
+    p.title();
+    p.shot("sr2_title_clear");
+    println!("{:?}", p.places());
+}
+
+/// The interface's first scene is `opening.mpg`.
+#[test]
+fn the_opening_movie_is_a_scene2() {
+    let Some(mut game) = open2() else { return };
+    game.start(Start::Scene(MOVIE_SCENE.into())).unwrap();
+    let mut p = Player::new(game);
+    for _ in 0..60 * 8 {
+        p.step(&[]);
+    }
+    assert_eq!(p.game.mode, Mode::Movie);
+    assert!(p.mixer.is_playing(CHANNEL_MOVIE));
+    p.shot("sr2_movie");
+}
+
+/// A new game opens on the uniforms, the first in the middle; each is
+/// shown whole with its own sound, and はい takes it.
+#[test]
+fn the_uniform_is_chosen2() {
+    let Some(mut game) = open2() else { return };
+    game.start(Start::NewGame).unwrap();
+    let mut p = Player::new(game);
+    for _ in 0..60 * 10 {
+        p.step(&[]);
+        if p.game.mode == Mode::Screen {
+            break;
+        }
+    }
+    assert_eq!(p.game.mode, Mode::Screen);
+    assert!(p.mixer.is_playing(CHANNEL_SOUND));
+    p.faded();
+    assert_eq!(p.lit(), Some(0));
+    p.shot("sr2_uniform");
+    let screen = p.game.screen.clone().unwrap();
+    println!("{:?}", screen.answers());
+    let order: Vec<_> = (0..3)
+        .map(|_| {
+            p.key(Key::Right);
+            p.lit()
+        })
+        .collect();
+    assert_eq!(order, [Some(2), Some(1), Some(0)]);
+    p.key(Key::Enter);
+    p.faded();
+    p.shot("sr2_uniform_shown");
+    p.key(Key::Enter);
+    p.step(&[InputEvent::MouseMove { x: 300, y: 425 }]);
+    assert_eq!(p.lit(), Some(0), "はい");
+    p.shot("sr2_uniform_sure");
+    p.step(&[InputEvent::MouseMove { x: 480, y: 425 }]);
+    assert_eq!(p.lit(), Some(1), "いいえ");
+    p.click_at(480, 425);
+    p.faded();
+    assert_eq!(p.lit(), Some(0), "back at the same uniform");
+
+    p.key(Key::Left);
+    p.key(Key::Enter);
+    p.faded();
+    p.key(Key::Enter);
+    assert_eq!(p.lit(), Some(1), "the mouse is on いいえ");
+    p.key(Key::Left);
+    assert_eq!(p.lit(), Some(0));
+    p.key(Key::Enter);
+    p.faded();
+    assert!(p.game.screen.is_none());
+    assert_eq!(p.game.vm.local_int("制服番号"), 25);
+    assert_eq!(p.game.vm.local_int("EV制服"), 25);
+}
+
+/// The four maps: the day, the time, every place by mouse and keys, the
+/// faces of who is there and the lit place's name.
+#[test]
+fn the_maps_take_the_player_to_every_place2() {
+    let Some(mut game) = open2() else { return };
+    game.mode = Mode::Running;
+    let mut p = Player::new(game);
+    p.game.mixer = Some(p.mixer.clone());
+    let who = [1, 2, 0, 3, 4, 5, 10, 0, 1, 2, 3];
+    for (name, v) in SUMMER_RADISH2_PLACES.iter().zip(who) {
+        p.game.vm.set_local(&format!("CHAR_{name}"), Value::Int(v));
+    }
+    p.game.vm.set_local("DATE", Value::Int(805));
+    for map in 0..4 {
+        p.game.pointer = (0, 0);
+        p.game.open_screen(Some(map));
+        p.step(&[]);
+        assert!(p.mixer.is_playing(CHANNEL_SOUND));
+        p.faded();
+        let screen = p.game.screen.clone().unwrap();
+        assert!(screen.is_map() && screen.lit().is_none());
+        assert_eq!(screen.faces(), 9);
+        p.shot(&format!("sr2_map{map}"));
+        let answers = screen.answers();
+        assert_eq!(
+            answers.iter().map(|a| a.0).collect::<Vec<_>>(),
+            (0..11).collect::<Vec<_>>()
+        );
+        // The first area also takes the shop's corner under the second's
+        // light, which its own light does not cover; the back of the shop
+        // reaches the last column, its light the one before.
+        for (area, light) in screen.boxes().into_iter().skip(1) {
+            assert!(
+                light[0] <= area[0]
+                    && light[1] <= area[1]
+                    && light[2] >= area[2].min(stage::WIDTH as i32 - 2)
+                    && light[3] >= area[3],
+                "map {map}: {area:?} in {light:?}"
+            );
+        }
+        let sides = [Key::Up, Key::Down, Key::Left, Key::Right];
+        let mut reached = BTreeSet::new();
+        let mut from: Vec<Screen> = vec![screen.clone()];
+        while let Some(screen) = from.pop() {
+            for side in sides {
+                let mut next = screen.clone();
+                next.key(side);
+                if reached.insert(next.lit().unwrap()) {
+                    from.push(next);
+                }
+            }
+        }
+        assert_eq!(reached.len(), 11, "map {map}: {reached:?}");
+        for (i, &(place, (x, y))) in answers.iter().enumerate() {
+            if i > 0 {
+                p.game.pointer = (0, 0);
+                p.game.open_screen(Some(map));
+                p.faded();
+            }
+            p.step(&[InputEvent::MouseMove { x, y }]);
+            assert!(p.lit().is_some());
+            if map == 1 && i == 2 {
+                p.shot("sr2_map1_lit");
+            }
+            p.click_at(x, y);
+            assert_eq!(p.game.result, Some(place));
+            p.game.result = None;
+            p.faded();
+        }
+    }
+}
+
+fn open_extra2(name: &str, flags: &[&str]) -> Option<Player> {
+    let mut game = open2()?;
+    game.started = true;
+    for flag in flags.iter().chain(&["clear"]) {
+        (game.vm.globals.variables).insert(flag.to_string(), Value::Int(1));
+    }
+    game.start(Start::OriginalTitle).unwrap();
+    let mut p = Player::new(game);
+    p.title();
+    p.game.pick_title(Pick::Name(name.into()));
+    for _ in 0..35 {
+        p.step(&[]);
+    }
+    assert_eq!(p.game.mode, Mode::Extras);
+    p.faded();
+    Some(p)
+}
+
+/// The CG mode: three pages of twelve, the seen pictures one after the
+/// other; the entries that name a picture twice have one.
+#[test]
+fn the_cg_mode_shows_what_was_seen2() {
+    let flags = ["CG0001", "CG0014", "CG0031", "CG0034"];
+    let Some(mut p) = open_extra2("_CG", &flags) else {
+        return;
+    };
+    p.shot("sr2_cg_mode");
+    assert_eq!(p.extras().chips(), 15);
+    let shots = extras::graphics(&p.game.files.cg, &p.game.vm);
+    assert_eq!(shots.len(), 36);
+    assert_eq!(shots[13].len(), 1);
+    assert_eq!(shots[15].len(), 1);
+    assert!(shots.iter().flatten().all(|s| !s.name.is_empty()));
+    let seen: Vec<_> = (shots.iter().flatten())
+        .filter(|s| s.seen)
+        .map(|s| s.name.as_str())
+        .collect();
+    println!("{seen:?}");
+    p.click_chip(0);
+    assert!(p.extras().viewing());
+    p.faded();
+    p.shot("sr2_cg_view");
+    p.click();
+    assert!(!p.extras().viewing());
+    p.faded();
+    // The second page: 13 has one picture, 15 one.
+    p.click_chip(13);
+    p.shot("sr2_cg_mode_2");
+    p.click_chip(1);
+    assert!(p.extras().viewing());
+    p.faded();
+    p.click();
+    assert!(!p.extras().viewing());
+    p.faded();
+    p.leave_extras(14);
+}
+
+/// The sound mode plays its fifteen tracks, each with a title.
+#[test]
+fn the_sound_mode_plays_every_track2() {
+    let Some(mut p) = open_extra2("_SOUND", &[]) else {
+        return;
+    };
+    let name = |p: &Player| p.game.music.as_ref().map(|t| t.name.clone());
+    assert_eq!(name(&p), None, "it opens in silence");
+    let tunes = extras::tunes(&p.game.files.sound, &p.game.vm);
+    assert_eq!(tunes.len(), 15);
+    p.click_chip(3);
+    assert_eq!(name(&p).as_deref(), Some("M4"));
+    p.click_chip(18);
+    assert_eq!(name(&p).as_deref(), Some("M5"));
+    p.click_chip(16);
+    assert_eq!(name(&p), None);
+    p.leave_extras(19);
+    assert_eq!(name(&p).as_deref(), Some("SummerRadish2_Full_Cho"));
+}
+
+/// A scene picked in the replay mode comes back to it.
+#[test]
+fn the_replay_mode_comes_back_after_a_scene2() {
+    let Some(mut p) = open_extra2("_REPLAY", &["rep000", "rep013"]) else {
+        return;
+    };
+    p.shot("sr2_replay_mode");
+    assert_eq!(p.extras().chips(), 15);
+    // `START` ands the replay flags, unset ones as 0.
+    let base = p.game.vm.globals.variables.get("baseOMAKE").cloned();
+    assert_eq!(base, Some(Value::Int(0)));
+    // The script's name for the replay mode's own `M10`.
+    assert_eq!(p.game.music.as_ref().unwrap().name, "m10");
+    p.click_chip(1);
+    assert!(p.game.wipe.is_none(), "a locked one");
+    // Entry 13, the second of the second page.
+    p.click_chip(13);
+    p.click_chip(1);
+    p.message();
+    assert!(p.game.extras.is_none());
+    p.shot("sr2_replay_scene");
+    let messages = skip_until(&mut p.game, 1, |g| g.mode == Mode::Extras);
+    assert!(messages > 0);
+    p.number = p.game.frame + 1;
+    p.faded();
+    let music = p.game.music.as_ref().unwrap().name.clone();
+    assert!(music.eq_ignore_ascii_case("M10"), "{music}");
+    assert_eq!(p.extras().lit(), Some(1));
+    p.leave_extras(14);
+}
+
+/// The credits are eight pictures over `m15`, and end the game.
+#[test]
+fn the_staff_roll_plays2() {
+    let Some(mut game) = open2() else { return };
+    game.reset();
+    game.vm.start("ending").unwrap();
+    let mut pictures = Vec::new();
+    let start = game.frame;
+    while game.mode != Mode::Ended {
+        game.frame += 1;
+        if let Some(Base::Event(path)) = &game.stage.base
+            && pictures.last() != Some(path)
+        {
+            assert!(!game.window_shown);
+            assert_eq!(game.music.as_ref().unwrap().name, "m15");
+            pictures.push(path.clone());
+        }
+        game.tick();
+        game.run();
+        assert!(game.frame - start < 60 * 60 * 5, "it does not end");
+    }
+    assert_eq!(game.event.take(), Some(SessionEvent::ToMenu));
+    assert_eq!(
+        pictures,
+        (1..=8)
+            .map(|n| format!("GRAPHIC/ENDING/{n}.CGD"))
+            .collect::<Vec<_>>()
+    );
+    let seconds = (game.frame - start) / u64::from(FPS);
+    println!("{seconds} s");
+    assert!(seconds >= 70, "{seconds} s");
+}
+
+/// The interface's list has every scene, each with a picture, and plays
+/// each to its end.
+#[test]
+fn every_scene_plays_to_its_end2() {
+    let Some(mut game) = open2() else { return };
+    let mut scenes = game.scenes();
+    assert_eq!(scenes.remove(0).id, MOVIE_SCENE);
+    assert_eq!(scenes.len(), 17);
+    let mut pictures = BTreeSet::new();
+    for (i, scene) in scenes.iter().enumerate() {
+        assert!(!scene.group.is_empty() && !scene.title.is_empty());
+        let picture = extras::scene_picture(&scene.id, &game.files.cg, &game.vm).unwrap();
+        assert!(pictures.insert(picture), "{}", scene.id);
+        let thumbnail = game.scene_thumbnail(i + 1).unwrap();
+        assert_eq!(
+            (thumbnail.width, thumbnail.height),
+            (stage::WIDTH, stage::HEIGHT)
+        );
+    }
+    for scene in scenes {
+        for seed in 0..2 {
+            game.start(Start::Scene(scene.id.clone())).unwrap();
+            let messages = skip_until(&mut game, seed, |g| g.mode == Mode::Ended);
+            assert!(messages > 0, "{}", scene.id);
+            assert_eq!(game.event.take(), Some(SessionEvent::ToMenu));
+        }
+    }
+}
+
+/// The gallery has every picture of the CG mode, of the size of the
+/// screen, and the music room every track with its title.
+#[test]
+fn the_gallery_and_the_music_are_complete2() {
+    let Some(mut game) = open2() else { return };
+    let gallery = game.gallery();
+    assert_eq!(gallery.len(), 36);
+    let shots = extras::graphics(&game.files.cg, &game.vm);
+    let count = shots.iter().flatten().count();
+    println!("{count} pictures");
+    for (i, shots) in shots.iter().enumerate() {
+        for v in 0..shots.len() {
+            let p = game.gallery_picture(i, v).unwrap();
+            assert!(
+                p.width >= stage::WIDTH && p.height == stage::HEIGHT,
+                "{i} {v}"
+            );
+        }
+        let small = game.gallery_thumbnail(i).unwrap();
+        assert_eq!((small.width, small.height), (150, 113));
+    }
+    let tracks = game.tracks();
+    assert_eq!(tracks.len(), 15);
+    assert_eq!(tracks[0].title, "Sunshine");
+    assert_eq!(tracks[14].title, "Memories");
+    for i in 0..15 {
+        assert!(game.track(i).is_some(), "{i}");
+    }
 }

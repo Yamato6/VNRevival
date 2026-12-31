@@ -122,6 +122,14 @@ fn operators_follow_the_types() {
         // Text is not a truth value.
         (Operator::And, text("1"), int(1), b(false)),
         (Operator::Or, NIL, int(1), b(true)),
+        // Unset flags count as 0; only an `INT` on the left combines.
+        (Operator::BitAnd, int(-1), NIL, int(0)),
+        (Operator::BitAnd, NIL, int(6), int(0)),
+        (Operator::BitAnd, int(6), text("3"), int(2)),
+        (Operator::BitOr, int(4), int(1), int(5)),
+        (Operator::BitXor, int(6), int(3), int(5)),
+        (Operator::BitAnd, b(true), int(1), NIL),
+        (Operator::BitOr, text("1"), int(1), NIL),
     ] {
         let shown = format!("{left:?} {op:?} {right:?}");
         assert_eq!(binary(op, left, right), Some(want), "{shown}");

@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use overflow_mainsystem::Pack;
-use overflow_mainsystem::xml_script::{Node, Operator, ResourceView, ValueKind, XmlScript};
+use overflow_mainsystem::xml_script::{Node, Operator, PLACES, ResourceView, ValueKind, XmlScript};
 use vnr_core::app::SAMPLES_PER_FRAME;
 use vnr_core::{FontChoice, FontFamily, find_ci};
 use vnr_mainsystem::assets::pack_dir;
@@ -1186,20 +1186,24 @@ fn the_maps_take_the_player_to_every_place() {
 #[test]
 fn maps_show_who_is_there() {
     let Some(mut game) = open() else { return };
-    let mut faces =
-        |map, who: i32| (Screen::map(map, &mut game.assets, |_| who, (0, 0)).unwrap()).faces();
+    let ed = Edition::Vacation;
+    let mut faces = |map, who: i32| {
+        let screen = Screen::map(ed, map, &mut game.assets, |_| who, (0, 0)).unwrap();
+        assert_eq!(screen.1, None);
+        screen.0.faces()
+    };
     assert_eq!([0, 1, 9, 10, 14].map(|who| faces(0, who)), [0, 0, 5, 0, 5]);
     assert_eq!([faces(1, 3), faces(2, 3)], [9, 5]);
-    assert!(Screen::map(3, &mut game.assets, |_| 0, (0, 0)).is_err());
+    assert!(Screen::map(ed, 3, &mut game.assets, |_| 0, (0, 0)).is_err());
 
     // Where two faces meet, the one of the first place is on top: the name
     // under 神楽 is whole over the twins, as in the original.
-    let who = |place| match PLACES[usize::from(place)] {
-        "ロビー" => 3,
-        "神楽" => 7,
+    let who = |name: &str| match name {
+        "CHAR_ロビー" => 3,
+        "CHAR_神楽" => 7,
         _ => 0,
     };
-    let screen = Screen::map(1, &mut game.assets, who, (0, 0)).unwrap();
+    let screen = Screen::map(ed, 1, &mut game.assets, who, (0, 0)).unwrap().0;
     let mut canvas = Canvas::new(stage::WIDTH, stage::HEIGHT);
     screen.draw(&mut canvas);
     let label = canvas.pixel(490, 427);

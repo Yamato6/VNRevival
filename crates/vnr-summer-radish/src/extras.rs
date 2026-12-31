@@ -18,6 +18,7 @@ use overflow_mainsystem::ini::Profile;
 use vnr_core::{Canvas, Color, Key, Sprite};
 use vnr_mainsystem::message::cut;
 
+use crate::Edition;
 use crate::assets::{Assets, Kind, picture_path};
 use crate::title::Area;
 use crate::vm::{Machine, Picture};
@@ -63,6 +64,12 @@ pub fn graphics(ini: &Profile, vm: &Machine) -> Vec<Vec<Shot>> {
             let text = |key: String| ini.get(&section, &key).unwrap_or_default();
             let mut shots = Vec::new();
             for n in 0..ini.int(&section, "COUNT", 0) {
+                // Summer Radish 2's entries 13 and 15 name their first
+                // picture twice and their second never: it has no flag
+                // either, so it is never seen, and the viewer passes it.
+                if text(format!("CG{n:03}")).is_empty() {
+                    continue;
+                }
                 let seen = vm.is_set(text(format!("FLAG{n:03}")));
                 let fixed = (text(format!("FIXFLAG{n:03}")).split(','))
                     .fold(0, |all, name| all | vm.prefixed_int(name.trim()));
@@ -117,7 +124,27 @@ pub fn tunes(ini: &Profile, vm: &Machine) -> Vec<Tune> {
 }
 
 /// The title of a track, as written in the sound mode.
-pub fn tune_title(name: &str) -> &str {
+pub fn tune_title(edition: Edition, name: &str) -> &str {
+    if edition == Edition::Two {
+        return match name {
+            "M1" => "Sunshine",
+            "M2" => "Pop&Pop",
+            "M3" => "Seeker",
+            "M4" => "Sister Principal",
+            "M5" => "Cordial Smile",
+            "M6" => "Firecracker",
+            "M7" => "Calm Air",
+            "M8" => "Lonely Cloud",
+            "M9" => "Eyes to Eyes",
+            "M10" => "One Sided Love",
+            "M11" => "Stabbing",
+            "M12" => "Confession",
+            "M13" => "Your Warmth",
+            "M14" => "Dissoluteness",
+            "M15" => "Memories",
+            _ => name,
+        };
+    }
     match name {
         "01メインテーマ" => "Beach's Wind",
         "03神楽のテーマ" => "Mother",
@@ -176,21 +203,49 @@ const SCENES: &[(&str, &str, &str, &str)] = &[
     ("HREP_NTH2", "夏日", "SCENE 2", "EV_NA3"),
 ];
 
+/// Summer Radish 2's: its buttons show a picture, but have no words. The
+/// picture is one of the CG mode the scene shows, in the first uniform
+/// (`rep013` starts on `ev14a`, which the CG mode never shows).
+const SCENES2: &[(&str, &str, &str, &str)] = &[
+    ("rep000", "りでる", "SCENE 1", "ev18x"),
+    ("rep001", "りでる", "SCENE 2", "ev19ax"),
+    ("rep003", "りでる", "SCENE 3", "ev22x"),
+    ("rep004", "りでる", "SCENE 4", "ev23ax"),
+    ("rep005", "りでる", "SCENE 5", "ev24ax"),
+    ("rep006", "りでる", "SCENE 6", "ev25x"),
+    ("rep007", "りでる", "SCENE 7", "ev26ax"),
+    ("rep008", "りでる", "SCENE 8", "ev27ax"),
+    ("rep009", "りでる", "SCENE 9", "ev28ax"),
+    ("rep010", "りでる", "SCENE 10", "ev33x"),
+    ("rep010b", "りでる", "SCENE 11", "ev33y"),
+    ("rep011", "りん", "SCENE 1", "ev29ax"),
+    ("rep012", "りん", "SCENE 2", "ev31a"),
+    ("rep013", "さゆら", "SCENE 1", "ev14b"),
+    ("rep014", "理香", "SCENE 1", "ev02a"),
+    ("rep015", "理香", "SCENE 2", "ev03a"),
+    ("rep016", "理香", "SCENE 3", "ev04a"),
+];
+
 fn scene(
+    edition: Edition,
     script: &str,
 ) -> Option<&'static (&'static str, &'static str, &'static str, &'static str)> {
-    SCENES.iter().find(|s| s.0 == script)
+    let scenes = match edition {
+        Edition::Vacation => SCENES,
+        Edition::Two => SCENES2,
+    };
+    scenes.iter().find(|s| s.0 == script)
 }
 
 /// Whose scene a script of the replay mode is, and its number.
-pub fn scene_title(script: &str) -> (&'static str, &'static str) {
-    scene(script).map_or(("", ""), |s| (s.1, s.2))
+pub fn scene_title(edition: Edition, script: &str) -> (&'static str, &'static str) {
+    scene(edition, script).map_or(("", ""), |s| (s.1, s.2))
 }
 
 /// The picture that stands for a scene of the replay mode, with the hair
 /// and uniform the CG mode shows it with.
 pub fn scene_picture(script: &str, cg: &Profile, vm: &Machine) -> Option<String> {
-    let name = scene(script)?.3;
+    let name = scene(vm.edition(), script)?.3;
     (graphics(cg, vm).into_iter().flatten())
         .find(|shot| shot.name == name)
         .map(|shot| shot.path)

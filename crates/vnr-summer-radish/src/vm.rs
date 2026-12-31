@@ -1366,6 +1366,17 @@ fn binary(op: Operator, left: Value, right: Value) -> Option<Value> {
             (Value::Int(l), Some(r)) => Value::Int(l.wrapping_sub(r)),
             _ => NIL,
         },
+        // `0x10009a40`, `0x10009be0`, `0x10009d80`: an `INT` on the left
+        // and a right side that reads as one (Summer Radish 2's `START`
+        // ands the replay flags into `baseOMAKE`).
+        O::BitAnd | O::BitOr | O::BitXor => match (left, int(&right)) {
+            (Value::Int(l), Some(r)) => Value::Int(match op {
+                O::BitAnd => l & r,
+                O::BitOr => l | r,
+                _ => l ^ r,
+            }),
+            _ => NIL,
+        },
         O::And => bool_(truthy(&left) & truthy(&right)),
         O::Or => bool_(truthy(&left) | truthy(&right)),
         O::Eq | O::Ne | O::Lt | O::Le | O::Gt | O::Ge => {

@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use overflow_mainsystem::text::Translation;
 use overflow_mainsystem::xml_save::{Record, Value, slots};
-use overflow_mainsystem::xml_script::{BGM_FADE_MS, BYTE_PICTURES, PLACES, PLAYER_NAME_BASE};
+use overflow_mainsystem::xml_script::{BGM_FADE_MS, BYTE_PICTURES, PLAYER_NAME_BASE};
 use serde::Deserialize;
 use vnr_core::mods::{self, ModEntry};
 use vnr_core::mpeg::Movie;
@@ -85,8 +85,6 @@ const QUIT_RESTART: i32 = 1;
 /// Input does not end the movie before this (`0x10004fa0` of
 /// `Graphic.sdll`, `0x10001820` of `Movie.mod`).
 const MOVIE_HELD_MS: u64 = 1000;
-/// The opening movie, which `proro` plays.
-const OPENING_MOVIE: &str = "summer_op.mpg";
 /// The id of the opening movie in the interface's scene list, which has it
 /// first, as for the other games; the original's replay mode does not.
 pub const MOVIE_SCENE: &str = "OPENING";
@@ -527,8 +525,9 @@ impl Game {
             self.original = false;
             self.booting = false;
             self.reset();
-            if !self.play_movie(OPENING_MOVIE) {
-                return Err(format!("cannot play {OPENING_MOVIE}"));
+            let movie = self.vm.edition().opening_movie();
+            if !self.play_movie(movie) {
+                return Err(format!("cannot play {movie}"));
             }
             self.movie_scene = true;
             return Ok(());
@@ -939,15 +938,14 @@ impl Game {
 
     /// `MAPSELECT` and `UNISELECT`: the screen comes out of black.
     fn open_screen(&mut self, map: Option<i32>) {
+        let (vm, edition) = (&self.vm, self.vm.edition());
         let opened = match map {
             Some(map) => {
-                let vm = &self.vm;
-                let who = |place| vm.local_int(&format!("CHAR_{}", PLACES[usize::from(place)]));
-                Screen::map(map, &mut self.assets, who, self.pointer).map(|s| (s, None))
+                let var = |name: &str| vm.local_int(name);
+                Screen::map(edition, map, &mut self.assets, var, self.pointer)
             }
-            None => {
-                (Screen::uniforms(&mut self.assets, self.pointer)).map(|(s, line)| (s, Some(line)))
-            }
+            None => (Screen::uniforms(edition, &mut self.assets, self.pointer))
+                .map(|(s, line)| (s, Some(line))),
         };
         match opened {
             Ok((screen, line)) => {
@@ -2231,7 +2229,7 @@ impl Session for Game {
         let heard = self.vm.is_set(CLEAR);
         (extras::tunes(&self.files.sound, &self.vm).iter())
             .map(|t| MusicTrack {
-                title: extras::tune_title(&t.name).to_string(),
+                title: extras::tune_title(self.vm.edition(), &t.name).to_string(),
                 heard,
             })
             .collect()
@@ -2250,9 +2248,10 @@ impl Session for Game {
             group: "オープニング".into(),
             unlocked: true,
         };
+        let edition = self.vm.edition();
         let scenes =
             (extras::scenes(&self.files.replay, &self.vm).into_iter()).map(|(id, unlocked)| {
-                let (group, title) = extras::scene_title(&id);
+                let (group, title) = extras::scene_title(edition, &id);
                 ReplayScene {
                     title: title.to_string(),
                     group: group.to_string(),
