@@ -1,6 +1,8 @@
 use super::*;
 use overflow_mainsystem::graphic::Cmap;
-use overflow_mainsystem::xml_script::{MAPS, SIGNATURES};
+use overflow_mainsystem::xml_script::{
+    MAPS, PlaceMap, SIGNATURES, SUMMER_RADISH2_MAPS, SUMMER_RADISH2_SIGNATURES,
+};
 
 fn library(files: &[(&str, &str)]) -> Arc<Library> {
     let mut library = Library::default();
@@ -12,9 +14,17 @@ fn library(files: &[(&str, &str)]) -> Arc<Library> {
 }
 
 fn machine(files: &[(&str, &str)]) -> Machine {
-    let mut vm = Machine::new(library(files));
+    machine_of(Edition::Vacation, files)
+}
+
+fn machine_of(edition: Edition, files: &[(&str, &str)]) -> Machine {
+    let mut vm = Machine::new(library(files), edition);
     vm.start(files[0].0).unwrap();
     vm
+}
+
+fn call(name: &str, args: &[String]) -> String {
+    format!("<FUNCTION name=\"{name}\">{}</FUNCTION>", args.concat())
 }
 
 fn local(name: &str) -> String {
@@ -244,6 +254,138 @@ fn top_lady_takes_the_first_of_a_tie() {
     assert_eq!(vm.local_int("FLAG020"), 5);
 }
 
+#[test]
+fn wait_time_takes_a_number_written_as_text() {
+    let body = call("WAITTIME", &[value("STR", "2000")]);
+    let mut vm = machine(&[("a", &block("A", &[body]))]);
+    let wait = Request::WaitTime { ms: 2000, flags: 0 };
+    assert_eq!(vm.run(100), Stop::Request(wait));
+}
+
+/// `arbeit.XML` of Summer Radish 2 has a statement between two blocks.
+#[test]
+fn statements_outside_blocks_run_in_file_order() {
+    let xml = format!(
+        "{}{}{}",
+        block("A", &[set("a", value("INT", "1"))]),
+        set("b", value("INT", "2")),
+        block("B", &[quit(1)]),
+    );
+    let mut vm = machine(&[("a", &xml)]);
+    assert_eq!(vm.run(100), Stop::Quit(1));
+    assert_eq!((vm.local_int("a"), vm.local_int("b")), (1, 2));
+    // A jump to the next block starts after it.
+    let jump = block("S", &[to("JUMP", "a::B")]);
+    let mut vm = machine(&[("s", &jump), ("a", &xml)]);
+    assert_eq!(vm.run(100), Stop::Quit(1));
+    assert_eq!(vm.local_int("b"), 0);
+}
+
+#[test]
+fn pictures_take_their_place_and_scroll() {
+    let ints = |v: &[&str]| v.iter().map(|n| value("INT", n)).collect::<Vec<_>>();
+    let event = |args: &[&str]| {
+        let mut all = vec![value("STR", "EV10")];
+        all.extend(ints(args));
+        call("LOADEVENT", &all)
+    };
+    let body = [
+        event(&["0"]),
+        event(&["0", "-400", "5"]),
+        call("SCROLLCG", &ints(&["2000", "-400"])),
+        call("SCROLLCG", &ints(&["2000", "-400", "0"])),
+        quit(1),
+    ];
+    let mut vm = machine_of(Edition::Two, &[("a", &block("A", &body))]);
+    let picture = Picture {
+        name: "EV10".into(),
+        suffix: 0,
+    };
+    let mut next = || {
+        let stop = vm.run(100);
+        if matches!(stop, Stop::Request(_)) {
+            vm.answer(Answer::Done).unwrap();
+        }
+        stop
+    };
+    let load = |x, y| {
+        Stop::Request(Request::LoadEvent {
+            picture: picture.clone(),
+            x,
+            y,
+        })
+    };
+    assert_eq!(next(), load(0, 0));
+    assert_eq!(next(), load(-400, 5));
+    // Two arguments do nothing.
+    let scroll = Request::ScrollCg {
+        ms: 2000,
+        x: -400,
+        y: 0,
+    };
+    assert_eq!(next(), Stop::Request(scroll));
+    assert_eq!(next(), Stop::Quit(1));
+}
+
+/// `ADDVOICEANIMECHAR` holds for the next message only.
+#[test]
+fn more_mouths_move_for_one_message() {
+    let add = |c: &str| call("ADDVOICEANIMECHAR", &[value("INT", c)]);
+    let body = [add("1"), add("3"), line(0), line(1), quit(1)];
+    let mut vm = machine(&[("a", &block("A", &body))]);
+    let mut speaking = || match vm.run(100) {
+        Stop::Request(Request::Message(line)) => {
+            vm.answer(Answer::Done).unwrap();
+            line.also_speaking
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(speaking(), [1, 3]);
+    assert_eq!(speaking(), [] as [i32; 0]);
+}
+
+/// Each game has its own module: Summer Radish 2's uniforms count from 24
+/// and its meter is new, `BYTEVIEW` is gone.
+#[test]
+fn each_edition_has_its_own_functions() {
+    let body = [
+        call("UNISELECT", &[]),
+        call("KANJYOINFO", &[]),
+        call("KANJYOINFOEND", &[]),
+        call("BYTEVIEW", &[]),
+        quit(1),
+    ];
+    let files = [("a", block("A", &body))];
+    let files: Vec<_> = files.iter().map(|(n, b)| (*n, b.as_str())).collect();
+    let mut vm = machine_of(Edition::Two, &files);
+    assert_eq!(vm.run(100), Stop::Request(Request::Uniform));
+    vm.answer(Answer::Number(1)).unwrap();
+    assert_eq!(vm.local_int("制服番号"), 25);
+    assert_eq!(vm.local_int("EV制服"), 25);
+    for shown in [true, false] {
+        assert_eq!(vm.run(100), Stop::Request(Request::AffectionMeter(shown)));
+        vm.answer(Answer::Done).unwrap();
+    }
+    assert_eq!(vm.run(100), Stop::Quit(1));
+    assert_eq!(vm.reported, ["there is no function BYTEVIEW"]);
+
+    let mut vm = machine_of(Edition::Vacation, &files);
+    assert_eq!(vm.run(100), Stop::Request(Request::Uniform));
+    vm.answer(Answer::Number(1)).unwrap();
+    assert_eq!(vm.local_int("制服番号"), 3);
+    assert_eq!(vm.local_int("EV制服"), 25);
+    assert_eq!(vm.run(100), Stop::Request(Request::ByteView(0)));
+    vm.answer(Answer::Done).unwrap();
+    assert_eq!(vm.run(100), Stop::Quit(1));
+    assert_eq!(
+        vm.reported,
+        [
+            "there is no function KANJYOINFO",
+            "there is no function KANJYOINFOEND"
+        ]
+    );
+}
+
 /// Checkpoints hold what changed; going back applies all of them.
 #[test]
 fn replay_rebuilds_the_locals() {
@@ -311,33 +453,62 @@ fn a_nested_script_leaves_the_game_as_it_was() {
 
 // --- the whole game
 
-fn game() -> Option<Arc<Library>> {
-    let Some(dir) = std::env::var_os("SUMMER_RADISH_GAME_DIR") else {
-        eprintln!("SUMMER_RADISH_GAME_DIR not set, skipping");
-        return None;
-    };
-    let packs = vnr_mainsystem::assets::pack_dir(Path::new(&dir)).expect("no pack folder");
-    let pack = vnr_core::find_ci(&packs, "SCRIPT.cmp").expect("no SCRIPT.cmp");
-    Some(Arc::new(Library::open(&pack).unwrap()))
+/// A game's folder and scripts, from its variable.
+struct Game {
+    dir: std::path::PathBuf,
+    edition: Edition,
+    library: Arc<Library>,
 }
 
-/// The places of each map that the mouse can reach: the click map of the
-/// night has no area for 瞬 and its keys never lead there, which is as well,
-/// since no script sets `FILE_瞬`.
-fn places() -> Vec<Vec<i32>> {
-    let dir = std::env::var_os("SUMMER_RADISH_GAME_DIR").unwrap();
-    let packs = vnr_mainsystem::assets::pack_dir(Path::new(&dir)).unwrap();
-    let mut pack = Pack::open(vnr_core::find_ci(&packs, "GRAPHIC.cmp").unwrap()).unwrap();
-    (MAPS.iter())
-        .map(|map| {
-            let entry = pack.find(map.click_map).unwrap().clone();
-            let areas = Cmap::parse(&pack.read(&entry).unwrap()).unwrap().ids;
-            (map.places.iter().zip(1..))
-                .filter(|(_, area)| areas.contains(area))
-                .map(|(&place, _)| place.into())
-                .collect()
-        })
-        .collect()
+fn game_of(var: &str, edition: Edition) -> Option<Game> {
+    let Some(dir) = std::env::var_os(var) else {
+        eprintln!("{var} not set, skipping");
+        return None;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    let packs = vnr_mainsystem::assets::pack_dir(&dir).expect("no pack folder");
+    let library = Arc::new(Library::open(&packs).unwrap());
+    Some(Game {
+        dir,
+        edition,
+        library,
+    })
+}
+
+fn game() -> Option<Game> {
+    game_of("SUMMER_RADISH_GAME_DIR", Edition::Vacation)
+}
+
+fn game2() -> Option<Game> {
+    game_of("SUMMER_RADISH2_GAME_DIR", Edition::Two)
+}
+
+impl Game {
+    fn machine(&self) -> Machine {
+        Machine::new(self.library.clone(), self.edition)
+    }
+
+    /// The places of each map that the mouse can reach. In 1.1 the click
+    /// map of the night has no area for 瞬 and its keys never lead there,
+    /// which is as well, since no script sets `FILE_瞬`.
+    fn places(&self) -> Vec<Vec<i32>> {
+        let packs = vnr_mainsystem::assets::pack_dir(&self.dir).unwrap();
+        let mut group = PackGroup::open(packs, "GRAPHIC").unwrap();
+        let maps: &[PlaceMap] = match self.edition {
+            Edition::Vacation => &MAPS,
+            Edition::Two => &SUMMER_RADISH2_MAPS,
+        };
+        (maps.iter())
+            .map(|map| {
+                let data = group.read(map.click_map).unwrap().unwrap();
+                let areas = Cmap::parse(&data).unwrap().ids;
+                (map.places.iter().zip(1..))
+                    .filter(|(_, area)| areas.contains(area))
+                    .map(|(&place, _)| place.into())
+                    .collect()
+            })
+            .collect()
+    }
 }
 
 /// Picks one of `n` answers.
@@ -379,15 +550,19 @@ fn answer(vm: &mut Machine, request: &Request, places: &[Vec<i32>], picker: &mut
 
 /// Plays from `START` with the answers of a seed until the script stops.
 /// `each` sees every request before it is answered.
-fn play(vm: &mut Machine, seed: u64, mut each: impl FnMut(&mut Machine, &Request)) -> i32 {
+fn play(
+    vm: &mut Machine,
+    places: &[Vec<i32>],
+    seed: u64,
+    mut each: impl FnMut(&mut Machine, &Request),
+) -> i32 {
     let mut picker = Picker(seed);
-    let places = places();
     vm.start(START).unwrap();
     for _ in 0..200_000 {
         match vm.run(10_000) {
             Stop::Request(request) => {
                 each(vm, &request);
-                answer(vm, &request, &places, &mut picker);
+                answer(vm, &request, places, &mut picker);
             }
             Stop::Quit(code) => return code,
             other => panic!("seed {seed}, {}: {other:?}", vm.file()),
@@ -398,16 +573,14 @@ fn play(vm: &mut Machine, seed: u64, mut each: impl FnMut(&mut Machine, &Request
 
 /// Every game, whatever is chosen, runs from the title to the staff roll,
 /// and the text read on the way grows with the games.
-#[test]
-fn games_run_from_the_title_to_an_ending() {
-    let Some(library) = game() else { return };
-    assert_eq!(library.len(), 167);
-    let mut vm = Machine::new(library.clone());
+fn runs_to_an_ending(game: &Game, seeds: u64, min_lines: usize) {
+    let places = game.places();
+    let mut vm = game.machine();
     let mut ends: BTreeMap<String, usize> = BTreeMap::new();
-    for seed in 0..60 {
+    for seed in 0..seeds {
         let (mut lines, mut last, mut before) = (0, String::new(), String::new());
         let mut was = false;
-        let code = play(&mut vm, seed, |vm, request| {
+        let code = play(&mut vm, &places, seed, |vm, request| {
             lines += usize::from(matches!(request, Request::Message(_)));
             was |= vm.in_game();
             if vm.file() != last {
@@ -416,7 +589,7 @@ fn games_run_from_the_title_to_an_ending() {
         });
         assert_eq!((code, last.as_str()), (1, "ENDING"), "seed {seed}");
         assert!(was && !vm.in_game());
-        assert!(lines > 500, "seed {seed}: {lines} messages");
+        assert!(lines > min_lines, "seed {seed}: {lines} messages");
         *ends.entry(before).or_default() += 1;
     }
     let read: usize = vm.globals.flags.values().map(BTreeMap::len).sum();
@@ -424,15 +597,33 @@ fn games_run_from_the_title_to_an_ending() {
     assert!(vm.reported.is_empty(), "{:?}", vm.reported);
 }
 
-/// A save taken anywhere brings back the same request and variables.
 #[test]
-fn any_step_of_a_game_replays() {
-    let Some(library) = game() else { return };
-    let mut vm = Machine::new(library.clone());
-    let mut other = Machine::new(library);
+fn games_run_from_the_title_to_an_ending() {
+    let Some(game) = game() else { return };
+    assert_eq!(game.library.len(), 167);
+    runs_to_an_ending(&game, 60, 500);
+}
+
+/// The patch pack's copy of a script is the one that runs.
+#[test]
+fn summer_radish2_runs_from_the_title_to_an_ending() {
+    let Some(game) = game2() else { return };
+    assert_eq!(game.library.len(), 65);
+    // `S2_000` and `START` come from SCRIPT000.cmp, `INIT` from SCRIPT.cmp.
+    let version = |name| game.library.get(name).unwrap().version();
+    assert_eq!((version("S2_000"), version("START")), (1, 1));
+    assert_eq!(version("INIT"), 0);
+    runs_to_an_ending(&game, 30, 300);
+}
+
+/// A save taken anywhere brings back the same request and variables.
+fn any_step_replays(game: &Game, seed: u64) {
+    let places = game.places();
+    let mut vm = game.machine();
+    let mut other = game.machine();
     let mut seen = 0;
     let mut checked = 0;
-    play(&mut vm, 3, |vm, request| {
+    play(&mut vm, &places, seed, |vm, request| {
         // Saves are taken at messages and choices.
         if !vm.in_game() || !matches!(request, Request::Message(_) | Request::Select(_)) {
             return;
@@ -470,12 +661,19 @@ fn any_step_of_a_game_replays() {
     assert!(checked > 20, "{checked}");
 }
 
-/// Real saves of the original come back to their last step.
 #[test]
-fn original_saves_replay() {
-    let Some(library) = game() else { return };
-    let dir = std::env::var_os("SUMMER_RADISH_GAME_DIR").unwrap();
-    let Some(saves) = vnr_core::find_ci(Path::new(&dir), "SAVE") else {
+fn any_step_of_a_game_replays() {
+    if let Some(game) = game() {
+        any_step_replays(&game, 3);
+    }
+    if let Some(game) = game2() {
+        any_step_replays(&game, 3);
+    }
+}
+
+/// Real saves of the original come back to their last step.
+fn saves_replay(game: &Game) {
+    let Some(saves) = vnr_core::find_ci(&game.dir, "SAVE") else {
         eprintln!("no SAVE folder, skipping");
         return;
     };
@@ -487,7 +685,7 @@ fn original_saves_replay() {
         }
         let data = std::fs::read(&path).unwrap();
         let data = overflow_mainsystem::xml_save::LocalData::parse(&data).unwrap();
-        let mut vm = Machine::new(library.clone());
+        let mut vm = game.machine();
         let steps = data.records.len();
         vm.set_history(data.records);
         vm.replay_to(steps - 1).unwrap();
@@ -503,28 +701,43 @@ fn original_saves_replay() {
     }
 }
 
-/// Every function the scripts call is one the machine knows.
+#[test]
+fn original_saves_replay() {
+    if let Some(game) = game() {
+        saves_replay(&game);
+    }
+    if let Some(game) = game2() {
+        saves_replay(&game);
+    }
+}
+
+/// Every function of each game's modules is one the machine knows.
 #[test]
 fn every_function_is_known() {
-    let mut vm = machine(&[("a", &block("A", &[line(0)]))]);
-    vm.run(100);
-    for signature in SIGNATURES {
-        vm.waiting = None;
-        // Some want a resource of another kind; none is unknown.
-        let _ = vm.function(signature.name, &[]);
+    let both = [
+        (Edition::Vacation, SIGNATURES),
+        (Edition::Two, SUMMER_RADISH2_SIGNATURES),
+    ];
+    for (edition, own) in both {
+        let mut vm = machine_of(edition, &[("a", &block("A", &[line(0)]))]);
+        vm.run(100);
+        let names = (SIGNATURES.iter().chain(own)).map(|s| s.name);
+        for name in names.filter(|&n| edition.signature(n).is_some()) {
+            vm.waiting = None;
+            // Some want a resource of another kind; none is unknown.
+            let _ = vm.function(name, &[]);
+        }
+        assert!(vm.reported.is_empty(), "{edition:?}: {:?}", vm.reported);
     }
-    assert!(vm.reported.is_empty(), "{:?}", vm.reported);
 }
 
 #[test]
 fn the_maps_offer_only_places_with_a_script() {
-    if game().is_none() {
-        return;
-    }
+    let Some(game) = game() else { return };
     let want: [&[i32]; 3] = [
         &[0, 1, 2, 3, 4],
         &[1, 2, 3, 4, 5, 7, 8, 9],
         &[11, 10, 12, 13, 14],
     ];
-    assert_eq!(places(), want);
+    assert_eq!(game.places(), want);
 }

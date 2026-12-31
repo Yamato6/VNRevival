@@ -171,15 +171,28 @@ impl std::fmt::Debug for Assets {
     }
 }
 
-/// The pack folder named by `PROPERTY.CNF` (`PackFolder`), or `PACK`.
+/// The property files the games' loaders name: `PROPERTY.CNF`, or
+/// `SRadish2.conf` for サマーラディッシュ２ (its exe passes the name to
+/// `MainSystem.dll`).
+pub const PROPERTY_FILES: [&str; 2] = ["PROPERTY.CNF", "SRadish2.conf"];
+
+/// The game's property file (one of [`PROPERTY_FILES`]), if any.
+pub fn property_file(root: &Path) -> Option<PathBuf> {
+    PROPERTY_FILES
+        .iter()
+        .find_map(|name| vnr_core::find_ci(root, name))
+}
+
+/// A `key = value` of the game's property file, decoded from Shift-JIS.
+pub fn property_of(root: &Path, key: &str) -> Option<String> {
+    let data = std::fs::read(property_file(root)?).ok()?;
+    let text = encoding_rs::SHIFT_JIS.decode(&data).0.into_owned();
+    property(&text, key)
+}
+
+/// The pack folder named by the property file (`PackFolder`), or `PACK`.
 pub fn pack_dir(root: &Path) -> Option<PathBuf> {
-    let folder = std::fs::read(root.join("PROPERTY.CNF"))
-        .ok()
-        .and_then(|data| {
-            let text = encoding_rs::SHIFT_JIS.decode(&data).0.into_owned();
-            property(&text, "PackFolder")
-        })
-        .unwrap_or_else(|| "PACK".to_string());
+    let folder = property_of(root, "PackFolder").unwrap_or_else(|| "PACK".to_string());
     let folder = folder.trim_end_matches(['\\', '/']);
     vnr_core::resolve_ci(root, folder)
 }

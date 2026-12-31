@@ -33,6 +33,7 @@ use vnr_mainsystem::message::{Input, Look, Message, Pace, Pen, State};
 use vnr_mainsystem::stage::ScreenMouth;
 use vnr_mainsystem::wipe::{Kind as WipeKind, Wipe};
 
+use crate::Edition;
 use crate::assets::{self, Assets, Kind, effect_path, picture_path, voice_path};
 use crate::config::{Config, Face, NAMES};
 use crate::extras::{self, Extras};
@@ -287,7 +288,8 @@ impl Game {
         let player = PlayerSettings::default();
         let mut shown_canvas = Canvas::new(stage::WIDTH, stage::HEIGHT);
         shown_canvas.clear(Color::BLACK);
-        let mut vm = Machine::new(library);
+        let edition = Edition::of(root).unwrap_or(Edition::Vacation);
+        let mut vm = Machine::new(library, edition);
         config.set_globals(&mut vm.globals.variables);
         Ok(Self {
             title,
@@ -385,7 +387,7 @@ impl Game {
     /// Uses the texts of a mod, or the original ones. What is on screen
     /// stays; an error changes nothing.
     fn use_translation(&mut self, id: Option<&str>) -> Result<(), String> {
-        let pack = assets::script_pack(&self.root)?;
+        let pack = assets::script_packs(&self.root)?;
         let (library, names) = match id {
             Some(id) => {
                 let dir = self.mods_dir.as_deref().ok_or("there is no mods folder")?;
@@ -1527,8 +1529,15 @@ impl Game {
                 }
             }
             Request::MessageWindow(on) => self.window_shown = on && self.message.is_some(),
-            Request::LoadBack(p) => self.stage.load_back(picture_path(Kind::Background, &p)),
-            Request::LoadEvent(p) => self.stage.load_event(picture_path(Kind::Event, &p)),
+            Request::LoadBack { picture, .. } => {
+                self.stage
+                    .load_back(picture_path(Kind::Background, &picture));
+            }
+            Request::LoadEvent { picture, .. } => {
+                self.stage.load_event(picture_path(Kind::Event, &picture));
+            }
+            // Summer Radish 2's; shown from B2 on.
+            Request::ScrollCg { .. } | Request::AffectionMeter(_) => {}
             Request::LoadChar {
                 picture,
                 slot,

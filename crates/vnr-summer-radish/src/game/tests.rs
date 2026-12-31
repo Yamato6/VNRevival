@@ -542,6 +542,7 @@ fn heroines_have_their_own_font() {
         style: 3,
         voice: None,
         renamed_voice: None,
+        also_speaking: Vec::new(),
     };
     let heroine = Face {
         mincho: true,
@@ -1726,6 +1727,7 @@ fn globals_and_options_are_kept() {
         style: 3,
         voice: Some("a".into()),
         renamed_voice: None,
+        also_speaking: Vec::new(),
     };
     assert!(game.voice(&line).is_some());
     game.set_option("CHR003VoiceFlag", "0").unwrap();

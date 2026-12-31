@@ -262,3 +262,12 @@ read the other's. When VNRevival's layout turns out to differ, it is
 fixed, and VNRevival's own files are moved to the right layout once,
 marked by a flag neither the program nor the scripts use (Pure Mail:
 `0xFFF`, for the gallery variants that 1.3.0 counted from 1).
+
+**D37. サマーラディッシュ２ is a second edition of `vnr-summer-radish`.**
+Every module but the game's own (`SummerRadish2.sdll`) is Ver1.1's byte for
+byte, so D24's crate plays it as a second backend (`summer-radish2`, with
+its own saves and mods folders). An `Edition` value picks what differs: the
+functions the game registers (an unknown one is reported once and skipped),
+the uniform bases, and later the tables of its screens. Scripts are read
+through the pack group of both games, so a patch pack's copy is the one
+that runs.

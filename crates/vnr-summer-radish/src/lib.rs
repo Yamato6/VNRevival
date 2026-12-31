@@ -25,11 +25,130 @@ pub mod window;
 use std::path::Path;
 
 use overflow_mainsystem::Pack;
+use overflow_mainsystem::xml_script::{self, Signature, UNIFORM_BASES};
 use vnr_core::{Backend, BackendError, GameInfo, LaunchOptions, Session, find_ci, resolve_ci};
-use vnr_mainsystem::assets::pack_dir;
+use vnr_mainsystem::assets::{pack_dir, property_file};
 
 /// The packs of the pack folder.
 pub const PACKS: [&str; 5] = ["GRAPHIC", "INI", "SCRIPT", "SOUND", "VOICE"];
+
+/// The games this crate plays: they share every module but the game's
+/// own one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edition {
+    /// サマー・ラディッシュ・バケーション！！ Ver1.1 (`SummerRadish.sdll`).
+    Vacation,
+    /// サマーラディッシュ２ (`SummerRadish2.sdll`, patch packs).
+    Two,
+}
+
+impl Edition {
+    /// The game's own module, which tells the editions apart.
+    pub fn module(self) -> &'static str {
+        match self {
+            Edition::Vacation => "module/SummerRadish.sdll",
+            Edition::Two => "module/SummerRadish2.sdll",
+        }
+    }
+
+    /// The engine function `name` as this edition's modules register it;
+    /// `None` for a function the game does not have.
+    pub fn signature(self, name: &str) -> Option<&'static Signature> {
+        match self {
+            Edition::Vacation => xml_script::signature(name),
+            Edition::Two => xml_script::summer_radish2_signature(name),
+        }
+    }
+
+    /// What `UNISELECT` adds to the uniform chosen to set `制服番号` and
+    /// `EV制服`.
+    pub fn uniform_bases(self) -> (i32, i32) {
+        UNIFORM_BASES[match self {
+            Edition::Vacation => 0,
+            Edition::Two => 1,
+        }]
+    }
+
+    /// The edition of a folder that holds the XML engine (`SCRIPT.mod`).
+    /// A folder without either game's module is taken as Ver1.1, as
+    /// before Summer Radish 2 was known.
+    pub fn of(dir: &Path) -> Option<Edition> {
+        if property_file(dir).is_none() || resolve_ci(dir, "module/SCRIPT.mod").is_none() {
+            return None;
+        }
+        Some(if resolve_ci(dir, Edition::Two.module()).is_some() {
+            Edition::Two
+        } else {
+            Edition::Vacation
+        })
+    }
+}
+
+/// Patch packs (`SCRIPT000.cmp`, …), which the engine searches before the
+/// main pack of the same name, sorted by name.
+pub fn patch_packs(packs: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(packs)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| {
+            let Some(stem) = name
+                .strip_suffix(".cmp")
+                .or_else(|| name.strip_suffix(".CMP"))
+            else {
+                return false;
+            };
+            let (base, number) = stem.split_at(stem.len().saturating_sub(3));
+            number.len() == 3
+                && number.bytes().all(|b| b.is_ascii_digit())
+                && PACKS.iter().any(|p| p.eq_ignore_ascii_case(base))
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+fn detect(
+    dir: &Path,
+    edition: Edition,
+    engine: &'static str,
+) -> Result<Option<GameInfo>, BackendError> {
+    // SCRIPT.mod is the module that reads XML scripts; the engine of
+    // 妹でいこう！ has ScriptSystem.mod in its place.
+    if Edition::of(dir) != Some(edition) {
+        return Ok(None);
+    }
+    let Some(packs) = pack_dir(dir) else {
+        return Err("MainSystem found but its pack folder is missing".into());
+    };
+    let mut details = Vec::new();
+    let entries = |name: &str| -> Result<String, BackendError> {
+        let path = packs.join(name);
+        let pack = Pack::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(format!("{} entries", pack.entries().len()))
+    };
+    for name in PACKS {
+        let value = match find_ci(&packs, &format!("{name}.cmp")) {
+            Some(path) => entries(&path.file_name().unwrap().to_string_lossy())?,
+            None if name == "SCRIPT" => {
+                return Err("MainSystem found but SCRIPT.cmp is missing".into());
+            }
+            None => "missing".to_string(),
+        };
+        details.push((format!("{name}.cmp"), value));
+    }
+    for name in patch_packs(&packs) {
+        let value = entries(&name)?;
+        details.push((name, value));
+    }
+    Ok(Some(GameInfo {
+        engine,
+        title: vnr_mainsystem::title(dir).unwrap_or_else(|| "Unknown MainSystem game".to_string()),
+        root: dir.to_path_buf(),
+        details,
+    }))
+}
 
 /// The backend of MainSystem with XML scripts.
 #[derive(Debug, Default, Clone, Copy)]
@@ -45,36 +164,7 @@ impl Backend for SummerRadish {
     }
 
     fn detect(&self, dir: &Path) -> Result<Option<GameInfo>, BackendError> {
-        // SCRIPT.mod is the module that reads XML scripts; the engine of
-        // 妹でいこう！ has ScriptSystem.mod in its place.
-        if find_ci(dir, "PROPERTY.CNF").is_none() || resolve_ci(dir, "module/SCRIPT.mod").is_none()
-        {
-            return Ok(None);
-        }
-        let Some(packs) = pack_dir(dir) else {
-            return Err("MainSystem found but its pack folder is missing".into());
-        };
-        let mut details = Vec::new();
-        for name in PACKS {
-            let value = match find_ci(&packs, &format!("{name}.cmp")) {
-                Some(path) => {
-                    let pack = Pack::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-                    format!("{} entries", pack.entries().len())
-                }
-                None if name == "SCRIPT" => {
-                    return Err("MainSystem found but SCRIPT.cmp is missing".into());
-                }
-                None => "missing".to_string(),
-            };
-            details.push((format!("{name}.cmp"), value));
-        }
-        Ok(Some(GameInfo {
-            engine: self.id(),
-            title: vnr_mainsystem::title(dir)
-                .unwrap_or_else(|| "Unknown MainSystem game".to_string()),
-            root: dir.to_path_buf(),
-            details,
-        }))
+        detect(dir, Edition::Vacation, self.id())
     }
 
     fn open(
@@ -86,6 +176,33 @@ impl Backend for SummerRadish {
         running.set_saves_dir(options.saves.clone().or_else(|| vnr_core::save_dir(game)));
         running.set_mods_dir(options.mods.clone().or_else(|| vnr_core::mods_dir(game)));
         Ok(Box::new(running))
+    }
+}
+
+/// The backend of サマーラディッシュ２: the same engine with its own module
+/// and patch packs.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SummerRadish2;
+
+impl Backend for SummerRadish2 {
+    fn id(&self) -> &'static str {
+        "summer-radish2"
+    }
+
+    fn name(&self) -> &'static str {
+        "Overflow MainSystem (XML scripts, Summer Radish 2)"
+    }
+
+    fn detect(&self, dir: &Path) -> Result<Option<GameInfo>, BackendError> {
+        detect(dir, Edition::Two, self.id())
+    }
+
+    fn open(
+        &self,
+        _game: &GameInfo,
+        _options: &LaunchOptions,
+    ) -> Result<Box<dyn Session>, BackendError> {
+        Err("サマーラディッシュ２ is detected but not playable yet".into())
     }
 }
 
@@ -111,6 +228,43 @@ mod tests {
         fs::write(dir.join("module/ScriptSystem.mod"), b"").unwrap();
         fs::write(dir.join("module/scrth.dll"), b"").unwrap();
         assert_eq!(SummerRadish.detect(&dir).unwrap(), None);
+        assert_eq!(SummerRadish2.detect(&dir).unwrap(), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn each_edition_claims_only_its_folders() {
+        let dir = scratch_dir("editions");
+        fs::write(dir.join("SRadish2.conf"), "PackFolder = PACK\\\n").unwrap();
+        fs::create_dir_all(dir.join("module")).unwrap();
+        fs::write(dir.join("module/SCRIPT.mod"), b"").unwrap();
+        fs::create_dir_all(dir.join("PACK")).unwrap();
+        // Ver1.1: no module of Summer Radish 2.
+        assert_eq!(Edition::of(&dir), Some(Edition::Vacation));
+        assert_eq!(SummerRadish2.detect(&dir).unwrap(), None);
+        assert!(SummerRadish.detect(&dir).is_err(), "SCRIPT.cmp is missing");
+        fs::write(dir.join("module/summerradish2.SDLL"), b"").unwrap();
+        assert_eq!(Edition::of(&dir), Some(Edition::Two));
+        assert_eq!(SummerRadish.detect(&dir).unwrap(), None);
+        let err = SummerRadish2.detect(&dir).unwrap_err();
+        assert!(err.to_string().contains("SCRIPT"), "{err}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn patch_packs_are_numbered_main_packs() {
+        let dir = scratch_dir("patches");
+        for name in [
+            "SCRIPT.cmp",
+            "SCRIPT000.cmp",
+            "graphic099.CMP",
+            "VOICE00.cmp",
+            "OTHER000.cmp",
+            "INI000.txt",
+        ] {
+            fs::write(dir.join(name), b"").unwrap();
+        }
+        assert_eq!(patch_packs(&dir), ["SCRIPT000.cmp", "graphic099.CMP"]);
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -150,6 +304,39 @@ mod tests {
                 "167 entries",
                 "186 entries",
                 "5236 entries"
+            ]
+        );
+    }
+
+    /// Runs against a real install when `SUMMER_RADISH2_GAME_DIR` is set.
+    #[test]
+    fn detects_summer_radish2() {
+        let Some(dir) = std::env::var_os("SUMMER_RADISH2_GAME_DIR") else {
+            eprintln!("SUMMER_RADISH2_GAME_DIR not set, skipping");
+            return;
+        };
+        let dir = Path::new(&dir);
+        assert_eq!(SummerRadish.detect(dir).unwrap(), None);
+        let info = SummerRadish2.detect(dir).unwrap().expect("not detected");
+        assert_eq!(info.engine, "summer-radish2");
+        assert_eq!(info.title, "サマーラディッシュ２");
+        let details: Vec<String> = info
+            .details
+            .iter()
+            .map(|(k, v)| format!("{k} {v}"))
+            .collect();
+        assert_eq!(
+            details,
+            [
+                "GRAPHIC.cmp 586 entries",
+                "INI.cmp 10 entries",
+                "SCRIPT.cmp 65 entries",
+                "SOUND.cmp 144 entries",
+                "VOICE.cmp 6955 entries",
+                "GRAPHIC000.cmp 2 entries",
+                "INI000.cmp 4 entries",
+                "SCRIPT000.cmp 53 entries",
+                "VOICE000.cmp 4 entries"
             ]
         );
     }

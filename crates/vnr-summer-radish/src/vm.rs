@@ -22,13 +22,15 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 
-use overflow_mainsystem::Pack;
+use overflow_mainsystem::PackGroup;
 use overflow_mainsystem::text::{Issue, Translation};
 use overflow_mainsystem::xml_save::{Place, Record, Value};
 use overflow_mainsystem::xml_script::{
     Message as MessageView, Node, Operator, ResourceView, TOPLADY_RESULTS, Target, ValueKind,
     XmlScript,
 };
+
+use crate::Edition;
 
 /// The version of a script that is in no pack; a packed one has its own
 /// (`ScriptFile_SetName`).
@@ -37,10 +39,6 @@ const VERSION: u32 = 0x0200_0000;
 pub const START: &str = "START";
 /// The script the replay screen runs.
 pub const REPLAY: &str = "REPLAY";
-/// Value of `制服番号` for the first uniform; `UNISELECT` adds the choice.
-const UNIFORM_BASE: i32 = 2;
-/// The same for `EV制服`.
-const EVENT_UNIFORM_BASE: i32 = 24;
 
 /// One step of a compiled script.
 #[derive(Debug, Clone)]
@@ -54,7 +52,8 @@ enum Op {
 
 /// A script file as a flat list of steps. Blocks follow each other: one
 /// that ends without a `JUMP` or `RETURN` runs into the next
-/// (`0x100130c0`).
+/// (`0x100130c0`). Statements outside any block (`Block::bare`) take their
+/// place among them, in file order.
 #[derive(Debug, Clone, Default)]
 pub struct Program {
     name: String,
@@ -143,25 +142,26 @@ pub fn file_key(name: &str) -> String {
     name.to_uppercase()
 }
 
-/// The scripts of `SCRIPT.cmp`.
+/// The scripts of `SCRIPT.cmp` and its patch packs.
 #[derive(Debug, Clone, Default)]
 pub struct Library {
     programs: HashMap<String, Arc<Program>>,
 }
 
 impl Library {
-    /// The scripts of a `SCRIPT.cmp`.
-    pub fn open(pack: &Path) -> Result<Self, String> {
-        Self::read(pack, |_, _| {})
+    /// The scripts the engine runs from the pack folder `packs`: a patch
+    /// pack's copy (`SCRIPT000.cmp`, …) before the one of `SCRIPT.cmp`.
+    pub fn open(packs: &Path) -> Result<Self, String> {
+        Self::read(packs, |_, _| {})
     }
 
     /// The same with the texts of `translation`, and the problems found.
     pub fn open_translated(
-        pack: &Path,
+        packs: &Path,
         translation: &Translation,
     ) -> Result<(Self, Vec<Issue>), String> {
         let mut issues = Vec::new();
-        let library = Self::read(pack, |name, script| {
+        let library = Self::read(packs, |name, script| {
             issues.extend(translation.apply_xml(name, script).1);
         })?;
         let names = library.programs.keys().map(String::as_str);
@@ -169,17 +169,21 @@ impl Library {
         Ok((library, issues))
     }
 
-    fn read(pack: &Path, mut change: impl FnMut(&str, &mut XmlScript)) -> Result<Self, String> {
+    fn read(packs: &Path, mut change: impl FnMut(&str, &mut XmlScript)) -> Result<Self, String> {
         let fail = |what: &str, e: &dyn std::fmt::Display| format!("{what}: {e}");
-        let shown = pack.display().to_string();
-        let mut pack = Pack::open(pack).map_err(|e| fail(&shown, &e))?;
+        let shown = packs.display().to_string();
+        let mut group = PackGroup::open(packs, "SCRIPT").map_err(|e| fail(&shown, &e))?;
+        let names: Vec<String> = group.names().into_iter().map(String::from).collect();
         let mut library = Self::default();
-        for entry in pack.entries().to_vec() {
-            let data = pack.read(&entry).map_err(|e| fail(&entry.name, &e))?;
-            let mut script = XmlScript::parse(&data).map_err(|e| fail(&entry.name, &e))?;
-            change(&entry.name, &mut script);
-            let mut program = Program::compile(&entry.name, &script);
-            program.version = entry.reserved;
+        for name in names {
+            let version = group.find(&name).map_or(0, |(_, entry)| entry.reserved);
+            let data = (group.read(&name))
+                .ok_or_else(|| fail(&name, &"not in the packs"))?
+                .map_err(|e| fail(&name, &e))?;
+            let mut script = XmlScript::parse(&data).map_err(|e| fail(&name, &e))?;
+            change(&name, &mut script);
+            let mut program = Program::compile(&name, &script);
+            program.version = version;
             library.insert(program);
         }
         Ok(library)
@@ -250,6 +254,9 @@ pub struct Line {
     pub voice: Option<String>,
     /// Played instead of `voice` once the hero has been renamed.
     pub renamed_voice: Option<String>,
+    /// Characters whose mouths move with the voice too, as `Graphic.sdll`
+    /// numbers them (`ADDVOICEANIMECHAR` before the message).
+    pub also_speaking: Vec<i32>,
 }
 
 /// What a recorded step said.
@@ -277,8 +284,27 @@ pub enum Request {
     /// Answered with the number of the choice.
     Select(Vec<Choice>),
     Wipe(i32),
-    LoadBack(Picture),
-    LoadEvent(Picture),
+    /// The picture is placed at (`x`, `y`).
+    LoadBack {
+        picture: Picture,
+        x: i32,
+        y: i32,
+    },
+    LoadEvent {
+        picture: Picture,
+        x: i32,
+        y: i32,
+    },
+    /// Moves the event picture to (`x`, `y`) over `ms`; while replaying it
+    /// is put there at once.
+    ScrollCg {
+        ms: i32,
+        x: i32,
+        y: i32,
+    },
+    /// Shows (`KANJYOINFO`) or takes away (`KANJYOINFOEND`) Summer Radish
+    /// 2's affection meter. Both ignore the replay.
+    AffectionMeter(bool),
     LoadChar {
         picture: Picture,
         slot: i32,
@@ -406,6 +432,7 @@ struct Replay {
 #[derive(Debug, Clone)]
 pub struct Machine {
     library: Arc<Library>,
+    edition: Edition,
     pub globals: Globals,
     pub locals: Variables,
     /// The locals as of the last checkpoint.
@@ -419,6 +446,8 @@ pub struct Machine {
     waiting: Option<(Request, Pending)>,
     outer: Vec<Outer>,
     in_game: bool,
+    /// `ADDVOICEANIMECHAR`'s characters, for the next message.
+    also_speaking: Vec<i32>,
     /// Problems reported once.
     reported: Vec<String>,
 }
@@ -426,9 +455,10 @@ pub struct Machine {
 type Outcome<T> = Result<T, String>;
 
 impl Machine {
-    pub fn new(library: Arc<Library>) -> Self {
+    pub fn new(library: Arc<Library>, edition: Edition) -> Self {
         Self {
             library,
+            edition,
             globals: Globals::default(),
             locals: Variables::new(),
             checkpoint: Variables::new(),
@@ -439,8 +469,13 @@ impl Machine {
             waiting: None,
             outer: Vec::new(),
             in_game: false,
+            also_speaking: Vec::new(),
             reported: Vec::new(),
         }
+    }
+
+    pub fn edition(&self) -> Edition {
+        self.edition
     }
 
     /// Runs a script from nothing: no locals, no history (host message 0).
@@ -451,6 +486,7 @@ impl Machine {
         self.outer.clear();
         self.in_game = false;
         self.replay = None;
+        self.also_speaking.clear();
         self.enter(file, "")
     }
 
@@ -611,6 +647,7 @@ impl Machine {
         self.history.truncate(n + 1);
         self.outer.clear();
         self.locals.clear();
+        self.also_speaking.clear();
         let mut from = None;
         self.in_game = false;
         for (i, record) in self.history.iter().enumerate() {
@@ -977,6 +1014,11 @@ impl Machine {
     /// and asks the caller for the rest. While replaying, what shows or
     /// waits is skipped, as each handler does with mode `0x8000`.
     fn function(&mut self, name: &str, args: &[Node]) -> Outcome<Option<i32>> {
+        if self.edition.signature(name).is_none() {
+            // The original stops here; no script of either game does it.
+            self.report(format!("there is no function {name}"));
+            return Ok(None);
+        }
         let replaying = self.replaying();
         let request = match name {
             "SETQUITCODE" => {
@@ -1013,8 +1055,18 @@ impl Machine {
                 self.waiting = Some((Request::Title { ini, page }, Pending::Title));
                 return Ok(None);
             }
-            "MESSWINDOW" | "MESSAGE" | "WIPE" | "PLAYMOVIE" | "PLAYSE" | "WAITSE" | "WAITTIME"
-            | "BYTEVIEW" | "EASYSOUNDMODE" | "EASYCGMODE" | "EASYREPLAYMODE"
+            "ADDVOICEANIMECHAR" => {
+                let char = self.int_arg(args, 0, 0);
+                self.also_speaking.push(char);
+                return Ok(None);
+            }
+            // The list holds for one message (`0x100074b0`).
+            "MESSAGE" if replaying => {
+                self.also_speaking.clear();
+                return Ok(None);
+            }
+            "MESSWINDOW" | "WIPE" | "PLAYMOVIE" | "PLAYSE" | "WAITSE" | "WAITTIME" | "BYTEVIEW"
+            | "EASYSOUNDMODE" | "EASYCGMODE" | "EASYREPLAYMODE"
                 if replaying =>
             {
                 return Ok(None);
@@ -1027,15 +1079,33 @@ impl Machine {
                     return Err(format!("resource {no} is not a message"));
                 };
                 let flag = wtol(m.seen) as u16;
-                let line = line(&m, self.globals.is_set(&program.name, flag));
+                let mut line = line(&m, self.globals.is_set(&program.name, flag));
+                line.also_speaking = std::mem::take(&mut self.also_speaking);
                 let pending = Pending::Read(program.name.clone(), flag);
                 self.waiting = Some((Request::Message(line), pending));
                 return Ok(None);
             }
             "MESSWINDOW" => Request::MessageWindow(self.int_arg(args, 0, 0) != 0),
             "WIPE" => Request::Wipe(self.int_arg(args, 0, 0)),
-            "LOADBACK" => Request::LoadBack(self.picture(args)),
-            "LOADEVENT" => Request::LoadEvent(self.picture(args)),
+            "LOADBACK" => Request::LoadBack {
+                picture: self.picture(args),
+                x: self.int_arg(args, 2, 0),
+                y: self.int_arg(args, 3, 0),
+            },
+            "LOADEVENT" => Request::LoadEvent {
+                picture: self.picture(args),
+                x: self.int_arg(args, 2, 0),
+                y: self.int_arg(args, 3, 0),
+            },
+            // Nothing unless all three are given (`0x10005fd0`).
+            "SCROLLCG" if args.len() < 3 => return Ok(None),
+            "SCROLLCG" => Request::ScrollCg {
+                ms: self.int_arg(args, 0, 0),
+                x: self.int_arg(args, 1, 0),
+                y: self.int_arg(args, 2, 0),
+            },
+            "KANJYOINFO" => Request::AffectionMeter(true),
+            "KANJYOINFOEND" => Request::AffectionMeter(false),
             "LOADCHAR" => Request::LoadChar {
                 picture: self.picture(args),
                 slot: self.int_arg(args, 2, -1),
@@ -1064,7 +1134,8 @@ impl Machine {
             },
             "WAITTIME" => {
                 // The handler reads its first argument again for the
-                // second (`0x100019e0`).
+                // second (`0x100019e0`); a `STR` gives the number it
+                // starts with (Summer Radish 2 writes some so).
                 let ms = self.int_arg(args, 0, 0);
                 let flags = if args.len() > 1 { ms } else { 0 };
                 Request::WaitTime { ms, flags }
@@ -1076,8 +1147,7 @@ impl Machine {
             "EASYCGMODE" => Request::CgMode(self.str_arg(args, 0)),
             "EASYREPLAYMODE" => Request::ReplayMode(self.str_arg(args, 0)),
             _ => {
-                // The original stops here; no script of the game does it.
-                self.report(format!("there is no function {name}"));
+                self.report(format!("function {name} is not carried out"));
                 return Ok(None);
             }
         };
@@ -1092,7 +1162,7 @@ impl Machine {
         }
     }
 
-    /// `TOPLADY` (`0x10004350`): the largest of `FLAG001` to `FLAG004`, the
+    /// `TOPLADY` (`0x10004350`, Summer Radish 2's `0x10003330`): the largest of `FLAG001` to `FLAG004`, the
     /// first one on a tie.
     fn top_lady(&mut self) {
         let mut best = (self.local_int("FLAG001"), 0);
@@ -1150,8 +1220,9 @@ impl Machine {
         if matches!(screen, Pending::Map) {
             self.set_local("移動場所", Value::Int(n));
         } else {
-            self.set_local("制服番号", Value::Int(UNIFORM_BASE + n));
-            self.set_local("EV制服", Value::Int(EVENT_UNIFORM_BASE + n));
+            let (uniform, event) = self.edition.uniform_bases();
+            self.set_local("制服番号", Value::Int(uniform + n));
+            self.set_local("EV制服", Value::Int(event + n));
         }
     }
 
@@ -1213,6 +1284,7 @@ fn line(m: &MessageView<'_>, seen: bool) -> Line {
         style: m.style,
         voice: m.voice.map(String::from),
         renamed_voice: m.renamed_voice.map(String::from),
+        also_speaking: Vec::new(),
     }
 }
 

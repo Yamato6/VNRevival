@@ -12,7 +12,7 @@ use overflow_mainsystem::ini::Profile;
 pub use overflow_mainsystem::ini::read_profile;
 use overflow_mainsystem::xml_script::picture_suffix;
 use vnr_core::ogg::Ogg;
-use vnr_core::{Clip, Sprite, find_ci};
+use vnr_core::{Clip, Sprite};
 use vnr_mainsystem::assets::{Assets as Packs, Picture, pack_dir};
 
 use crate::PACKS;
@@ -138,13 +138,12 @@ impl Assets {
     }
 }
 
-/// The pack with the scripts of the game in `root`.
-pub fn script_pack(root: &Path) -> Result<PathBuf, String> {
-    let dir = pack_dir(root).ok_or("the pack folder is missing")?;
-    Ok(find_ci(&dir, "SCRIPT.cmp").ok_or("SCRIPT.cmp is missing")?)
+/// The pack folder of the game in `root`, where the script packs are.
+pub fn script_packs(root: &Path) -> Result<PathBuf, String> {
+    Ok(pack_dir(root).ok_or("the pack folder is missing")?)
 }
 
 /// The scripts of the game in `root`.
 pub fn library(root: &Path) -> Result<Library, String> {
-    Library::open(&script_pack(root)?)
+    Library::open(&script_packs(root)?)
 }
