@@ -1868,7 +1868,7 @@ fn plays_a_translation() {
     let _ = std::fs::remove_dir_all(saves);
 }
 
-/// A route of `tests/data/routes.txt`.
+/// A route of `tests/data/routes.txt` (`routes2.txt` for サマーラディッシュ２).
 #[derive(Debug, Default)]
 struct Route {
     name: String,
@@ -1886,8 +1886,7 @@ enum Step {
     Place(String, String),
 }
 
-fn routes() -> Vec<Route> {
-    let text = include_str!("../../tests/data/routes.txt");
+fn routes(text: &str) -> Vec<Route> {
     let mut routes: Vec<Route> = Vec::new();
     for line in text.lines().map(str::trim) {
         if line.is_empty() || line.starts_with('#') {
@@ -1916,16 +1915,36 @@ fn routes() -> Vec<Route> {
 }
 
 /// Who a `CHAR_<place>` puts there.
-fn who(n: i32) -> &'static str {
-    match n {
-        2 => "止",
-        3 => "神楽",
-        4 => "踊子",
-        5 => "舞",
-        6 => "若葉",
-        8 => "理奈・理央",
-        14 => "夏日",
+fn who(edition: Edition, n: i32) -> &'static str {
+    match (edition, n) {
+        (Edition::Vacation, 2) => "止",
+        (Edition::Vacation, 3) => "神楽",
+        (Edition::Vacation, 4) => "踊子",
+        (Edition::Vacation, 5) => "舞",
+        (Edition::Vacation, 6) => "若葉",
+        (Edition::Vacation, 8) => "理奈・理央",
+        (Edition::Vacation, 14) => "夏日",
+        // `selmap::GETCHR`; from 10 on, the shop's guests.
+        (Edition::Two, 1) => "さゆら",
+        (Edition::Two, 2) => "りん",
+        (Edition::Two, 3) => "理香",
+        (Edition::Two, 4) => "空",
+        (Edition::Two, 5) => "止",
+        (Edition::Two, 10..) => "客",
         _ => "",
+    }
+}
+
+/// The number an ending leaves for the logo: `次回ロゴ` in Ver1.1, the
+/// global `ロゴ表示` itself in Summer Radish 2, which the bad ending leaves
+/// at -1.
+fn ending_logo(game: &Game) -> i32 {
+    match game.vm.edition() {
+        Edition::Vacation => game.vm.local_int(NEXT_LOGO),
+        Edition::Two => match game.vm.globals.variables.get(LOGO) {
+            Some(Value::Int(n)) => *n,
+            _ => -1,
+        },
     }
 }
 
@@ -1958,9 +1977,13 @@ fn play_route(game: &mut Game, route: &Route) -> Result<Option<i32>, String> {
             Mode::Screen if !game.screen.as_ref().unwrap().is_map() => take(game, 0),
             Mode::Screen => {
                 let screen = game.screen.as_ref().unwrap();
+                let edition = game.vm.edition();
                 let at = |n: i32| {
-                    let name = PLACES[n as usize];
-                    (name, who(game.vm.local_int(&format!("CHAR_{name}"))))
+                    let name = edition.places()[n as usize];
+                    (
+                        name,
+                        who(edition, game.vm.local_int(&format!("CHAR_{name}"))),
+                    )
                 };
                 let places: Vec<_> = screen.answers().iter().map(|a| at(a.0)).collect();
                 let i = match steps.next() {
@@ -1986,7 +2009,7 @@ fn play_route(game: &mut Game, route: &Route) -> Result<Option<i32>, String> {
                 if made != route.steps.len() {
                     return Err(format!("ended after {made} of {}", route.steps.len()));
                 }
-                return Ok(Some(game.vm.local_int(NEXT_LOGO)));
+                return Ok(Some(ending_logo(game)));
             }
             _ => {}
         }
@@ -2003,7 +2026,7 @@ fn routes_of_the_walkthrough() {
     if game_dir().is_none() {
         return;
     }
-    let routes = routes();
+    let routes = routes(include_str!("../../tests/data/routes.txt"));
     let mut endings = BTreeSet::new();
     let mut opened = BTreeSet::new();
     let mut shots: Vec<Vec<bool>> = Vec::new();

@@ -114,7 +114,7 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
 - [x] Message window and wipes, compared with the original
 - [x] Title, opening movie, uniforms and maps, extras, staff roll, compared with the original
 - [x] Saves, globals, settings, translations
-- [ ] Every ending reached headless from a walkthrough; interface tour
+- [x] Every ending reached headless from a walkthrough; interface tour
 - [ ] Manual, developer notes and the supported games table
 
 ## Player

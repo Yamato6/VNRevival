@@ -913,3 +913,77 @@ fn plays_a_translation2() {
     let _ = std::fs::remove_dir_all(mods);
     let _ = std::fs::remove_dir_all(saves);
 }
+
+/// Every ending is reached, and together the routes open every scene and
+/// every picture the scripts can reach. Each is a game of its own, so they
+/// are played at once.
+#[test]
+fn routes_of_the_walkthrough2() {
+    if open2().is_none() {
+        return;
+    }
+    let routes = routes(include_str!("../../../tests/data/routes2.txt"));
+    let mut endings = BTreeSet::new();
+    let mut opened = BTreeSet::new();
+    let mut unseen: Option<BTreeSet<String>> = None;
+    let mut every = BTreeSet::new();
+    std::thread::scope(|s| {
+        let runs: Vec<_> = (routes.iter())
+            .map(|route| {
+                s.spawn(move || {
+                    let mut game = open2().unwrap();
+                    let end = play_route(&mut game, route);
+                    let scenes: BTreeSet<_> = (game.scenes().into_iter())
+                        .filter(|s| s.unlocked && s.id != MOVIE_SCENE)
+                        .map(|s| s.id)
+                        .collect();
+                    let shots = extras::graphics(&game.files.cg, &game.vm);
+                    let unseen: BTreeSet<String> = (shots.iter().flatten())
+                        .filter(|s| !s.seen)
+                        .map(|s| s.path.clone())
+                        .collect();
+                    let ids: BTreeSet<_> = (game.scenes().into_iter())
+                        .filter(|s| s.id != MOVIE_SCENE)
+                        .map(|s| s.id)
+                        .collect();
+                    (end, scenes, unseen, ids)
+                })
+            })
+            .collect();
+        for (route, run) in routes.iter().zip(runs) {
+            let name = &route.name;
+            let (end, scenes, left, ids) = run.join().unwrap();
+            assert_eq!(end, Ok(route.ending), "{name}");
+            assert_eq!(scenes, route.scenes.iter().cloned().collect(), "{name}");
+            endings.extend(route.ending);
+            opened.extend(scenes);
+            every = ids;
+            unseen = Some(match unseen.take() {
+                None => left,
+                Some(u) => u.intersection(&left).cloned().collect(),
+            });
+        }
+    });
+    assert_eq!(endings, (-1..5).collect());
+    // `S2_END2::Ｃ５`, the only one to set `rep010`, needs `FLAG003` under 8
+    // at the end, but it grows by one each of the 14 nights and the choices
+    // take at most 4 off.
+    let missed: Vec<_> = every.difference(&opened).collect();
+    assert_eq!(missed, ["rep010"]);
+    // No script sets `CG0025`, `CG0045` or `CG0075`; `CG0077` wants
+    // `FLAG464`, which nothing sets either; `CG0079` (理香's ending with
+    // `FLAG003` at 12 or less) cannot be, as her route goes through
+    // `S2_RIKA::0806_n_floor`, which wants `FLAG003` at 4 or more on the
+    // sixth night.
+    let unseen: Vec<_> = unseen.unwrap().into_iter().collect();
+    let names: Vec<_> = (unseen.iter())
+        .map(|p| p.trim_start_matches("GRAPHIC/").trim_end_matches(".CGD"))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "ev11b", "ev21cx", "ev21cx_h", "ev21cy", "ev21cy_h", "ev21cz", "ev21cz_h", "ev34d",
+            "ev35b", "ev36b"
+        ]
+    );
+}

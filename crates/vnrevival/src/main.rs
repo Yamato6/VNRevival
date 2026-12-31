@@ -1132,11 +1132,44 @@ mod tests {
     /// `summer-radish-*.png`).
     #[test]
     fn summer_radish_interface_tour() {
-        let Some(dir) = std::env::var_os("SUMMER_RADISH_GAME_DIR") else {
-            eprintln!("SUMMER_RADISH_GAME_DIR not set, skipping");
+        summer_radish_tour(SummerRadishTour {
+            var: "SUMMER_RADISH_GAME_DIR",
+            engine: "summer-radish",
+            names: true,
+            sure: (300, 420),
+        });
+    }
+
+    /// The same with サマーラディッシュ２, which asks no names (needs
+    /// `SUMMER_RADISH2_GAME_DIR`; screenshots are `summer-radish2-*.png`).
+    #[test]
+    fn summer_radish2_interface_tour() {
+        summer_radish_tour(SummerRadishTour {
+            var: "SUMMER_RADISH2_GAME_DIR",
+            engine: "summer-radish2",
+            names: false,
+            sure: (300, 425),
+        });
+    }
+
+    /// What differs between the two Summer Radish games in their tour.
+    struct SummerRadishTour {
+        var: &'static str,
+        /// The engine, which names the screenshots too.
+        engine: &'static str,
+        /// Whether a new game asks for the names first.
+        names: bool,
+        /// Where the はい of the uniform's question is in the game.
+        sure: (i32, i32),
+    }
+
+    fn summer_radish_tour(tour: SummerRadishTour) {
+        let Some(dir) = std::env::var_os(tour.var) else {
+            eprintln!("{} not set, skipping", tour.var);
             return;
         };
-        let scratch = std::env::temp_dir().join(format!("vnr-srv-tour-{}", std::process::id()));
+        let scratch =
+            (std::env::temp_dir()).join(format!("vnr-{}-tour-{}", tour.engine, std::process::id()));
         let _ = std::fs::remove_dir_all(&scratch);
         let options = LaunchOptions {
             saves: Some(scratch.join("saves")),
@@ -1144,7 +1177,7 @@ mod tests {
             ..LaunchOptions::default()
         };
         let (info, session) = open(Path::new(&dir), &options).unwrap();
-        assert_eq!(info.engine, "summer-radish");
+        assert_eq!(info.engine, tour.engine);
         std::fs::create_dir_all(scratch.join("data")).unwrap();
         vnr_core::GameSettings { unlock_all: true }
             .store(&scratch.join("saves"))
@@ -1167,7 +1200,7 @@ mod tests {
         let shoot = |canvas: &Canvas, name: &str| {
             if let Some(out) = &shots {
                 canvas
-                    .save_png(&Path::new(out).join(format!("summer-radish-{name}.png")))
+                    .save_png(&Path::new(out).join(format!("{}-{name}.png", tour.engine)))
                     .unwrap();
             }
         };
@@ -1178,24 +1211,29 @@ mod tests {
         };
         let key = InputEvent::KeyDown;
 
-        // A place of the 800×600 game, which fills 960×720 from x = 160.
-        let at = |x: i32, y: i32| click(160 + x * 6 / 5, y * 6 / 5);
-
         let canvas = vnr_core::run_headless(&mut shell, &mixer, 3, &[]);
         shoot(&canvas, "menu");
-        // A new game asks for the names first, then for the uniform.
+        // A new game asks for the names first (Ver1.1), then for the
+        // uniform.
         let canvas = vnr_core::run_headless(&mut shell, &mixer, 3, &[(0, click(600, 260))]);
-        assert!(!shell.in_game(), "no names asked");
-        shoot(&canvas, "names");
-        vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::Escape))]);
+        if tour.names {
+            assert!(!shell.in_game(), "no names asked");
+            shoot(&canvas, "names");
+            vnr_core::run_headless(&mut shell, &mixer, 1, &[(0, key(Key::Escape))]);
+        }
         assert!(shell.in_game());
         let canvas = vnr_core::run_headless(&mut shell, &mixer, 80, &[]);
         shoot(&canvas, "uniforms");
-        // The middle one, a click to be asked, and はい.
-        vnr_core::run_headless(&mut shell, &mixer, 80, &[(0, at(400, 300))]);
-        let canvas = vnr_core::run_headless(&mut shell, &mixer, 80, &[(0, at(400, 300))]);
+        // The middle uniform, a click to be asked, and はい, the mouse brought over
+        // each first. The 800×600 game fills 960×720 from x = 160.
+        let over = |(x, y): (i32, i32)| {
+            let (x, y) = (160 + x * 6 / 5, y * 6 / 5);
+            [(0, InputEvent::MouseMove { x, y }), (1, click(x, y))]
+        };
+        vnr_core::run_headless(&mut shell, &mixer, 80, &over((400, 300)));
+        let canvas = vnr_core::run_headless(&mut shell, &mixer, 80, &over((400, 300)));
         shoot(&canvas, "uniform-sure");
-        vnr_core::run_headless(&mut shell, &mixer, 80, &[(0, at(300, 420))]);
+        vnr_core::run_headless(&mut shell, &mixer, 80, &over(tour.sure));
         // Enter goes on until a message can be saved.
         let mut frames = 0;
         while !shell.session().can_save() {
