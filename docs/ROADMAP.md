@@ -111,7 +111,7 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
   patch packs listed
 - [x] Script machine: the patch scripts, the game's own functions, the scrolling pictures
 - [x] Scene, sound and text; the affection meter
-- [ ] Message window and wipes, compared with the original
+- [x] Message window and wipes, compared with the original
 - [ ] Title, opening movie, uniforms and maps, extras, staff roll
 - [ ] Saves, globals, settings, translations
 - [ ] Every ending reached headless from a walkthrough; interface tour

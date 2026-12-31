@@ -694,6 +694,9 @@ impl Game {
     /// `WIPE` (`Graphic_StartWipe` `0x100035f0`). White and black take
     /// the old screen's place at once and only the new one fades in
     /// (`Wipe_Fade.mod` `0x10001310`, with the flag at `+0x30` set).
+    /// Kinds `0x100` to `0x6ff` wipe through `ALPMASK/<low byte>.ALP`
+    /// with edge sharpness `s` = high byte − 1 (`0x400` on: 3 000 ms and
+    /// the high byte less 3); without the mask nothing moves.
     fn start_wipe(&mut self, kind: i32) {
         let old = self.shown_canvas.clone();
         self.show_stage();
@@ -703,8 +706,20 @@ impl Game {
             1 => (WipeKind::Cross, 300),
             3 => (WipeKind::FromColor(Color::WHITE), 1000),
             4 => (WipeKind::FromColor(Color::BLACK), 1000),
-            // The masks of 0x100 on are never used, nor in the packs.
-            5 | 0x400..=0x6ff => (WipeKind::Cross, 3000),
+            5 => (WipeKind::Cross, 3000),
+            0x100..=0x6ff => {
+                let (kind, ms) = if kind >= 0x400 {
+                    (kind - 0x300, 3000)
+                } else {
+                    (kind, 1000)
+                };
+                let path = format!("GRAPHIC/ALPMASK/{:04}.ALP", kind & 0xff);
+                let Some(mask) = self.assets.mask(&path) else {
+                    return;
+                };
+                let s = (kind >> 8) as u32 - 1;
+                (WipeKind::Mask(Arc::new(mask), s), ms)
+            }
             0x8000 => (WipeKind::Cross, 4000),
             _ => (WipeKind::Cross, 1000),
         };

@@ -15,10 +15,10 @@
 //!   and 256 past it, with `t = progress - 128` held between -128 and
 //!   `128 >> s`. `func_Fade` sets `s` to 2.
 //!
-//! How the mask wipe's progress runs over the time is computed in
-//! floating point that the decompiler loses; it is taken to run from 0
-//! to `128 + (128 >> s)` (provisional), so that the last pixels finish
-//! at the end.
+//! `WipeBase.mod` (`0x100017c0`) hands each module the elapsed time over
+//! the length, 0.0 to 1.0; the mask wipe's progress is that fraction
+//! times `128 + (128 >> s)`, truncated (`Wipe_AlphaFade.mod` of Summer
+//! Radish, `0x10001523`), so that the last pixels finish at the end.
 
 use std::sync::Arc;
 

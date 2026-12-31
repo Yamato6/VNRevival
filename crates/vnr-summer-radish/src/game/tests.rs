@@ -683,15 +683,7 @@ fn wipes_take_their_time_under_the_window() {
     p.step(&[]);
     let before = window(&p.canvas);
     let paths = ["GRAPHIC/BG002_1.BGD", "GRAPHIC/BG013_0.BGD"];
-    let wipes = [
-        (1, 300),
-        (2, 1000),
-        (3, 1000),
-        (4, 1000),
-        (0x100, 1000),
-        (0x400, 3000),
-        (0x8000, 4000),
-    ];
+    let wipes = [(1, 300), (2, 1000), (3, 1000), (4, 1000), (0x8000, 4000)];
     for (i, (kind, ms)) in wipes.into_iter().enumerate() {
         p.game.stage.load_back(paths[i % 2].into(), (0, 0));
         p.game.frame = p.number;
@@ -711,6 +703,13 @@ fn wipes_take_their_time_under_the_window() {
         p.shot(&format!("wipe{kind:04x}"));
         // The window is opaque enough there to tell it from no window.
         assert_ne!(window(&p.canvas), window(&p.game.shown_canvas), "{kind:#x}");
+    }
+    // Ver1.1 has no masks: kinds 0x100 to 0x6ff change the screen at once.
+    for kind in [0x100, 0x400] {
+        p.game.wipe = None;
+        p.game.mode = Mode::Running;
+        p.game.start_wipe(kind);
+        assert!(p.game.wipe.is_none(), "{kind:#x}");
     }
     assert!(!before.is_empty());
     // Nothing takes time while skipping, nor without a wipe.

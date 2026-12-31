@@ -338,6 +338,37 @@ impl Canvas {
         }
     }
 
+    /// Draws `sprite` as blitters with 7-bit alpha do: the alpha becomes
+    /// `a7 = a * 128 / 255` and each channel is `c * a7 / 128 + d * (128 -
+    /// a7) / 128`, both terms truncated. Over a see-through pixel it is
+    /// [`Canvas::draw`].
+    pub fn draw_7bit(&mut self, sprite: &Sprite, x: i32, y: i32) {
+        let Some((dx, dy, sx, sy, cw, ch)) = self.clip(x, y, sprite.width, sprite.height) else {
+            return;
+        };
+        let dst_stride = self.width as usize * 4;
+        let src_stride = sprite.width as usize * 4;
+        for row in 0..ch {
+            let d = (dy + row) * dst_stride + dx * 4;
+            let s = (sy + row) * src_stride + sx * 4;
+            let dst = &mut self.pixels[d..d + cw * 4];
+            let src = &sprite.pixels[s..s + cw * 4];
+            for (dp, sp) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+                match (sp[3], dp[3]) {
+                    (0, _) => {}
+                    (a, 255) => {
+                        let a7 = u32::from(a) * 128 / 255;
+                        for c in 0..3 {
+                            let (s, d) = (u32::from(sp[c]), u32::from(dp[c]));
+                            dp[c] = (s * a7 / 128 + d * (128 - a7) / 128) as u8;
+                        }
+                    }
+                    (a, _) => over(dp, sp[0], sp[1], sp[2], a),
+                }
+            }
+        }
+    }
+
     /// Draws an 8-bit coverage mask (`width * height` bytes) in `color`
     /// with its top-left corner at `(x, y)`. Used for text.
     pub fn draw_mask(
@@ -528,6 +559,22 @@ impl Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Summer Radish 2's window fill (alpha 204) over a wall colour.
+    #[test]
+    fn seven_bit_alpha_truncates_each_term() {
+        let mut canvas = Canvas::new(2, 1);
+        canvas.clear(Color::rgb(114, 72, 74));
+        let sprite = Sprite {
+            width: 2,
+            height: 1,
+            pixels: vec![3, 7, 66, 204, 9, 9, 9, 255],
+        };
+        canvas.draw_7bit(&sprite, 0, 0);
+        // a7 = 102: 3*102/128 + 114*26/128 = 2 + 23.
+        assert_eq!(canvas.pixel(0, 0), Color::rgb(25, 19, 67));
+        assert_eq!(canvas.pixel(1, 0), Color::rgb(9, 9, 9));
+    }
 
     #[test]
     fn blended_sprites_keep_what_is_under_their_holes() {

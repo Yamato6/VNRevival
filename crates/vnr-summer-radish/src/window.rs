@@ -280,6 +280,9 @@ pub struct Window {
     /// Plain and lit, then the same for a choice taken before.
     plates: Vec<Plate>,
     plate_height: i32,
+    /// `Left` and `Right` of `[Select]`: the room either side of a
+    /// choice's middle that can be clicked.
+    plate_ends: (i32, i32),
     /// Text colours in the order of `plates`.
     colors: [Color; 4],
 }
@@ -392,6 +395,11 @@ impl Window {
                     piece.cut(&select)
                 })
             })
+            // `Select_Run` sizes the right piece by `Left`'s width.
+            .map(|[left, middle, right]| {
+                let right = stretched(&right, left.width);
+                [left, middle, right]
+            })
             .collect();
         Ok(Self {
             frame: message("Window").cut(&sheet),
@@ -406,6 +414,7 @@ impl Window {
             buttons,
             plates,
             plate_height,
+            plate_ends: (widths[0], widths[2]),
             colors: ["FirstCOLOFF", "FirstCOLON", "SecondCOLOFF", "SecondCOLON"]
                 .map(|key| color(&ini, key)),
         })
@@ -438,7 +447,7 @@ impl Window {
             canvas.fill_rect(t.x, t.y, t.w as u32, t.h as u32, Color::BLACK);
         }
         let (x, y) = self.frame_at;
-        canvas.draw(&self.frame, x, y, look.window.max(1));
+        blit(canvas, &self.frame, x, y, look.window.max(1));
         for b in &self.buttons {
             // `FUN_10002d70`.
             let on = match b.button {
@@ -449,7 +458,7 @@ impl Window {
             };
             let lit = shown.hover == Some(b.button);
             if let Some(p) = b.pictures.get(usize::from(lit) + 2 * usize::from(on)) {
-                canvas.draw(p, b.place.x, b.place.y, 255);
+                canvas.draw_7bit(p, b.place.x, b.place.y);
             }
         }
         if shown.plate >= 0 {
@@ -478,7 +487,7 @@ impl Window {
                 Pace::Skip => 2,
             }];
             let n = (ms / mark.ms) as usize % mark.frames.len();
-            canvas.draw(&mark.frames[n], mark.at.0, mark.at.1, 255);
+            canvas.draw_7bit(&mark.frames[n], mark.at.0, mark.at.1);
         }
     }
 
@@ -492,7 +501,7 @@ impl Window {
     ) {
         let (x, y) = self.name_at;
         let base = &self.name_base;
-        canvas.draw(base, x, y, look.window.max(1));
+        blit(canvas, base, x, y, look.window.max(1));
         let (w, h) = (base.width as i32, base.height as i32);
         let row = Area {
             y: self.name.y + shown.plate * self.name.h,
@@ -518,27 +527,31 @@ impl Window {
             }
             None => {
                 let picture = row.cut(&self.names);
-                canvas.draw(&picture, x + (w - row.w) / 2, y + (h - row.h) / 2, 255);
+                canvas.draw_7bit(&picture, x + (w - row.w) / 2, y + (h - row.h) / 2);
             }
         }
     }
 
-    /// Where each choice stands: one under the other around the middle of
-    /// the screen, all as wide as the widest (`Select_Run` `0x10008bd0`).
+    /// Where each choice can be clicked: one under the other around the
+    /// middle of the screen, all as wide as the widest (`Select_Run`
+    /// `0x10008bd0`). The middle of the plate is the widest text and
+    /// `CHOICE_MARGIN` on each side, centred; `Left` and `Right` are
+    /// outside it. Halves are taken as the original takes them, so an odd
+    /// size puts the plates a pixel lower or more left.
     fn choice_places(&self, font: &mut Font, items: &[Item], look: &Look) -> Vec<Area> {
-        let ends = (self.plates.first()).map_or(0, |p| (p[0].width + p[2].width) as i32);
+        let (left, right) = self.plate_ends;
         let widest = (items.iter())
-            .map(|i| font.measure(&i.text, look.size).ceil() as i32)
+            .map(|i| text_width(font, &i.text, look.size))
             .max()
             .unwrap_or(0);
-        let w = (widest + 2 * CHOICE_MARGIN + ends).min(canvas_width());
+        let middle = (widest + 2 * CHOICE_MARGIN).min(canvas_width() - left - right);
         let step = self.plate_height + CHOICE_GAP;
-        let top = (canvas_height() - step * items.len() as i32 + CHOICE_GAP) / 2;
+        let top = canvas_height() / 2 - step * items.len() as i32 / 2 + CHOICE_GAP / 2;
         (0..items.len() as i32)
             .map(|i| Area {
-                x: (canvas_width() - w) / 2,
+                x: (canvas_width() - middle) / 2 - left,
                 y: top + i * step,
-                w,
+                w: left + middle + right,
                 h: self.plate_height,
             })
             .collect()
@@ -567,21 +580,63 @@ impl Window {
         for (i, (item, a)) in items.iter().zip(places).enumerate() {
             let which = usize::from(hover == Some(i)) + 2 * usize::from(item.seen);
             let [left, middle, right] = &self.plates[which];
-            let (l, r) = (left.width as i32, right.width as i32);
-            canvas.draw(left, a.x, a.y, 255);
-            let room = (a.w - l - r).max(0) as u32;
-            canvas.blend_sprite_scaled(middle, a.x + l, a.y, room, a.h as u32);
-            canvas.draw(right, a.x + a.w - r, a.y, 255);
+            let (l, r) = self.plate_ends;
+            let room = (a.w - l - r).max(0);
+            canvas.draw_7bit(left, a.x, a.y);
+            canvas.draw_7bit(&stretched(middle, room as u32), a.x + l, a.y);
+            // The right piece, squeezed to `Left`'s width, starts where the
+            // middle ends.
+            canvas.draw_7bit(right, a.x + l + room, a.y);
             // A choice wider than the screen, in a translation, is smaller.
-            let size = fitted(font, &item.text, look.size, room as i32 - CHOICE_MARGIN);
-            let x = a.x as f32 + (a.w as f32 - font.measure(&item.text, size)) / 2.0;
-            let y = a.y as f32 + (a.h as f32 - size) / 2.0 - font.em_drop(size);
+            let size = fitted(font, &item.text, look.size, room - CHOICE_MARGIN);
+            // Each text is centred on the screen with its margins, and
+            // centred in the plate's height, in whole pixels.
+            let boxed = text_width(font, &item.text, size) + 2 * CHOICE_MARGIN;
+            let x = ((canvas_width() - boxed) / 2 + CHOICE_MARGIN) as f32;
+            let y = (a.y + (a.h - size.round() as i32) / 2) as f32 - font.em_drop(size);
             let style = TextStyle {
                 size,
                 ..style(look, self.colors[which])
             };
             pen.line(canvas, font, x, y, &item.text, style);
         }
+    }
+}
+
+/// The width of `text` in whole pixels, as the original measures it.
+fn text_width(font: &mut Font, text: &str, size: f32) -> i32 {
+    font.measure(text, size).floor() as i32
+}
+
+/// `sprite` made `width` wide by picking columns, as the original's
+/// textures stretch (16.16 fixed-point steps from the left).
+fn stretched(sprite: &Sprite, width: u32) -> Sprite {
+    if sprite.width == 0 || width == sprite.width {
+        return sprite.clone();
+    }
+    let step = (u64::from(sprite.width) << 16) / u64::from(width.max(1));
+    let stride = sprite.width as usize * 4;
+    let mut pixels = Vec::with_capacity(width as usize * sprite.height as usize * 4);
+    for row in sprite.pixels.chunks_exact(stride) {
+        for d in 0..u64::from(width) {
+            let s = ((d * step) >> 16) as usize * 4;
+            pixels.extend_from_slice(&row[s..s + 4]);
+        }
+    }
+    Sprite {
+        width,
+        height: sprite.height,
+        pixels,
+    }
+}
+
+/// Draws a window piece at the player's opacity: as the original at the
+/// default, lighter or darker otherwise.
+fn blit(canvas: &mut Canvas, sprite: &Sprite, x: i32, y: i32, opacity: u8) {
+    if opacity == 255 {
+        canvas.draw_7bit(sprite, x, y);
+    } else {
+        canvas.draw(sprite, x, y, opacity);
     }
 }
 

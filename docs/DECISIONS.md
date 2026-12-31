@@ -280,3 +280,13 @@ the slot of the same number, so the slot gave the same answer there;
 Summer Radish 2 does not (さゆら, 2, stands in slot 3). The name plates
 are a table per edition (`Edition::speakers`); plate 0 is the hero's, and
 written with his name, only in Ver1.1 (in Summer Radish 2 it is りでる's).
+
+**D39. The original's layout arithmetic is copied, its glyph metrics are
+not.** Where the program places or blends something, VNRevival does the
+same sums in the same integers: MainSystem's textures are mixed with 7-bit
+alpha, each term truncated (`Canvas::draw_7bit`), choice plates are centred
+by halves taken one at a time, and the right end of a plate is squeezed to
+the left end's width, as `Select_Run` does. The width of a text is
+VNRevival's own: GDI's hinted advances are not emulated, so glyphs, and
+the plates sized by them, may sit a few pixels from the original's with
+the game's own font.

@@ -14,6 +14,7 @@ use overflow_mainsystem::xml_script::picture_suffix;
 use vnr_core::ogg::Ogg;
 use vnr_core::{Clip, Sprite};
 use vnr_mainsystem::assets::{Assets as Packs, Picture, pack_dir};
+use vnr_mainsystem::wipe::Mask;
 
 use crate::PACKS;
 use crate::vm::{self, Library};
@@ -83,6 +84,17 @@ impl Assets {
 
     pub fn sprite(&mut self, path: &str) -> Option<Arc<Sprite>> {
         Some(self.packs.picture(path)?.sprite)
+    }
+
+    /// A wipe mask (`GRAPHIC/ALPMASK/nnnn.ALP`), `None` without a word when the
+    /// game has none (Ver1.1 ships no masks).
+    pub fn mask(&mut self, path: &str) -> Option<Mask> {
+        let (width, height, values) = self.has(path).then(|| self.packs.mask(path))??;
+        Some(Mask {
+            width,
+            height,
+            values,
+        })
     }
 
     pub fn click_map(&mut self, path: &str) -> Option<Cmap> {
