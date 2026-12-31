@@ -81,6 +81,7 @@ game and plays its original scripts on Windows, macOS and Linux, much as
 | [妹でいこう！](https://yamato6.github.io/VNRevival-web/games/imouto-de-ikou/) | 2002 | Overflow MainSystem | ✅ Complete |
 | [ぷれじゃ〜ボックス](https://yamato6.github.io/VNRevival-web/games/pleasure-box/) | 2001 | OverflowADV2 build 201 | ✅ Complete |
 | [サマー・ラディッシュ・バケーション！！](https://yamato6.github.io/VNRevival-web/games/summer-radish/) Ver1.1 | 2004 | Overflow MainSystem (XML) | ✅ Complete |
+| [サマーラディッシュ２](https://yamato6.github.io/VNRevival-web/games/summer-radish2/) | 2004 | Overflow MainSystem (XML) | ✅ Complete |
 
 **Complete** means playable from start to finish on the original
 scripts, with every engine function the scripts use implemented and
@@ -114,6 +115,10 @@ published walkthroughs to the endings. Each game's page on the
   maps of the day, the night and the shop, the CG, sound and replay
   modes; it loads the original's saves and counts what was read and
   unlocked there.
+* **サマーラディッシュ２** — the title, the uniform select, the four maps
+  of each day with who is where, the affection chart, the scrolling
+  panoramas, the mask wipes and the CG, sound and replay modes; it also
+  loads the original's saves.
 
 </details>
 
@@ -152,6 +157,7 @@ Get the package for your system from the
 | 妹でいこう！ | `MainSystem.exe`, `GAME.INI`, `pack` and `module` |
 | ぷれじゃ〜ボックス | `pleasure.exe`, `OF_ADV21.INI` and `pack` |
 | サマー・ラディッシュ・バケーション！！ | `SummerRadish.exe`, `PACK` and `module` |
+| サマーラディッシュ２ | `SummerRadish2.exe`, `PACK` and `module` |
 
 </details>
 
@@ -319,7 +325,7 @@ choices in [docs/DECISIONS.md](docs/DECISIONS.md).
 - [x] Universal interface: library, menus, saves, history, settings, extras, accessibility, languages
 - [x] Translation mods (text) — replacing pictures and sounds is in progress
 - [x] Pure Mail · Large PonPon · 果てしなく青い · Snow Radish Vacation
-- [x] 妹でいこう！ · ぷれじゃ〜ボックス · サマー・ラディッシュ・バケーション！！
+- [x] 妹でいこう！ · ぷれじゃ〜ボックス · サマー・ラディッシュ・バケーション！！ · サマーラディッシュ２
 - [ ] More engines
 
 ## License

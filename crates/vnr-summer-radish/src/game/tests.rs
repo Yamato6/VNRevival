@@ -2009,6 +2009,9 @@ fn play_route(game: &mut Game, route: &Route) -> Result<Option<i32>, String> {
                 if made != route.steps.len() {
                     return Err(format!("ended after {made} of {}", route.steps.len()));
                 }
+                if !game.vm.reported().is_empty() {
+                    return Err(format!("the machine reported {:?}", game.vm.reported()));
+                }
                 return Ok(Some(ending_logo(game)));
             }
             _ => {}

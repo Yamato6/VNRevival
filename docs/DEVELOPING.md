@@ -94,6 +94,7 @@ points at the install: `ADV2_GAME_DIR` for Pure Mail, `LPP_GAME_DIR` for
 Large PonPon, `TCD3_GAME_DIR` for 果てしなく青い, `ADV3_GAME_DIR` for Snow
 Radish Vacation, `PBOX_GAME_DIR` for ぷれじゃ〜ボックス,
 `SUMMER_RADISH_GAME_DIR` for サマー・ラディッシュ・バケーション！！,
+`SUMMER_RADISH2_GAME_DIR` for サマーラディッシュ２,
 `MAINSYSTEM_GAME_DIR` for 妹でいこう！ (whose own tests
 save screenshots of the prologue, the title and the staff roll to
 `MAINSYSTEM_SHOTS`). With `VNR_SHOT_DIR` set,
@@ -109,8 +110,9 @@ Vacation, whose tests save the uniform select, the title, a choice, the
 map, every scene of the replay list, the opening, the staff roll and its
 history; サマー・ラディッシュ・バケーション！！ has one as well, and
 `summer_radish_interface_tour`, while its own tests save the prologue to
-`SUMMER_RADISH_SHOTS`). `TCD3_ROUTE` and `ADV3_ROUTE` name the one route
-to play.
+`SUMMER_RADISH_SHOTS`; サマーラディッシュ２ has
+`routes_of_the_walkthrough2` and `summer_radish2_interface_tour`).
+`TCD3_ROUTE` and `ADV3_ROUTE` name the one route to play.
 `each_game_is_claimed_by_one_backend`
 checks that every installed game is recognised by its own backend only.
 
@@ -119,6 +121,7 @@ ADV2_GAME_DIR="/path/to/PMAILDVD" LPP_GAME_DIR="/path/to/LPONPON" \
 TCD3_GAME_DIR="/path/to/AO_VO" ADV3_GAME_DIR="/path/to/SNOWRADISH" \
 MAINSYSTEM_GAME_DIR="/path/to/PlentyOfPretty" PBOX_GAME_DIR="/path/to/PBOX" \
 SUMMER_RADISH_GAME_DIR="/path/to/SummerRadish1.1" \
+SUMMER_RADISH2_GAME_DIR="/path/to/SummerRadish2" \
 cargo test
 ```
 
@@ -944,6 +947,64 @@ shows at each visit. `every_scene_plays_to_its_end`,
 `plays_a_translation` check the rest; `vm/tests.rs` plays 60 whole games
 and replays a save from any step.
 `summer_radish_interface_tour` (in `vnrevival`) shoots the interface.
+
+## サマーラディッシュ２: what is implemented
+
+サマーラディッシュ２ runs on the same modules as Ver1.1 but for its own
+`SummerRadish2.sdll`, and reads its property file from `SRadish2.conf`.
+It is a second backend of `vnr-summer-radish` (`SummerRadish2`, D37):
+an `Edition` value chooses the module's functions and the tables that
+differ (uniforms, maps, places, name plates, scenes, track titles, the
+opening movie), and everything else is Ver1.1's code. A folder with
+`module/SummerRadish2.sdll` belongs to this backend only. The game's
+update packs (`GRAPHIC000`, `INI000`, `SCRIPT000`, `VOICE000`) are read
+before the main packs of the same name, as the engine does, so 53 of
+its 65 scripts come from `SCRIPT000.cmp`.
+
+Implemented: the five functions of `SummerRadish2.sdll`. `UNISELECT` is
+the uniform select with its own layout and spoken prompts; `MAPSELECT`
+shows four maps a day of eleven places, with the date, the time, the
+faces of who is where and the lit place's name, keeping the original's
+key rows (the arrow keys read the row after the lit place); `TOPLADY`
+picks the heroine with the most affection; `KANJYOINFO` and
+`KANJYOINFOEND` are known but do nothing, since no script calls them:
+`kanjyou.XML` draws the affection chart itself with `LOADCHAR`. The
+other script constructs new to this game: pictures placed at `x`, `y`,
+the panorama scroll of `SCROLLCG`, more than one mouth moving for a
+message (`ADDVOICEANIMECHAR`), `WAITTIME` given a string, and
+statements outside a block, run in file order. Mask wipes come from
+`ALPMASK` with the sharpness of the wipe's high byte; a wipe without a
+mask is cut. The window, name plates, marks and choice plates are drawn
+with the original's 7-bit alpha, and choice plates are laid out as
+`Select_Run` does, the right piece squeezed to the left's width. The
+title is the one page of `EASYTITLE.INI`, with the extras once an ending
+is reached; the opening movie is `opening.mpg`; the CG, sound and
+replay modes and the staff roll are Ver1.1's with this game's tables.
+Saves, the original's saves and `GLOBAL.DAT` work as in Ver1.1; this
+game has no hero's names, and its options are the voices and the body
+hair of りでる, さゆら and りん.
+
+The differences are Ver1.1's, plus:
+
+- The text of choice plates is measured with the font's own advances,
+  not GDI's hinted ones, so it may stand a pixel or two away from the
+  original's (D39).
+- Eight scripts play `SE/111`, which is not in the game, and 3 145
+  voices the scripts name have no file; nothing plays in their place.
+
+`routes_of_the_walkthrough2` (`src/game/tests/two.rs`) plays the routes
+of `tests/data/routes2.txt`: a published walkthrough of five routes,
+mended where it disagrees with the scripts, and three more read from the
+scripts (さゆら's ending, the bad ending and the first scene of りん).
+Together they reach every ending and open every scene and picture but
+those no script can open: CG0025, CG0045 and CG0075 are never set,
+CG0077 needs a flag no script sets, and CG0079 and the replay scene
+`rep010` need 理香's affection low at the end, which her route cannot
+leave. The other tests of `two.rs` cover the title, the uniform select,
+the maps, every scene, the extras, the wipes, the choice plates, the
+saves and a translation; `vm/tests.rs` plays whole games of both
+editions. `summer_radish2_interface_tour` (in `vnrevival`) shoots the
+interface.
 
 ## Working on VNTools-rs at the same time
 

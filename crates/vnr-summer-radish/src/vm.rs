@@ -487,6 +487,11 @@ impl Machine {
         self.edition
     }
 
+    /// What the machine could not do, each once.
+    pub fn reported(&self) -> &[String] {
+        &self.reported
+    }
+
     /// Runs a script from nothing: no locals, no history (host message 0).
     pub fn start(&mut self, file: &str) -> Result<(), String> {
         self.locals.clear();
