@@ -129,6 +129,15 @@ impl Program {
     pub fn resource(&self, no: u16) -> Option<ResourceView<'_>> {
         self.resources.get(&no)?.resource_view()
     }
+
+    /// Value 0 of resource `no`, which says what it is (0 a message, 1
+    /// choices).
+    fn resource_kind(&self, no: u16) -> Option<i32> {
+        let Node::Resource { values, .. } = self.resources.get(&no)? else {
+            return None;
+        };
+        values.first()?.value(ValueKind::Int)?.parse().ok()
+    }
 }
 
 /// The name a script file goes by: no folder or extension, upper case
@@ -605,6 +614,34 @@ impl Machine {
             }
         }
         said
+    }
+
+    /// The text `EasySaveLoad.sdll` keeps as the comment of a save of
+    /// `steps` (`SaveLoad_TakeComment` `0x10002d80`): from the last
+    /// `RESOURCE` back, that of the first message, or the first of the
+    /// choices; none past a `RESOURCE` whose value 0 is −1.
+    pub fn comment_in(&self, steps: &[Record]) -> Option<String> {
+        let game = (steps.iter()).rposition(|r| *r == Record::Restart);
+        let mut program: Option<&Arc<Program>> = None;
+        let mut resources = Vec::new();
+        for record in &steps[game.map_or(0, |at| at + 1)..] {
+            match record {
+                Record::Checkpoint { place, .. } | Record::Call(place) | Record::Return(place) => {
+                    program = self.library.get(&place.file);
+                }
+                Record::Resource(no) => resources.extend(program.map(|p| (p, *no))),
+                _ => {}
+            }
+        }
+        for (program, no) in resources.into_iter().rev() {
+            match program.resource(no) {
+                Some(ResourceView::Message(m)) => return Some(m.text.to_string()),
+                Some(ResourceView::Choices(c)) => return c.first().map(|c| c.text.to_string()),
+                None if program.resource_kind(no) == Some(-1) => return None,
+                None => {}
+            }
+        }
+        None
     }
 
     /// The step of the last choice taken, if the game has had one: where

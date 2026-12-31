@@ -3,7 +3,8 @@
 //!
 //! The list is that of the original's load dialog (`SaveMenu_ListSlots`
 //! `0x10003530`): the quick save, then slots 0 to 49, with the title and
-//! comment that `SMRADISH.INI` keeps for each.
+//! comment that the game's profile (`SMRADISH.INI`, `SummerRadish2.INI`)
+//! keeps for each.
 
 use std::path::{Path, PathBuf};
 
@@ -11,9 +12,6 @@ use overflow_mainsystem::ini::Profile;
 use overflow_mainsystem::xml_save::{LocalData, Record, Value, slots as original};
 use vnr_core::OriginalSave;
 use vnr_core::saves::SlotSummary;
-
-/// The original's own settings, with the titles of its saves.
-pub const PROFILE: &str = "SAVE/SMRADISH.INI";
 
 fn path(root: &Path, slot: u32) -> Option<PathBuf> {
     vnr_core::resolve_ci(root, &format!("SAVE/LOCAL{slot:04}.DAT")).filter(|p| p.is_file())
@@ -36,9 +34,10 @@ pub fn read(root: &Path, slot: u32) -> Result<Vec<Record>, String> {
 }
 
 /// The date of a title as VNRevival writes it, and what follows it, from
-/// `2004年 8月15日(日)  9時 5分　プロローグ`.
+/// `2004年 8月15日(日)  9時 5分　プロローグ`; Summer Radish 2's titles
+/// (`EasySaveLoad.sdll`) are the date alone.
 fn split_title(title: &str) -> Option<(String, &str)> {
-    let (date, progress) = title.split_once('\u{3000}')?;
+    let (date, progress) = title.split_once('\u{3000}').unwrap_or((title, ""));
     let numbers: Vec<u32> = (date.split(|c: char| !c.is_ascii_digit()))
         .filter_map(|n| n.parse().ok())
         .collect();
@@ -49,13 +48,18 @@ fn split_title(title: &str) -> Option<(String, &str)> {
     Some((date, progress))
 }
 
-/// The saves of the original. `last_line` gives the last text of some
-/// steps, with the names of the save.
+/// The saves of the original, whose titles are in `profile` (`CONFIG.INI`
+/// `ProfileName`). `last_line` gives the last text of some steps, with
+/// the names of the save; `progress` says whether titles name the
+/// progress (`進行状況`, Ver1.1).
 pub fn list(
     root: &Path,
+    profile: Option<&str>,
+    progress: bool,
     last_line: impl Fn(&[Record], &dyn Fn(usize) -> Option<String>) -> Option<String>,
 ) -> Vec<OriginalSave> {
-    let profile = vnr_core::resolve_ci(root, PROFILE)
+    let profile = profile
+        .and_then(|profile| vnr_core::resolve_ci(root, profile))
         .and_then(|path| std::fs::read(path).ok())
         .and_then(|data| overflow_mainsystem::ini::read_profile(&data).ok());
     slots(root)
@@ -67,7 +71,7 @@ pub fn list(
             } else {
                 format!("{:02}", slot + 1)
             },
-            summary: summary(root, slot, profile.as_ref(), &last_line),
+            summary: summary(root, slot, profile.as_ref(), progress, &last_line),
         })
         .collect()
 }
@@ -76,6 +80,7 @@ fn summary(
     root: &Path,
     slot: u32,
     profile: Option<&Profile>,
+    progress: bool,
     last_line: impl Fn(&[Record], &dyn Fn(usize) -> Option<String>) -> Option<String>,
 ) -> SlotSummary {
     let kept = |what: &str| {
@@ -102,10 +107,11 @@ fn summary(
     let (saved_at, chapter) = match title.as_deref().map(|t| (t, split_title(t))) {
         Some((_, Some((date, progress)))) => (date, progress.to_string()),
         Some((title, None)) => (String::new(), title.to_string()),
-        None => {
+        None if progress => {
             let progress = original::progress(text(original::PROGRESS));
             (String::new(), progress.to_string())
         }
+        None => Default::default(),
     };
     let name = |n: usize| text(&format!("PlayerName{n:02}")).map(str::to_string);
     SlotSummary {
@@ -130,6 +136,8 @@ mod tests {
             ("2004-08-15 09:05", "プロローグ")
         );
         assert_eq!(split_title("名前"), None);
+        let (date, progress) = split_title("2026年12月30日(水) 21時58分").unwrap();
+        assert_eq!((date.as_str(), progress), ("2026-12-30 21:58", ""));
         assert_eq!(split_title("2004年\u{3000}名前"), None);
     }
 }

@@ -39,7 +39,7 @@ use crate::config::{Config, Face, NAMES};
 use crate::extras::{self, Extras};
 use crate::names;
 use crate::options;
-use crate::originals::{self, PROFILE};
+use crate::originals;
 use crate::screens::{self, Cue, Screen};
 use crate::stage::{self, Positions, Stage};
 use crate::store::{self, Options, Store};
@@ -273,6 +273,19 @@ fn no_font(e: String) -> String {
     format!("no font for the game's text: {e}")
 }
 
+/// A save's comment as `SaveLoad_WriteTitle` (`0x100012f0`) keeps it:
+/// cut to 32 UTF-16 units with a space before it, which the profile
+/// drops.
+fn comment_text(text: &str) -> String {
+    let mut units = 0;
+    (text.chars())
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= 31
+        })
+        .collect()
+}
+
 fn frames(ms: u64) -> u64 {
     (ms * u64::from(FPS)).div_ceil(1000)
 }
@@ -283,7 +296,7 @@ impl Game {
         let mut assets = Assets::open(root)?;
         let shipped = Config::read(&assets.profile("CONFIG")?);
         let mut config = shipped.clone();
-        if let Some(path) = vnr_core::resolve_ci(root, PROFILE)
+        if let Some(path) = (shipped.profile.as_deref()).and_then(|p| vnr_core::resolve_ci(root, p))
             && let Ok(data) = std::fs::read(path)
             && let Ok(profile) = assets::read_profile(&data)
         {
@@ -2056,14 +2069,18 @@ impl Session for Game {
             self.mods = mods::list(dir);
         }
         let own = std::array::from_fn(|i| self.shown_name(i, &self.config.names[i]));
-        let mut fields = names::fields(&self.names_now(), &own, language);
+        // Without `[Player]` there are no names to ask for.
+        let mut fields = Vec::new();
+        if self.config.player {
+            fields = names::fields(&self.names_now(), &own, language);
+        }
         fields.push(self.translation_option(language));
         fields.extend(options::fields(&self.config, &self.shipped, language));
         fields
     }
 
     fn set_option(&mut self, id: &str, value: &str) -> Result<(), String> {
-        if let Some(i) = names::index(id) {
+        if let Some(i) = names::index(id).filter(|_| self.config.player) {
             let own = &self.config.names[i];
             let shown = self.shown_name(i, own);
             // The translation's name stands for the game's own.
@@ -2115,14 +2132,23 @@ impl Session for Game {
     }
 
     fn save(&self) -> Result<SaveData, String> {
-        let progress = match self.vm.locals.get(slots::PROGRESS) {
-            Some(Value::Str(text)) => text.clone(),
-            _ => String::new(),
+        let (progress, excerpt) = if self.vm.edition().easy_save_load() {
+            let comment = self.vm.comment_in(self.vm.history());
+            (
+                String::new(),
+                comment.map_or_else(String::new, |c| comment_text(&self.expand(&c))),
+            )
+        } else {
+            let progress = match self.vm.locals.get(slots::PROGRESS) {
+                Some(Value::Str(text)) => text.clone(),
+                _ => String::new(),
+            };
+            // The last line said: a game loaded at a choice shows no message.
+            let excerpt = (self.told().pop())
+                .map(|(_, said)| said.text)
+                .unwrap_or_default();
+            (progress, excerpt)
         };
-        // The last line said: a game loaded at a choice shows no message.
-        let excerpt = (self.told().pop())
-            .map(|(_, said)| said.text)
-            .unwrap_or_default();
         Ok(SaveData {
             payload: store::save(self.vm.history())?,
             chapter: progress,
@@ -2135,14 +2161,20 @@ impl Session for Game {
     }
 
     fn original_saves(&self) -> Vec<OriginalSave> {
+        let easy = self.vm.edition().easy_save_load();
         let last_line = |steps: &[Record], name: &dyn Fn(usize) -> Option<String>| {
             let name = |n| name(n).unwrap_or_else(|| self.name(n));
+            if easy {
+                let comment = self.vm.comment_in(steps)?;
+                return Some(comment_text(&self.expand_as(&comment, name)));
+            }
             (self.vm.said_in(steps).pop()).map(|(_, said)| match said {
                 Said::Line(line) => self.expand_as(&line.text, name),
                 Said::Choice(text) => format!("→ {}", self.expand_as(&text, name)),
             })
         };
-        originals::list(&self.root, last_line)
+        let profile = self.shipped.profile.as_deref();
+        originals::list(&self.root, profile, !easy, last_line)
     }
 
     fn load_original(&mut self, id: u32) -> Result<(), String> {

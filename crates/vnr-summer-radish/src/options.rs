@@ -106,6 +106,8 @@ mod tests {
         };
         let shipped = Config {
             names: Default::default(),
+            player: true,
+            profile: None,
             characters: vec![
                 character("瞬", None, None),
                 character("神楽", Some(true), Some(true)),

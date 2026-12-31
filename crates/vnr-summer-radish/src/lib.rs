@@ -103,6 +103,14 @@ impl Edition {
         }]
     }
 
+    /// Whether saves are made in `EasySaveLoad.sdll`'s dialog (Summer
+    /// Radish 2): titles without the progress, and the text of the last
+    /// `RESOURCE` as the comment, where Ver1.1's own dialog names
+    /// `進行状況` and leaves the comment empty.
+    pub fn easy_save_load(self) -> bool {
+        self == Edition::Two
+    }
+
     /// The edition of a folder that holds the XML engine (`SCRIPT.mod`).
     /// A folder without either game's module is taken as Ver1.1, as
     /// before Summer Radish 2 was known.

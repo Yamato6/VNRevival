@@ -58,7 +58,14 @@ pub struct Character {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub names: [String; NAMES],
+    /// Whether `[Player]` names the hero: Summer Radish 2 has no section
+    /// and no `PlayerName0n` variable (nor `NameEntry.sdll`).
+    pub player: bool,
     pub characters: Vec<Character>,
+    /// `[System]` `ProfileName`, the original's own settings and the
+    /// titles of its saves, in the game's folder (`SAVE/SMRADISH.INI`,
+    /// `SAVE/SummerRadish2.INI`).
+    pub profile: Option<String>,
 }
 
 /// `Config_DecodeString` (`0x10003cf0`): UTF-8 bytes in hexadecimal, or
@@ -87,9 +94,10 @@ fn color(text: &str) -> Option<Color> {
 
 impl Config {
     pub fn read(ini: &Profile) -> Self {
-        let names = std::array::from_fn(|i| {
-            (ini.get("Player", &format!("PlayerName{i:02}"))).map_or_else(String::new, decode)
-        });
+        let key = |i: usize| format!("PlayerName{i:02}");
+        let names =
+            std::array::from_fn(|i| ini.get("Player", &key(i)).map_or_else(String::new, decode));
+        let player = (0..NAMES).any(|i| ini.get("Player", &key(i)).is_some());
         let characters = (0..)
             .map_while(|i| {
                 let key = |what: &str| format!("CHR{i:03}{what}");
@@ -107,11 +115,18 @@ impl Config {
                 })
             })
             .collect();
-        Self { names, characters }
+        Self {
+            names,
+            player,
+            characters,
+            profile: (ini.get("System", "ProfileName"))
+                .filter(|p| !p.is_empty())
+                .map(|p| p.replace('\\', "/")),
+        }
     }
 
     /// Takes the switches and fonts of the original's own profile
-    /// (`SAVE\SMRADISH.INI` `[CharConfig]`), which override those of
+    /// ([`profile`](Self::profile) `[CharConfig]`), which override those of
     /// `CONFIG.INI`.
     pub fn take_profile(&mut self, ini: &Profile) {
         for (i, c) in self.characters.iter_mut().enumerate() {
@@ -137,7 +152,7 @@ impl Config {
 
     /// The globals `Config_Load` (`0x10006900`) sets.
     pub fn set_globals(&self, globals: &mut Variables) {
-        for (i, name) in self.names.iter().enumerate() {
+        for (i, name) in self.names.iter().enumerate().filter(|_| self.player) {
             globals.insert(format!("PlayerName{i:02}"), Value::Str(name.clone()));
         }
         for c in &self.characters {
@@ -188,6 +203,16 @@ mod tests {
         };
         assert_eq!((a.hair, b.voice, b.hair), (None, Some(true), Some(true)));
         assert!(b.face.mincho && !b.face.bold);
+        assert!(config.player && config.profile.is_none());
+        // Summer Radish 2: no names, and its own profile.
+        let text =
+            "[System]\nProfileName = SAVE\\SummerRadish2.INI\n[Char]\nCHR000Name = @りでる\n";
+        let data: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let two = Config::read(&Profile::parse(&data));
+        assert_eq!(two.profile.as_deref(), Some("SAVE/SummerRadish2.INI"));
+        let mut globals = Variables::new();
+        two.set_globals(&mut globals);
+        assert!(!two.player && !globals.contains_key("PlayerName00"));
         // The effect of a sung line does not change its colours.
         assert_eq!(config.character(0x8001).unwrap().name, "夏日");
     }
