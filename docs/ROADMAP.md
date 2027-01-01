@@ -120,7 +120,7 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
 ### マジカル★ユニティー — Overflow MainSystem without scripts (`vnr-magical-unity`)
 - [x] Detected by its own module (`M-UNITY.sdll`, this build only) and property file (`M-UNITY.CNF`)
 - [x] Game flow: stages, quiz rules, lives and clocks, continue, endings (headless)
-- [x] Scenes, sound, text and movies (the quiz and the game's own screens stand in until done)
+- [x] Scenes, sound, text and movies (battles and the game's own screens stand in until done)
 - [ ] Quiz screen, battles and effects, compared with the original
 - [ ] Logo, title, movies, continue, game over, staff roll; extras
 - [ ] Saves, globals, translations

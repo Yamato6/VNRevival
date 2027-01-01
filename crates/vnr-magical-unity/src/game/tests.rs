@@ -65,6 +65,22 @@ impl Player {
         done(&self.game)
     }
 
+    /// [`Player::until`], answering every question right with the keys
+    /// and holding the skip key if `skip`.
+    fn answering(&mut self, frames: u64, skip: bool, done: impl Fn(&Game) -> bool) -> bool {
+        for _ in 0..frames {
+            if done(&self.game) {
+                return true;
+            }
+            let mut input: Vec<InputEvent> = right_answer_key(&self.game).into_iter().collect();
+            if skip {
+                input.push(InputEvent::KeyDown(Key::Control));
+            }
+            self.step(&input);
+        }
+        done(&self.game)
+    }
+
     fn shoot(&self, name: &str) {
         if let Some(dir) = std::env::var_os("VNR_SHOT_DIR") {
             let path = Path::new(&dir).join(format!("magical-unity-{name}.png"));
@@ -74,6 +90,40 @@ impl Player {
 }
 
 const SECOND: u64 = FPS as u64;
+
+/// The next key that takes the light to the right plate and picks it: down
+/// lights plate 0, right and down move across and down.
+fn right_answer_key(game: &Game) -> Option<InputEvent> {
+    let quiz = game.asking()?;
+    let right = quiz.asked.right_plate();
+    let key = match quiz.hover {
+        None => Key::Down,
+        Some(p) if p == right => Key::Enter,
+        Some(p) if (p ^ right) & 1 != 0 => Key::Right,
+        Some(_) => Key::Down,
+    };
+    Some(InputEvent::KeyDown(key))
+}
+
+fn asking(game: &Game) -> bool {
+    matches!(game.doing, Doing::Ask { .. }) && game.asking().is_some()
+}
+
+/// A player at the first question, skipping there.
+fn at_first_question() -> Option<Player> {
+    let mut player = Player::open()?;
+    let held = [InputEvent::KeyDown(Key::Control)];
+    assert!(player.until(60 * SECOND, &held, asking));
+    player.step(&[InputEvent::KeyUp(Key::Control)]);
+    Some(player)
+}
+
+/// The middle of plate `i`'s rectangle.
+fn plate_middle(i: usize) -> (i32, i32) {
+    let x = if i & 1 == 0 { 0x71 } else { 0x192 } + 0x11d / 2;
+    let y = if i & 2 == 0 { 0x200 } else { 0x225 } + 0x21 / 2;
+    (x, y)
+}
 
 fn in_line(game: &Game, line: usize) -> bool {
     matches!(game.request(), Request::Line { line: l, .. } if *l == line)
@@ -118,24 +168,25 @@ fn the_prologue_plays() {
         player.game.text_lines(),
         ["【クリス】", "よぉーし！　行くよ！"]
     );
-    // The battles stand in; the next scene is the boss's.
-    assert!(player.until(30 * SECOND, &[], |g| {
+    // The battles stand in; answered right, the next scene is the boss's.
+    assert!(player.answering(90 * SECOND, false, |g| {
         g.flow().command() == Some(5) && in_line(g, 0)
     }));
     assert!(player.game.text_lines()[0].contains("フィオナ"));
 }
 
-/// Holding the skip key runs a whole game through to the staff roll and
-/// back to the menu in a few seconds of game time.
+/// Holding the skip key (and answering right) runs a whole game through to
+/// the staff roll and back to the menu.
 #[test]
 fn skipping_runs_through_the_game() {
     let Some(mut player) = Player::open() else {
         return;
     };
-    let held = [InputEvent::KeyDown(Key::Control)];
     let mut stages = BTreeSet::new();
-    let done = (0..60 * SECOND).any(|_| {
-        let event = player.step(&held);
+    let done = (0..120 * SECOND).any(|_| {
+        let mut input = vec![InputEvent::KeyDown(Key::Control)];
+        input.extend(right_answer_key(&player.game));
+        let event = player.step(&input);
         stages.insert(player.game.flow().stage());
         event == SessionEvent::ToMenu
     });
@@ -243,4 +294,154 @@ fn every_named_file_exists() {
         expected.iter().filter(|m| m.contains("ワーニング")).count(),
         65
     );
+}
+
+/// A question shows its three lines and the four answers in the plates'
+/// order; the keys move the light (down lights plate 0) and Enter picks:
+/// right, the ○ shows with SE 001 until the enemy's voice ends.
+#[test]
+fn a_question_is_answered_with_the_keys() {
+    let Some(mut player) = at_first_question() else {
+        return;
+    };
+    let quiz = player.game.asking().unwrap();
+    let asked = quiz.asked;
+    let question = player.game.quiz.questions[asked.question].clone();
+    let mut text = question.lines.to_vec();
+    text.extend(
+        asked
+            .order
+            .map(|a| question.answers[usize::from(a)].clone()),
+    );
+    assert_eq!(quiz.text(), text);
+    assert_eq!(quiz.hover, None, "the pointer is on no plate");
+    assert!(player.game.hud_shown, "stage 1 has the TOPBAR");
+    player.until(SECOND / 2, &[], |_| false);
+    player.shoot("quiz");
+    let lives = player.game.flow().lives();
+    let hp = player.game.flow().battle().unwrap().1;
+    player.step(&[InputEvent::KeyDown(Key::Down)]);
+    assert_eq!(player.game.asking().unwrap().hover, Some(0));
+    player.step(&[InputEvent::KeyDown(Key::Right)]);
+    assert_eq!(player.game.asking().unwrap().hover, Some(1));
+    player.step(&[InputEvent::KeyDown(Key::Down)]);
+    assert_eq!(player.game.asking().unwrap().hover, Some(3));
+    assert!(player.answering(10, false, |g| g.mark.is_some()));
+    assert_eq!(player.game.mark, Some(true));
+    assert!(player.game.asking().is_none(), "the quiz goes");
+    assert_eq!(player.game.flow().battle().unwrap().1, hp - 1);
+    assert_eq!(player.game.flow().lives(), lives);
+    assert!(player.game.playing(CHANNEL_SE0), "SE 001");
+    player.shoot("quiz-right");
+    assert!(player.until(10 * SECOND, &[], |g| g.mark.is_none()));
+}
+
+/// A pointer moved onto a plate lights it, a click on it picks it: wrong,
+/// the × shows and a life goes.
+#[test]
+fn a_question_is_answered_with_a_click() {
+    let Some(mut player) = at_first_question() else {
+        return;
+    };
+    let asked = player.game.asking().unwrap().asked;
+    let wrong = (0..4).find(|&p| !asked.is_right(p)).unwrap();
+    let (x, y) = plate_middle(wrong);
+    // A click on a plate not lit yet only lights it.
+    player.step(&[InputEvent::MouseDown {
+        button: MouseButton::Left,
+        x,
+        y,
+    }]);
+    assert_eq!(player.game.asking().unwrap().hover, Some(wrong));
+    // Under 4 pixels the light does not follow the pointer.
+    player.step(&[InputEvent::MouseMove { x: x + 2, y: y + 1 }]);
+    assert_eq!(player.game.asking().unwrap().hover, Some(wrong));
+    let lives = player.game.flow().lives();
+    player.step(&[InputEvent::MouseDown {
+        button: MouseButton::Left,
+        x,
+        y,
+    }]);
+    assert_eq!(player.game.mark, Some(false));
+    assert_eq!(player.game.flow().lives(), lives - 1);
+    player.shoot("quiz-wrong");
+    // Off the plates the light goes.
+    assert!(player.until(10 * SECOND, &[], asking));
+    player.step(&[InputEvent::MouseMove { x: 10, y: 10 }]);
+    assert_eq!(player.game.asking().unwrap().hover, None);
+}
+
+/// A question not answered in time costs a life; the clock on the screen
+/// counts the seconds left, rounded up, and the "hurry" voice comes 5 s
+/// before the end.
+#[test]
+fn a_question_runs_out() {
+    let Some(mut player) = at_first_question() else {
+        return;
+    };
+    let Request::Ask { question_ms, .. } = *player.game.request() else {
+        unreachable!()
+    };
+    assert_eq!(player.game.question_seconds(), question_ms / 1000);
+    let lives = player.game.flow().lives();
+    let Doing::Ask { hurry_at, .. } = player.game.doing else {
+        unreachable!()
+    };
+    assert_eq!(hurry_at, u64::from(question_ms - HURRY_MS));
+    assert!(
+        player.until(u64::from(question_ms) * SECOND / 1000 + SECOND, &[], |g| {
+            g.mark.is_some()
+        })
+    );
+    assert_eq!(player.game.mark, Some(false));
+    assert_eq!(player.game.flow().lives(), lives - 1);
+}
+
+/// The click map's regions 1 to 4 are the plates' rectangles.
+#[test]
+fn the_plates_are_the_click_map() {
+    let Some(dir) = game_dir() else {
+        return;
+    };
+    let game = Game::new(&dir, String::new()).unwrap();
+    for plate in 0..4 {
+        assert_eq!(game.pictures.plate_at(plate_middle(plate)), Some(plate));
+    }
+    assert_eq!(game.pictures.plate_at((400, 100)), None);
+}
+
+/// With the original fonts every answer fits its text object, and every
+/// question's line but one.
+#[test]
+fn every_question_fits_its_box() {
+    let Some(dir) = game_dir() else {
+        return;
+    };
+    let game = Game::new(&dir, String::new()).unwrap();
+    let Some(mut mono) = mono_font(FontChoice::Original) else {
+        eprintln!("no ＭＳ ゴシック, skipping");
+        return;
+    };
+    let mut pgothic = FontChoice::Original.load(FontFamily::Gothic).unwrap();
+    let size = hud::text_style().size;
+    let mut widest = (0.0f32, 0.0f32);
+    let mut over = Vec::new();
+    for q in &game.quiz.questions {
+        for line in &q.lines {
+            let w = mono.measure_bold(line, size);
+            if w > hud::QUESTION_WIDTH as f32 {
+                over.push(line.clone());
+            }
+            widest.0 = widest.0.max(w);
+        }
+        for answer in &q.answers {
+            let w = pgothic.measure_bold(answer, size);
+            assert!(w <= hud::ANSWER_WIDTH as f32, "{answer}: {w}");
+            widest.1 = widest.1.max(w);
+        }
+    }
+    eprintln!("widest question line {}, answer {}", widest.0, widest.1);
+    // One line is 18 full-width characters, 432 pixels: its text object
+    // cuts the last 10.
+    assert_eq!(over, ["『ホースラディッシュ』って何のこと？"]);
 }

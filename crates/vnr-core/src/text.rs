@@ -451,6 +451,11 @@ impl Font {
             .sum()
     }
 
+    /// [`Font::measure`] for text drawn in bold.
+    pub fn measure_bold(&mut self, text: &str, size: f32) -> f32 {
+        text.chars().map(|c| self.advance(c, size, true)).sum()
+    }
+
     /// Height of a single column of text.
     pub fn measure_column(&mut self, text: &str, size: f32) -> f32 {
         text.chars()

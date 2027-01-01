@@ -2,10 +2,9 @@
 //! voices, sound effects and movies.
 //!
 //! The flow asks for one thing at a time ([`Request`]); the session shows
-//! or plays it and answers with the milliseconds it took. The quiz screen,
-//! the battles and the game's own screens (logo, title, continue, game
-//! over, staff roll) come in later steps: until then the session stands in
-//! for them (D16), winning each question at once.
+//! or plays it and answers with the milliseconds it took. The battles and
+//! the game's own screens (logo, title, continue, game over, staff roll)
+//! come in later steps: until then the session stands in for them (D16).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,8 +12,9 @@ use std::sync::Arc;
 use overflow_mainsystem::stages::{Command, Scene};
 use overflow_mainsystem::{GameModule, Quiz};
 use vnr_core::{
-    BackendError, Canvas, Clip, Color, FPS, Frame, InputEvent, Key, Mixer, MouseButton, SaveData,
-    Session, SessionEvent, Settings as PlayerSettings, Start, TextStyle,
+    BackendError, Canvas, Clip, Color, FPS, Font, FontChoice, FontFamily, Frame, InputEvent, Key,
+    Mixer, MouseButton, SaveData, Session, SessionEvent, Settings as PlayerSettings, Start,
+    TextStyle,
 };
 use vnr_mainsystem::assets::{Assets, Picture};
 use vnr_mainsystem::game::{MOUTH_LEVEL, MOUTH_WINDOW};
@@ -22,9 +22,13 @@ use vnr_mainsystem::movie::Movie;
 use vnr_mainsystem::stage::{HEIGHT, WIDTH};
 use vnr_mainsystem::wipe::{Kind as WipeKind, Wipe};
 
-use crate::flow::{Flow, Reply, Request, SceneRef};
+use crate::flow::{Flow, HURRY_MS, Reply, Request, SceneRef};
 use crate::quiz::MsvcRand;
 use crate::{MODULE, MOVIES, PACKS};
+
+mod hud;
+
+use hud::{Hud, Pictures, QuizKey, QuizScreen};
 
 /// `Sound_PlaySe` channel 0 (the right answer's SE 001).
 pub const CHANNEL_SE0: usize = 0;
@@ -117,6 +121,16 @@ enum Doing {
         ms: u64,
     },
     WaitedVoice,
+    /// A question (`Quiz_Run`): it ends on a pick or after `limit` ms (the
+    /// question's or the stage's clock); the enemy's "hurry" voice plays at
+    /// `hurry_at`.
+    Ask {
+        limit: u64,
+        hurry_at: u64,
+        hurry: Option<String>,
+    },
+    /// The ○ or × of an answer, until the enemy's voice ends.
+    Hit,
     /// The flow has quit.
     Over,
 }
@@ -132,10 +146,13 @@ pub struct Game {
     since: u64,
     doing: Doing,
     start: Start,
-    /// Questions in `DATA.INI`.
-    questions: usize,
+    /// `DATA.INI`.
+    quiz: Quiz,
     player: PlayerSettings,
-    fonts: vnr_core::Font,
+    fonts: Font,
+    /// ＭＳ ゴシック for the question (font 0 of `Game_Construct`) when the
+    /// original font is chosen; else `fonts`.
+    mono: Option<Font>,
     mixer: Option<Mixer>,
     frame: u64,
     event: Option<SessionEvent>,
@@ -167,10 +184,36 @@ pub struct Game {
     music: Option<String>,
     /// A stage has begun since the start.
     played: bool,
+
+    /// The HUD and the quiz's pictures.
+    pictures: Pictures,
+    /// The `TOPBAR` is up (`Stage + 0x99`: stages 1 to 4).
+    hud_shown: bool,
+    /// The question on the screen.
+    asking: Option<QuizScreen>,
+    /// The ○ (true) or × of the last answer, while it shows.
+    mark: Option<bool>,
+    /// Where the pointer is, a click and the quiz's keys this frame.
+    pointer: (i32, i32),
+    click_at: Option<(i32, i32)>,
+    keys: Vec<QuizKey>,
 }
 
 fn no_font(e: String) -> String {
     format!("no font for the text: {e}")
+}
+
+/// ＭＳ ゴシック, the first face of the file ＭＳ Ｐゴシック is in, when the
+/// original font is chosen.
+fn mono_font(choice: FontChoice) -> Option<Font> {
+    if choice != FontChoice::Original {
+        return None;
+    }
+    let (path, _) = choice.find(FontFamily::Gothic)?;
+    let msgothic = path
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("msgothic.ttc"));
+    msgothic.then(|| Font::load(&path, 0).ok()).flatten()
 }
 
 impl Game {
@@ -184,12 +227,14 @@ impl Game {
             .ok_or("QUIZ/DATA.INI is missing")?;
         let quiz = Quiz::parse(&quiz).map_err(|e| format!("DATA.INI: {e}"))?;
         let questions = quiz.questions.len();
+        if questions == 0 {
+            return Err("DATA.INI has no questions".into());
+        }
         let seed = seed();
         let player = PlayerSettings::default();
-        let fonts = player
-            .game_font
-            .load(vnr_core::FontFamily::Gothic)
-            .map_err(no_font)?;
+        let fonts = player.game_font.load(FontFamily::Gothic).map_err(no_font)?;
+        let mono = mono_font(player.game_font);
+        let pictures = Pictures::load(&mut assets);
         let mut shown_canvas = Canvas::new(WIDTH, HEIGHT);
         shown_canvas.clear(Color::BLACK);
         Ok(Self {
@@ -201,9 +246,10 @@ impl Game {
             since: 0,
             doing: Doing::Over,
             start: Start::NewGame,
-            questions,
+            quiz,
             player,
             fonts,
+            mono,
             mixer: None,
             frame: 0,
             event: None,
@@ -225,6 +271,13 @@ impl Game {
             mouth_moved: 0,
             music: None,
             played: false,
+            pictures,
+            hud_shown: false,
+            asking: None,
+            mark: None,
+            pointer: (0, 0),
+            click_at: None,
+            keys: Vec::new(),
         })
     }
 
@@ -241,6 +294,11 @@ impl Game {
     /// The text box's lines on the screen, for tests.
     pub fn text_lines(&self) -> Vec<String> {
         self.text.as_ref().map_or(Vec::new(), |t| t.lines.clone())
+    }
+
+    /// The question on the screen, for tests.
+    pub fn asking(&self) -> Option<&QuizScreen> {
+        self.asking.as_ref()
     }
 
     fn now(&self) -> u64 {
@@ -398,6 +456,7 @@ impl Game {
                 self.played = true;
                 self.full = None;
                 self.leave_scene();
+                self.hud_shown = stage < 5;
                 // `Stage_Begin` resets the last transition (`Stage +
                 // 0x4c`); `Stage_Run` loads the background or clears it.
                 self.scene_wipe_last = false;
@@ -445,12 +504,13 @@ impl Game {
                 ms: u64::from(ms.min(cut_ms)),
                 click: false,
             },
-            Request::Ask { asked, .. } => {
-                // Stand-in (D16) until the quiz screen is ported: the
-                // right plate at once.
-                let pick = Some(asked.right_plate());
-                return self.reply(Reply::Answer { pick, ms: 0 });
-            }
+            Request::Ask {
+                command,
+                asked,
+                question_ms,
+                stage_ms,
+            } => self.ask(command, asked, question_ms, stage_ms),
+            Request::Hit { command, right } => self.hit(command, right),
             Request::StageEnd { .. } => {
                 self.stop(CHANNEL_MUSIC);
                 self.music = None;
@@ -465,14 +525,65 @@ impl Game {
                 self.leave_scene();
                 return self.elapsed_reply();
             }
-            Request::Hit { .. }
-            | Request::BattleLost { .. }
-            | Request::BattleWon { .. }
-            | Request::TimeOver => {
+            Request::BattleLost { .. } | Request::BattleWon { .. } | Request::TimeOver => {
                 self.leave_scene();
                 return self.elapsed_reply();
             }
         };
+    }
+
+    /// `Quiz_Ask`: the question's text and plates, the enemy's "question"
+    /// voice, the question clock.
+    fn ask(
+        &mut self,
+        command: usize,
+        asked: crate::quiz::Asked,
+        question_ms: u32,
+        stage_ms: u32,
+    ) -> Doing {
+        // The scene's layers go (`Stage_DrawHud` out of scene mode).
+        self.leave_scene();
+        let voices = (self.flow.battle_of(command)).map(|b| b.voices.clone());
+        let voice = |i: usize| voices.as_ref().and_then(|v| v[i].clone());
+        let question = (self.quiz.questions.get(asked.question))
+            .cloned()
+            .unwrap_or_default();
+        self.asking = Some(QuizScreen::new(
+            asked,
+            &question,
+            self.flow.stage(),
+            self.pointer,
+            &self.pictures,
+        ));
+        if let Some(v) = voice(1) {
+            self.play_voice(&v);
+        }
+        Doing::Ask {
+            limit: u64::from(question_ms.min(stage_ms)),
+            hurry_at: u64::from(question_ms.saturating_sub(HURRY_MS)),
+            hurry: voice(2),
+        }
+    }
+
+    /// `Stage_Run` after an answer: the quiz goes, ○ with SE 001 and the
+    /// enemy's "hit" voice, or × with the battle's sound and its "player
+    /// hit" voice.
+    fn hit(&mut self, command: usize, right: bool) -> Doing {
+        self.asking = None;
+        self.mark = Some(right);
+        let battle = self.flow.battle_of(command).cloned();
+        let (sound, voice) = match (&battle, right) {
+            (_, true) => (Some(1), battle.as_ref().and_then(|b| b.voices[3].clone())),
+            (Some(b), false) => (b.sounds[1], b.voices[4].clone()),
+            (None, false) => (None, None),
+        };
+        if let Some(n) = sound {
+            self.play_se(CHANNEL_SE0, n);
+        }
+        if !(voice.is_some_and(|v| !self.skipping && self.play_voice(&v))) {
+            self.stop(CHANNEL_VOICE);
+        }
+        Doing::Hit
     }
 
     /// Codes 5 and 7: the music fades; with a boss movie layer the screen
@@ -695,6 +806,50 @@ impl Game {
                     self.elapsed_reply();
                 }
             }
+            Doing::Ask {
+                limit,
+                hurry_at,
+                hurry,
+            } => {
+                // `Quiz_Run` checks the clocks before the input.
+                let limit = *limit;
+                if elapsed >= limit {
+                    self.stop(CHANNEL_VOICE);
+                    self.asking = None;
+                    let ms = u32::try_from(limit).unwrap_or(u32::MAX);
+                    return self.reply(Reply::Answer { pick: None, ms });
+                }
+                if elapsed >= *hurry_at
+                    && let Some(name) = hurry.take()
+                {
+                    self.stop(CHANNEL_VOICE);
+                    self.play_voice(&name);
+                }
+                let keys = std::mem::take(&mut self.keys);
+                let click = self.click_at.take();
+                let pick = (self.asking.as_mut())
+                    .and_then(|q| q.input(&self.pictures, self.pointer, click, &keys));
+                if let Some(plate) = pick {
+                    self.stop(CHANNEL_VOICE);
+                    self.asking = None;
+                    let ms = u32::try_from(elapsed).unwrap_or(u32::MAX);
+                    self.reply(Reply::Answer {
+                        pick: Some(plate),
+                        ms,
+                    });
+                }
+            }
+            Doing::Hit => {
+                if !self.playing(CHANNEL_VOICE) || self.skipping {
+                    // The voice waited for, the voice and both sound
+                    // channels stop; then the mark goes (`FUN_10002e70`).
+                    self.stop(CHANNEL_VOICE);
+                    self.stop(CHANNEL_SE0);
+                    self.stop(CHANNEL_SE1);
+                    self.mark = None;
+                    self.elapsed_reply();
+                }
+            }
         }
     }
 
@@ -739,6 +894,44 @@ impl Game {
         if let Some(bg) = &self.background {
             canvas.draw(&bg.sprite, bg.x, bg.y, 255);
         }
+        self.paint_scene(canvas);
+        if self.hud_shown {
+            let hud = Hud {
+                clock: self.clock_shown(),
+                hit_points: self.flow.battle().map_or(0, |(_, hp)| hp),
+                lives: self.flow.lives(),
+            };
+            hud::draw_hud(canvas, &self.pictures, &hud);
+        }
+        if let Some(quiz) = &self.asking {
+            let seconds = self.question_seconds();
+            let fonts = (self.mono.as_mut(), &mut self.fonts);
+            quiz.draw(canvas, &self.pictures, seconds, fonts);
+        }
+        if let Some(right) = self.mark {
+            hud::draw_mark(canvas, &self.pictures, right);
+        }
+    }
+
+    /// The stage clock as the HUD shows it: the seconds left, rounded up,
+    /// while the request runs.
+    fn clock_shown(&self) -> Option<u32> {
+        let left = self.flow.clock_ms()?;
+        let spent = u32::try_from(self.elapsed()).unwrap_or(u32::MAX);
+        Some(left.saturating_sub(spent).div_ceil(1000))
+    }
+
+    /// The question clock: seconds left, rounded up (`Stage + 0x7c`).
+    fn question_seconds(&self) -> u32 {
+        let Request::Ask { question_ms, .. } = &self.request else {
+            return 0;
+        };
+        let spent = u32::try_from(self.elapsed()).unwrap_or(u32::MAX);
+        question_ms.saturating_sub(spent).div_ceil(1000)
+    }
+
+    /// The scene's sprite, frame and text (z 1000, 950, 900).
+    fn paint_scene(&mut self, canvas: &mut Canvas) {
         if !self.scene_shown {
             return;
         }
@@ -782,14 +975,33 @@ impl Game {
     }
 
     fn input(&mut self, frame: &Frame<'_>) {
+        self.keys.clear();
+        self.click_at = None;
         for event in frame.input {
-            match event {
+            match *event {
+                InputEvent::MouseMove { x, y } => self.pointer = (x, y),
                 InputEvent::MouseDown {
                     button: MouseButton::Left,
-                    ..
-                } => self.clicked = true,
+                    x,
+                    y,
+                } => {
+                    self.clicked = true;
+                    self.pointer = (x, y);
+                    self.click_at = Some((x, y));
+                }
                 InputEvent::KeyDown(Key::Control) => self.skipping = true,
                 InputEvent::KeyUp(Key::Control) => self.skipping = false,
+                InputEvent::KeyDown(key) => {
+                    let key = match key {
+                        Key::Up => QuizKey::Up,
+                        Key::Down => QuizKey::Down,
+                        Key::Left => QuizKey::Left,
+                        Key::Right => QuizKey::Right,
+                        Key::Enter | Key::Space => QuizKey::Confirm,
+                        _ => continue,
+                    };
+                    self.keys.push(key);
+                }
                 _ => {}
             }
         }
@@ -824,7 +1036,7 @@ impl Session for Game {
         }
         self.silence();
         let module = self.flow.module().clone();
-        self.flow = Flow::new(module, self.questions, seed());
+        self.flow = Flow::new(module, self.quiz.questions.len(), seed());
         self.start = start;
         self.played = false;
         self.full = None;
@@ -833,6 +1045,9 @@ impl Session for Game {
         self.scene_wipe_last = false;
         self.wipe = None;
         self.movie = None;
+        self.hud_shown = false;
+        self.asking = None;
+        self.mark = None;
         self.request = self.flow.next(Reply::Elapsed(0));
         self.since = self.frame;
         self.serve();
@@ -873,10 +1088,11 @@ impl Session for Game {
         self.player = settings.clone();
         self.apply_volumes();
         if font_changed {
-            match settings.game_font.load(vnr_core::FontFamily::Gothic) {
+            match settings.game_font.load(FontFamily::Gothic) {
                 Ok(font) => self.fonts = font,
                 Err(e) => eprintln!("{}", no_font(e)),
             }
+            self.mono = mono_font(settings.game_font);
         }
     }
 
@@ -910,14 +1126,14 @@ pub fn code_names() -> Vec<String> {
         FRAME,
         SCENE_MASK,
         FIRST_SCENE_MASK,
-        "GRAPHIC/QUIZ/waku1.CHR",
-        "GRAPHIC/QUIZ/waku2.CHR",
-        "GRAPHIC/QUIZ/maru.CHR",
-        "GRAPHIC/QUIZ/batu.CHR",
-        "GRAPHIC/QUIZ/TOPBAR.CHR",
-        "GRAPHIC/QUIZ/TOPBAR.TEXB",
-        "GRAPHIC/QUIZ/CHIP.TEXB",
-        "GRAPHIC/QUIZ/quiz.CMAP",
+        hud::QUESTION_FRAME,
+        hud::ANSWER_FRAME,
+        hud::RIGHT_MARK,
+        hud::WRONG_MARK,
+        hud::TOPBAR,
+        hud::TOPBAR_SHEET,
+        hud::CHIP_SHEET,
+        hud::CLICK_MAP,
         "SOUND/SE/001.ogg",
         "SOUND/SE/031.ogg",
         "SOUND/SE/032.ogg",
