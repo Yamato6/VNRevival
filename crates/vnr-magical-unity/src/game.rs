@@ -1,0 +1,1006 @@
+//! The running game: [`Flow`] driven in real time, with its scenes, music,
+//! voices, sound effects and movies.
+//!
+//! The flow asks for one thing at a time ([`Request`]); the session shows
+//! or plays it and answers with the milliseconds it took. The quiz screen,
+//! the battles and the game's own screens (logo, title, continue, game
+//! over, staff roll) come in later steps: until then the session stands in
+//! for them (D16), winning each question at once.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use overflow_mainsystem::stages::{Command, Scene};
+use overflow_mainsystem::{GameModule, Quiz};
+use vnr_core::{
+    BackendError, Canvas, Clip, Color, FPS, Frame, InputEvent, Key, Mixer, MouseButton, SaveData,
+    Session, SessionEvent, Settings as PlayerSettings, Start, TextStyle,
+};
+use vnr_mainsystem::assets::{Assets, Picture};
+use vnr_mainsystem::game::{MOUTH_LEVEL, MOUTH_WINDOW};
+use vnr_mainsystem::movie::Movie;
+use vnr_mainsystem::stage::{HEIGHT, WIDTH};
+use vnr_mainsystem::wipe::{Kind as WipeKind, Wipe};
+
+use crate::flow::{Flow, Reply, Request, SceneRef};
+use crate::quiz::MsvcRand;
+use crate::{MODULE, MOVIES, PACKS};
+
+/// `Sound_PlaySe` channel 0 (the right answer's SE 001).
+pub const CHANNEL_SE0: usize = 0;
+/// `Sound_PlaySe` channel 1 (a scene line's sound).
+pub const CHANNEL_SE1: usize = 1;
+pub const CHANNEL_MUSIC: usize = 2;
+pub const CHANNEL_VOICE: usize = 3;
+pub const CHANNEL_MOVIE: usize = 4;
+const CHANNELS: usize = 5;
+
+/// `Game_Logo`: `LOGO.CGD` for 3 s or until a click.
+const LOGO: &str = "GRAPHIC/Logo.CGD";
+const LOGO_MS: u64 = 3000;
+const GAME_OVER: &str = "GRAPHIC/gameover.CGD";
+
+/// The scene's frame, `QUIZ/WAKU3.CHR` at (30, 400) (`FUN_10001f90`).
+const FRAME: &str = "GRAPHIC/QUIZ/WAKU3.CHR";
+const FRAME_AT: (i32, i32) = (0x1e, 400);
+/// The scene's text box (`Stage + 0x1c`, `Stage_Construct`): 658 × 120 at
+/// (71, 437). Line `i` starts `8 + 40 i` pixels down (`Scene_ShowLine`).
+const TEXT_AT: (i32, i32) = (0x47, 0x1b5);
+const TEXT_WIDTH: i32 = 0x292;
+const TEXT_TOP: i32 = 8;
+const TEXT_LINE: i32 = 0x28;
+const TEXT_LINES: usize = 3;
+/// Font 2 of `Game_Construct`: ＭＳ Ｐゴシック, 28 px, weight 700, colour 2
+/// registered as black; no shadow (`GObj_Font` messages 9 and 0x1f).
+const TEXT_SIZE: f32 = 28.0;
+/// `GObj_Font`'s line break.
+const BREAK: char = '\u{F400}';
+
+/// Each scene comes in through a mask (`FUN_100033c0`): `ALPMASK/0014`
+/// when the last transition was a scene's too, else `0030`, over 1 s.
+const SCENE_MASK: &str = "GRAPHIC/ALPMASK/0014.ALP";
+const FIRST_SCENE_MASK: &str = "GRAPHIC/ALPMASK/0030.ALP";
+const SCENE_WIPE_MS: u32 = 1000;
+/// `Wipe_AlphaFade`'s edge sharpness as `func_Fade` sets it.
+const MASK_SHARPNESS: u32 = 2;
+
+/// `Scene_LipSync`: the mouth moves once more than 0x7c ms have passed.
+const MOUTH_MS: u64 = 0x7d;
+/// Mouth frames of a `CHR` part.
+const MOUTH_FRAMES: u32 = 3;
+
+/// Before a movie or a waited voice (`Stage_Run` codes 5 and 7) the music
+/// starts a 500 ms fade and is stopped once the boss movie layer, if any,
+/// has faded to black (`Stage_FadeMovieLayer`, 500 ms): at once without
+/// one.
+const MUSIC_FADE_MS: u64 = 500;
+const LAYER_FADE_MS: u32 = 500;
+
+fn ms_of(frames: u64) -> u64 {
+    frames * 1000 / u64::from(FPS)
+}
+
+fn samples_of(ms: u64) -> usize {
+    (ms * u64::from(vnr_core::audio::SAMPLE_RATE) / 1000) as usize
+}
+
+/// A scene line on the screen.
+struct Shown {
+    /// The lines of the text box: speaker, then the text wrapped.
+    lines: Vec<String>,
+    lip_sync: bool,
+}
+
+/// What the session is doing for the flow's request.
+enum Doing {
+    /// Waiting this long (or until a click when `click`).
+    Wait {
+        ms: u64,
+        click: bool,
+    },
+    /// A scene's wipe, then the line.
+    Wipe,
+    /// A line's voice plays (stopped after `cut` ms if given).
+    Voice {
+        cut: Option<u64>,
+    },
+    /// The boss movie layer fades (`ms`), then the movie plays.
+    MovieFade {
+        name: String,
+        ms: u64,
+    },
+    Movie,
+    /// The boss movie layer fades (`ms`), then the voice plays and is
+    /// waited for.
+    VoiceFade {
+        name: String,
+        ms: u64,
+    },
+    WaitedVoice,
+    /// The flow has quit.
+    Over,
+}
+
+/// The game.
+pub struct Game {
+    title: String,
+    root: PathBuf,
+    assets: Assets,
+    flow: Flow,
+    /// The last request and the frame it began.
+    request: Request,
+    since: u64,
+    doing: Doing,
+    start: Start,
+    /// Questions in `DATA.INI`.
+    questions: usize,
+    player: PlayerSettings,
+    fonts: vnr_core::Font,
+    mixer: Option<Mixer>,
+    frame: u64,
+    event: Option<SessionEvent>,
+    skipping: bool,
+    clicked: bool,
+
+    /// The stage's background (`Stage + 0x9c`); a scene's replaces it.
+    background: Option<Picture>,
+    /// A full-screen picture of the game's own (logo, game over).
+    full: Option<Picture>,
+    /// The scene's sprite (`Stage + 0x130`), shown while a scene is.
+    sprite: Option<Picture>,
+    frame_picture: Option<Picture>,
+    scene_shown: bool,
+    text: Option<Shown>,
+    /// The last transition was a scene's (`Stage + 0x4c`).
+    scene_wipe_last: bool,
+    wipe: Option<Wipe>,
+    /// Drawn screen, the wipe's old picture.
+    shown_canvas: Canvas,
+    movie: Option<Movie>,
+    /// `Scene_LipSync`: its own `rand`, the frame it keeps across lines
+    /// (`DAT_1001cde0`) and when it last moved.
+    lip_rand: MsvcRand,
+    mouth: u32,
+    mouth_shown: u32,
+    mouth_moved: u64,
+    /// The music playing, for a new stage's.
+    music: Option<String>,
+    /// A stage has begun since the start.
+    played: bool,
+}
+
+fn no_font(e: String) -> String {
+    format!("no font for the text: {e}")
+}
+
+impl Game {
+    pub fn new(root: &Path, title: String) -> Result<Self, BackendError> {
+        let mut assets = Assets::open_packs(root, &PACKS)?;
+        let module = vnr_core::resolve_ci(root, MODULE).ok_or("module/M-UNITY.sdll is missing")?;
+        let data = std::fs::read(&module).map_err(|e| format!("{}: {e}", module.display()))?;
+        let module = GameModule::read(&data).map_err(|e| format!("M-UNITY.sdll: {e}"))?;
+        let quiz = assets
+            .read("QUIZ/DATA.INI")
+            .ok_or("QUIZ/DATA.INI is missing")?;
+        let quiz = Quiz::parse(&quiz).map_err(|e| format!("DATA.INI: {e}"))?;
+        let questions = quiz.questions.len();
+        let seed = seed();
+        let player = PlayerSettings::default();
+        let fonts = player
+            .game_font
+            .load(vnr_core::FontFamily::Gothic)
+            .map_err(no_font)?;
+        let mut shown_canvas = Canvas::new(WIDTH, HEIGHT);
+        shown_canvas.clear(Color::BLACK);
+        Ok(Self {
+            title,
+            root: root.to_path_buf(),
+            assets,
+            flow: Flow::new(module, questions, seed),
+            request: Request::Logo,
+            since: 0,
+            doing: Doing::Over,
+            start: Start::NewGame,
+            questions,
+            player,
+            fonts,
+            mixer: None,
+            frame: 0,
+            event: None,
+            skipping: false,
+            clicked: false,
+            background: None,
+            full: None,
+            sprite: None,
+            frame_picture: None,
+            scene_shown: false,
+            text: None,
+            scene_wipe_last: false,
+            wipe: None,
+            shown_canvas,
+            movie: None,
+            lip_rand: MsvcRand::new(seed),
+            mouth: 0,
+            mouth_shown: 0,
+            mouth_moved: 0,
+            music: None,
+            played: false,
+        })
+    }
+
+    /// The flow, for tests.
+    pub fn flow(&self) -> &Flow {
+        &self.flow
+    }
+
+    /// The request being served, for tests.
+    pub fn request(&self) -> &Request {
+        &self.request
+    }
+
+    /// The text box's lines on the screen, for tests.
+    pub fn text_lines(&self) -> Vec<String> {
+        self.text.as_ref().map_or(Vec::new(), |t| t.lines.clone())
+    }
+
+    fn now(&self) -> u64 {
+        ms_of(self.frame)
+    }
+
+    fn elapsed(&self) -> u64 {
+        ms_of(self.frame.saturating_sub(self.since))
+    }
+
+    // --- sound
+
+    fn channel_volume(&self, channel: usize) -> u16 {
+        PlayerSettings::volume(match channel {
+            CHANNEL_SE0 | CHANNEL_SE1 => self.player.sound,
+            CHANNEL_VOICE => self.player.voice,
+            _ => self.player.music,
+        })
+    }
+
+    fn apply_volumes(&self) {
+        if let Some(mixer) = &self.mixer {
+            for channel in 0..CHANNELS {
+                mixer.set_volume(channel, self.channel_volume(channel));
+            }
+        }
+    }
+
+    fn play(&self, channel: usize, clip: Option<Arc<Clip>>) {
+        let Some(mixer) = &self.mixer else { return };
+        match clip {
+            Some(clip) => mixer.play(channel, clip, self.channel_volume(channel)),
+            None => mixer.stop(channel),
+        }
+    }
+
+    fn stop(&self, channel: usize) {
+        if let Some(mixer) = &self.mixer {
+            mixer.stop(channel);
+        }
+    }
+
+    fn playing(&self, channel: usize) -> bool {
+        (self.mixer.as_ref()).is_some_and(|m| m.is_playing(channel))
+    }
+
+    fn fade_music(&mut self, ms: u64) {
+        if let Some(mixer) = &self.mixer {
+            mixer.fade_out(CHANNEL_MUSIC, samples_of(ms));
+        }
+        self.music = None;
+    }
+
+    /// `SOUND/BGM/INTORO/<name>.ogg` once, if there is one, then
+    /// `SOUND/BGM/<name>.ogg` again and again.
+    fn play_music(&mut self, name: &str) {
+        let Some(track) = self.assets.sound(&format!("SOUND/BGM/{name}.ogg"), true) else {
+            return;
+        };
+        let intro = format!("SOUND/BGM/INTORO/{name}.ogg");
+        let clip = if self.assets.has(&intro)
+            && let Some(intro) = self.assets.sound(&intro, false)
+        {
+            Arc::new((*track).clone().after(&intro))
+        } else {
+            track
+        };
+        self.play(CHANNEL_MUSIC, Some(clip));
+        self.music = Some(name.to_string());
+    }
+
+    /// `Sound_PlayVoice`: `SOUND/VOICE/<name>.ogg`; whether it plays.
+    fn play_voice(&mut self, name: &str) -> bool {
+        let clip = self.assets.sound(&format!("SOUND/VOICE/{name}.ogg"), false);
+        let playing = clip.is_some() && self.mixer.is_some();
+        self.play(CHANNEL_VOICE, clip);
+        playing
+    }
+
+    /// `Sound_PlaySe`: `SOUND/SE/%03d.ogg` on channel 0 or 1.
+    fn play_se(&mut self, channel: usize, n: u32) {
+        let clip = self.assets.sound(&format!("SOUND/SE/{n:03}.ogg"), false);
+        self.play(channel, clip);
+    }
+
+    // --- the flow
+
+    fn reply(&mut self, reply: Reply) {
+        self.request = self.flow.next(reply);
+        self.since = self.frame;
+        self.serve();
+    }
+
+    fn elapsed_reply(&mut self) {
+        let ms = u32::try_from(self.elapsed()).unwrap_or(u32::MAX);
+        self.reply(Reply::Elapsed(ms));
+    }
+
+    fn scene(&self, scene: SceneRef) -> Option<Scene> {
+        self.flow.scene(scene).cloned()
+    }
+
+    fn picture(&mut self, path: &str) -> Option<Picture> {
+        self.assets.picture(path)
+    }
+
+    /// Starts serving `self.request`.
+    fn serve(&mut self) {
+        let request = self.request.clone();
+        self.doing = match request {
+            Request::Logo => {
+                if self.start == Start::OriginalTitle {
+                    self.full = self.picture(LOGO);
+                    Doing::Wait {
+                        ms: LOGO_MS,
+                        click: true,
+                    }
+                } else {
+                    Doing::Wait {
+                        ms: 0,
+                        click: false,
+                    }
+                }
+            }
+            // Stand-in (D16) until the title screen is ported.
+            // After a game, back to the menu.
+            Request::Title => {
+                self.full = None;
+                if self.played {
+                    self.event = Some(SessionEvent::ToMenu);
+                    Doing::Over
+                } else {
+                    return self.reply(Reply::Start);
+                }
+            }
+            // Stand-in (D16) until the continue screen is ported.
+            Request::Continue => return self.reply(Reply::Continue(true)),
+            Request::GameOver => {
+                self.full = self.picture(GAME_OVER);
+                Doing::Wait {
+                    ms: u64::MAX,
+                    click: true,
+                }
+            }
+            // Stand-in (D16) until the staff roll is ported.
+            Request::StaffRoll { .. } => {
+                self.stop(CHANNEL_MUSIC);
+                return self.elapsed_reply();
+            }
+            Request::Quit => {
+                self.event = Some(SessionEvent::ToMenu);
+                Doing::Over
+            }
+            Request::StageBegin { stage } => {
+                self.played = true;
+                self.full = None;
+                self.leave_scene();
+                // `Stage_Begin` resets the last transition (`Stage +
+                // 0x4c`); `Stage_Run` loads the background or clears it.
+                self.scene_wipe_last = false;
+                let background =
+                    (self.flow.module().stages.get(stage - 1)).and_then(|s| s.background.clone());
+                self.background =
+                    background.and_then(|name| self.picture(&format!("GRAPHIC/BG/{name}.bgd")));
+                return self.elapsed_reply();
+            }
+            Request::Music { name } => {
+                self.play_music(&name);
+                return self.elapsed_reply();
+            }
+            Request::Movie {
+                name,
+                fade_movie_layer,
+            } => {
+                let ms = self.fade_layer(fade_movie_layer);
+                Doing::MovieFade { name, ms }
+            }
+            Request::Voice {
+                name,
+                fade_movie_layer,
+            } => {
+                let ms = self.fade_layer(fade_movie_layer);
+                Doing::VoiceFade { name, ms }
+            }
+            Request::Line {
+                scene,
+                line,
+                cut_ms,
+            } => {
+                let Some(shown) = self.scene(scene) else {
+                    return self.reply(Reply::Elapsed(0));
+                };
+                if line == 0 {
+                    self.show_scene(&shown);
+                    Doing::Wipe
+                } else {
+                    self.show_line(&shown, line);
+                    self.speak(&shown, line, cut_ms)
+                }
+            }
+            Request::Rest { ms, cut_ms } => Doing::Wait {
+                ms: u64::from(ms.min(cut_ms)),
+                click: false,
+            },
+            Request::Ask { asked, .. } => {
+                // Stand-in (D16) until the quiz screen is ported: the
+                // right plate at once.
+                let pick = Some(asked.right_plate());
+                return self.reply(Reply::Answer { pick, ms: 0 });
+            }
+            Request::StageEnd { .. } => {
+                self.stop(CHANNEL_MUSIC);
+                self.music = None;
+                self.leave_scene();
+                return self.elapsed_reply();
+            }
+            // Stand-ins (D16) until the battles are ported. A battle's and
+            // a boss movie's transitions are not a scene's (`Stage +
+            // 0x4c` = 4, 6).
+            Request::BossMovie { .. } | Request::BattleBegin { .. } => {
+                self.scene_wipe_last = false;
+                self.leave_scene();
+                return self.elapsed_reply();
+            }
+            Request::Hit { .. }
+            | Request::BattleLost { .. }
+            | Request::BattleWon { .. }
+            | Request::TimeOver => {
+                self.leave_scene();
+                return self.elapsed_reply();
+            }
+        };
+    }
+
+    /// Codes 5 and 7: the music fades; with a boss movie layer the screen
+    /// fades to black first and is cleared. How long to wait.
+    fn fade_layer(&mut self, layer: bool) -> u64 {
+        self.fade_music(MUSIC_FADE_MS);
+        if !layer || self.skipping {
+            return 0;
+        }
+        self.scene_wipe_last = false;
+        let old = self.shown_canvas.clone();
+        self.leave_scene();
+        self.background = None;
+        let mut new = Canvas::new(WIDTH, HEIGHT);
+        new.clear(Color::BLACK);
+        let kind = WipeKind::ToColor(Color::BLACK);
+        self.wipe = Some(Wipe::new(kind, old, new, self.frame, LAYER_FADE_MS));
+        u64::from(LAYER_FADE_MS)
+    }
+
+    /// `Stage_PlayScene`: the sprite and the background, the scene's
+    /// layers, then the mask wipe.
+    fn show_scene(&mut self, scene: &Scene) {
+        let old = self.shown_canvas.clone();
+        self.sprite =
+            (scene.sprite.as_ref()).and_then(|n| self.picture(&format!("GRAPHIC/CHR/{n}.CHR")));
+        if let Some(name) = &scene.background {
+            self.background = self.picture(&format!("GRAPHIC/BG/{name}.BGD"));
+        }
+        self.frame_picture = self.picture(FRAME);
+        self.scene_shown = true;
+        // The sprite comes with its mouth closed; the frame the lip sync
+        // counts from (`DAT_1001cde0`) stays as it was.
+        self.mouth_shown = 0;
+        self.mouth_moved = self.now();
+        self.text = None;
+        let mask = if self.scene_wipe_last {
+            SCENE_MASK
+        } else {
+            FIRST_SCENE_MASK
+        };
+        self.scene_wipe_last = true;
+        let mut new = Canvas::new(WIDTH, HEIGHT);
+        self.paint(&mut new);
+        if !self.skipping
+            && let Some(mask) = self.assets.mask(mask)
+        {
+            let (width, height, values) = mask;
+            let mask = vnr_mainsystem::wipe::Mask {
+                width,
+                height,
+                values,
+            };
+            let kind = WipeKind::Mask(Arc::new(mask), MASK_SHARPNESS);
+            self.wipe = Some(Wipe::new(kind, old, new, self.frame, SCENE_WIPE_MS));
+        }
+    }
+
+    /// The scene's layers go (the quiz screen or a new stage comes).
+    fn leave_scene(&mut self) {
+        self.scene_shown = false;
+        self.sprite = None;
+        self.text = None;
+    }
+
+    /// `Scene_ShowLine`: speaker, line break, text; lines wrapped to the
+    /// box's width.
+    fn show_line(&mut self, scene: &Scene, line: usize) {
+        let Some(l) = scene.lines.get(line) else {
+            return;
+        };
+        let style = self.text_style();
+        let mut lines = Vec::new();
+        let text = format!("{}{BREAK}{}", l.speaker, l.text);
+        for part in text.split(BREAK) {
+            let wrapped = self.fonts.wrap_bold(part, style.size, TEXT_WIDTH as f32);
+            if wrapped.is_empty() {
+                lines.push(String::new());
+            }
+            lines.extend(wrapped);
+        }
+        self.text = Some(Shown {
+            lines,
+            lip_sync: l.lip_sync,
+        });
+    }
+
+    /// The line's voice and sound; what waits for them.
+    fn speak(&mut self, scene: &Scene, line: usize, cut_ms: Option<u32>) -> Doing {
+        let Some(l) = scene.lines.get(line) else {
+            return Doing::Wait {
+                ms: 0,
+                click: false,
+            };
+        };
+        self.since = self.frame;
+        if let Some(n) = l.sound {
+            self.play_se(CHANNEL_SE1, n);
+        }
+        let voiced = match (&l.voice, self.skipping) {
+            (Some(voice), false) => self.play_voice(&voice.clone()),
+            _ => false,
+        };
+        if voiced {
+            Doing::Voice {
+                cut: cut_ms.map(u64::from),
+            }
+        } else {
+            self.stop(CHANNEL_VOICE);
+            Doing::Wait {
+                ms: 0,
+                click: false,
+            }
+        }
+    }
+
+    fn text_style(&self) -> TextStyle {
+        TextStyle {
+            bold: true,
+            ..TextStyle::plain(TEXT_SIZE, Color::BLACK)
+        }
+    }
+
+    // --- time
+
+    fn tick(&mut self) {
+        if let Some(wipe) = &self.wipe
+            && (wipe.done(self.frame) || self.skipping)
+        {
+            self.wipe = None;
+        }
+        let elapsed = self.elapsed();
+        let click = std::mem::take(&mut self.clicked);
+        match &mut self.doing {
+            Doing::Over => {}
+            Doing::Wait {
+                ms,
+                click: on_click,
+            } => {
+                let over =
+                    elapsed >= *ms || (*on_click && click) || (self.skipping && *ms != u64::MAX);
+                if over {
+                    if matches!(self.request, Request::Line { .. }) {
+                        // A line without a voice: it played for 0 ms.
+                        self.reply(Reply::Elapsed(0));
+                    } else {
+                        self.full = None;
+                        self.elapsed_reply();
+                    }
+                }
+            }
+            Doing::Wipe => {
+                if self.wipe.is_none() {
+                    let Request::Line { scene, cut_ms, .. } = self.request.clone() else {
+                        return;
+                    };
+                    if let Some(shown) = self.scene(scene) {
+                        self.show_line(&shown, 0);
+                        self.doing = self.speak(&shown, 0, cut_ms);
+                        // The line starts after the wipe.
+                        self.since = self.frame;
+                    }
+                }
+            }
+            Doing::Voice { cut } => {
+                let cut = *cut;
+                let over = !self.playing(CHANNEL_VOICE)
+                    || cut.is_some_and(|c| elapsed >= c)
+                    || self.skipping;
+                if over {
+                    self.stop(CHANNEL_VOICE);
+                    let ms = match cut {
+                        Some(c) => elapsed.min(c),
+                        None => elapsed,
+                    };
+                    self.reply(Reply::Elapsed(u32::try_from(ms).unwrap_or(u32::MAX)));
+                }
+            }
+            Doing::MovieFade { name, ms } => {
+                if elapsed >= *ms || self.skipping {
+                    let name = name.clone();
+                    self.stop(CHANNEL_MUSIC);
+                    match Movie::open(&self.root, &format!("{MOVIES}/{name}.avi")) {
+                        Ok(mut movie) => {
+                            let volume = self.channel_volume(CHANNEL_MUSIC);
+                            movie.start(self.mixer.as_ref(), CHANNEL_MOVIE, volume, self.frame);
+                            self.movie = Some(movie);
+                            self.doing = Doing::Movie;
+                        }
+                        Err(e) => {
+                            self.assets.report(&name, &e);
+                            self.elapsed_reply();
+                        }
+                    }
+                }
+            }
+            Doing::Movie => {
+                let playing = (self.movie.as_mut())
+                    .is_some_and(|m| m.advance(self.mixer.as_ref(), CHANNEL_MOVIE, self.frame));
+                if !playing || self.skipping {
+                    self.stop(CHANNEL_MOVIE);
+                    self.movie = None;
+                    self.elapsed_reply();
+                }
+            }
+            Doing::VoiceFade { name, ms } => {
+                if elapsed >= *ms || self.skipping {
+                    let name = name.clone();
+                    self.stop(CHANNEL_MUSIC);
+                    if !self.skipping && self.play_voice(&name) {
+                        self.doing = Doing::WaitedVoice;
+                    } else {
+                        self.elapsed_reply();
+                    }
+                }
+            }
+            Doing::WaitedVoice => {
+                if !self.playing(CHANNEL_VOICE) || self.skipping {
+                    self.stop(CHANNEL_VOICE);
+                    self.elapsed_reply();
+                }
+            }
+        }
+    }
+
+    /// `Scene_LipSync`: every 125 ms, frame 0 while the voice is quiet,
+    /// else one or two frames on (`rand() >> 8 & 1`).
+    fn animate(&mut self) {
+        let lip_sync = self.text.as_ref().is_some_and(|t| t.lip_sync);
+        let speaking = matches!(self.doing, Doing::Voice { .. } | Doing::Wait { .. })
+            && matches!(self.request, Request::Line { .. } | Request::Rest { .. });
+        if !lip_sync || !speaking {
+            self.mouth_shown = 0;
+            return;
+        }
+        let now = self.now();
+        if now.saturating_sub(self.mouth_moved) < MOUTH_MS {
+            return;
+        }
+        self.mouth_moved = now;
+        let level = (self.mixer.as_ref()).and_then(|m| m.peak(CHANNEL_VOICE, MOUTH_WINDOW));
+        let loud = self.playing(CHANNEL_VOICE) && level.is_some_and(|l| l > MOUTH_LEVEL);
+        if loud {
+            self.mouth += 1 + ((self.lip_rand.rand() >> 8) & 1);
+            if self.mouth >= MOUTH_FRAMES {
+                self.mouth -= MOUTH_FRAMES;
+            }
+        } else {
+            self.mouth = 0;
+        }
+        self.mouth_shown = self.mouth;
+    }
+
+    // --- drawing
+
+    /// The screen without the wipe: background, sprite, frame, text
+    /// (z 2000, 1000, 950, 900: `Stage_DrawHud`).
+    fn paint(&mut self, canvas: &mut Canvas) {
+        canvas.clear(Color::BLACK);
+        if let Some(full) = &self.full {
+            canvas.draw(&full.sprite, full.x, full.y, 255);
+            return;
+        }
+        if let Some(bg) = &self.background {
+            canvas.draw(&bg.sprite, bg.x, bg.y, 255);
+        }
+        if !self.scene_shown {
+            return;
+        }
+        if let Some(sprite) = &self.sprite {
+            canvas.draw(&sprite.sprite, sprite.x, sprite.y, 255);
+            if let Some(mouth) = sprite.mouths.first()
+                && let Some(f) = mouth.frames.get(self.mouth_shown as usize)
+            {
+                canvas.draw(f, sprite.x + mouth.x, sprite.y + mouth.y, 255);
+            }
+        }
+        // Placed with `FUN_1000b5b0`, which moves the CHR from its own
+        // position.
+        if let Some(frame) = &self.frame_picture {
+            let (x, y) = (FRAME_AT.0 + frame.x, FRAME_AT.1 + frame.y);
+            canvas.draw(&frame.sprite, x, y, 255);
+        }
+        let style = self.text_style();
+        if let Some(text) = &self.text {
+            for (i, line) in text.lines.iter().take(TEXT_LINES).enumerate() {
+                let y = TEXT_AT.1 + TEXT_TOP + TEXT_LINE * i as i32;
+                self.fonts
+                    .draw_line(canvas, TEXT_AT.0 as f32, y as f32, line, style);
+            }
+        }
+    }
+
+    fn draw(&mut self, canvas: &mut Canvas) {
+        if let Some(movie) = &self.movie {
+            movie.draw(canvas);
+        } else if let Some(wipe) = &self.wipe {
+            wipe.draw(canvas, self.frame);
+        } else {
+            let mut shown = std::mem::replace(&mut self.shown_canvas, Canvas::new(1, 1));
+            self.paint(&mut shown);
+            canvas.blend_from(&shown, 255);
+            self.shown_canvas = shown;
+            return;
+        }
+        self.shown_canvas.blend_from(canvas, 255);
+    }
+
+    fn input(&mut self, frame: &Frame<'_>) {
+        for event in frame.input {
+            match event {
+                InputEvent::MouseDown {
+                    button: MouseButton::Left,
+                    ..
+                } => self.clicked = true,
+                InputEvent::KeyDown(Key::Control) => self.skipping = true,
+                InputEvent::KeyUp(Key::Control) => self.skipping = false,
+                _ => {}
+            }
+        }
+    }
+}
+
+/// `GetTickCount`, as the original seeds `rand`.
+fn seed() -> u32 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1, |d| d.as_millis() as u32)
+}
+
+impl Drop for Game {
+    fn drop(&mut self) {
+        self.silence();
+    }
+}
+
+impl Session for Game {
+    fn title(&self) -> String {
+        self.title.clone()
+    }
+
+    fn resolution(&self) -> (u32, u32) {
+        (WIDTH, HEIGHT)
+    }
+
+    fn start(&mut self, start: Start) -> Result<(), String> {
+        if let Start::Scene(id) = start {
+            return Err(format!("no scene {id}"));
+        }
+        self.silence();
+        let module = self.flow.module().clone();
+        self.flow = Flow::new(module, self.questions, seed());
+        self.start = start;
+        self.played = false;
+        self.full = None;
+        self.background = None;
+        self.leave_scene();
+        self.scene_wipe_last = false;
+        self.wipe = None;
+        self.movie = None;
+        self.request = self.flow.next(Reply::Elapsed(0));
+        self.since = self.frame;
+        self.serve();
+        Ok(())
+    }
+
+    fn update(&mut self, frame: &mut Frame<'_>) -> SessionEvent {
+        self.frame = frame.number;
+        if self.mixer.is_none() {
+            self.mixer = Some(frame.mixer.clone());
+            self.apply_volumes();
+        }
+        self.input(frame);
+        self.animate();
+        self.tick();
+        self.draw(frame.canvas);
+        self.event.take().unwrap_or(SessionEvent::Continue)
+    }
+
+    fn can_save(&self) -> bool {
+        false
+    }
+
+    fn save(&self) -> Result<SaveData, String> {
+        Err("マジカル★ユニティー cannot be saved yet".into())
+    }
+
+    fn load(&mut self, _data: &SaveData) -> Result<(), String> {
+        Err("マジカル★ユニティー cannot be loaded yet".into())
+    }
+
+    fn hides_pointer(&self) -> bool {
+        self.movie.is_some()
+    }
+
+    fn apply(&mut self, settings: &PlayerSettings) {
+        let font_changed = settings.game_font != self.player.game_font;
+        self.player = settings.clone();
+        self.apply_volumes();
+        if font_changed {
+            match settings.game_font.load(vnr_core::FontFamily::Gothic) {
+                Ok(font) => self.fonts = font,
+                Err(e) => eprintln!("{}", no_font(e)),
+            }
+        }
+    }
+
+    fn silence(&mut self) {
+        if let Some(mixer) = &self.mixer {
+            for channel in 0..CHANNELS {
+                mixer.stop(channel);
+            }
+        }
+    }
+
+    fn freeze(&mut self, frozen: bool) {
+        if let Some(mixer) = &self.mixer
+            && self.movie.is_some()
+        {
+            mixer.set_paused(CHANNEL_MOVIE, frozen);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+/// What the module's code names besides its tables (FORMATS "What the
+/// game names"), as pack paths; music without its intro.
+pub fn code_names() -> Vec<String> {
+    let mut out: Vec<String> = [
+        LOGO,
+        GAME_OVER,
+        "GRAPHIC/timeover.CHR",
+        FRAME,
+        SCENE_MASK,
+        FIRST_SCENE_MASK,
+        "GRAPHIC/QUIZ/waku1.CHR",
+        "GRAPHIC/QUIZ/waku2.CHR",
+        "GRAPHIC/QUIZ/maru.CHR",
+        "GRAPHIC/QUIZ/batu.CHR",
+        "GRAPHIC/QUIZ/TOPBAR.CHR",
+        "GRAPHIC/QUIZ/TOPBAR.TEXB",
+        "GRAPHIC/QUIZ/CHIP.TEXB",
+        "GRAPHIC/QUIZ/quiz.CMAP",
+        "SOUND/SE/001.ogg",
+        "SOUND/SE/031.ogg",
+        "SOUND/SE/032.ogg",
+        "QUIZ/DATA.INI",
+        "GRAPHIC/EVT/Kro.CGD",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    for screen in ["TITLE", "CONTINUE"] {
+        for ext in ["CGD", "TEXB", "CMAP"] {
+            out.push(format!("GRAPHIC/{screen}/{screen}.{ext}"));
+        }
+    }
+    for music in ["opening", "continue", "gameover", "ending_short"] {
+        out.push(format!("SOUND/BGM/{music}.ogg"));
+    }
+    for n in 1..=14 {
+        out.push(format!("GRAPHIC/EVT/ED{n:02}.CGD"));
+    }
+    for k in 1..=8 {
+        for suffix in ["", "a", "b"] {
+            out.push(format!("GRAPHIC/EVT/Fin{k}{suffix}.CGD"));
+        }
+    }
+    out
+}
+
+/// What the stage tables of `module` name, as pack paths; music without
+/// its intro, movies as `MOVIE/<name>.avi`.
+pub fn named_files(module: &GameModule) -> Vec<String> {
+    let mut out = Vec::new();
+    let scene = |out: &mut Vec<String>, s: &Scene| {
+        if let Some(n) = &s.sprite {
+            out.push(format!("GRAPHIC/CHR/{n}.CHR"));
+        }
+        if let Some(n) = &s.background {
+            out.push(format!("GRAPHIC/BG/{n}.BGD"));
+        }
+        for l in &s.lines {
+            if let Some(v) = &l.voice {
+                out.push(format!("SOUND/VOICE/{v}.ogg"));
+            }
+            if let Some(n) = l.sound {
+                out.push(format!("SOUND/SE/{n:03}.ogg"));
+            }
+        }
+    };
+    for stage in &module.stages {
+        if let Some(n) = &stage.background {
+            out.push(format!("GRAPHIC/BG/{n}.BGD"));
+        }
+        for command in &stage.commands {
+            match command {
+                Command::Music { name, .. } => out.push(format!("SOUND/BGM/{name}.ogg")),
+                Command::Scene { scene: s, .. } => scene(&mut out, s),
+                Command::Voice(name) => out.push(format!("SOUND/VOICE/{name}.ogg")),
+                Command::Movie(name) => out.push(format!("{MOVIES}/{name}.avi")),
+                Command::BossMovie { name, sound } => {
+                    out.push(format!("{MOVIES}/{name}.avi"));
+                    out.extend(sound.map(|n| format!("SOUND/SE/{n:03}.ogg")));
+                }
+                Command::Battle(b) => {
+                    out.push(format!("GRAPHIC/MANPU/{}.MANP", b.enemy));
+                    out.extend(b.shadow_sprite().map(|s| format!("GRAPHIC/CHR/{s}.CHR")));
+                    out.extend(
+                        b.voices
+                            .iter()
+                            .flatten()
+                            .map(|v| format!("SOUND/VOICE/{v}.ogg")),
+                    );
+                    out.extend(
+                        b.sounds
+                            .iter()
+                            .flatten()
+                            .map(|n| format!("SOUND/SE/{n:03}.ogg")),
+                    );
+                }
+            }
+        }
+        if let Some(s) = &stage.time_over_scene {
+            scene(&mut out, s);
+        }
+    }
+    out
+}

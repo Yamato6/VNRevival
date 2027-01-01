@@ -15,6 +15,7 @@ vnr-adv3.workspace = true
 vnr-mainsystem.workspace = true
 vnr-pbox.workspace = true
 vnr-summer-radish.workspace = true
+vnr-magical-unity.workspace = true
 vnr-lpp.workspace = true
 vnr-tcd3.workspace = true
 clap.workspace = true

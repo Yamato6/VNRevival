@@ -1,0 +1,17 @@
+[package]
+name = "vnr-magical-unity"
+description = "VNRevival backend for マジカル★ユニティー (Overflow MainSystem, a quiz game without scripts)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+vnr-core.workspace = true
+vnr-mainsystem.workspace = true
+overflow-mainsystem.workspace = true
+
+[lints]
+workspace = true
