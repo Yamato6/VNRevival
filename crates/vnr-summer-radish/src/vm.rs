@@ -311,6 +311,16 @@ pub enum Request {
         x: i32,
         y: i32,
     },
+    /// Shakes the screen `times` times through −`pixels`, 0, +`pixels`, 0
+    /// on x (`QUAKEX`) or y (`QUAKEY`), each offset held `step_ms` scaled by
+    /// the text speed (`Fn_QUAKEX` `0x100059d0`, `Fn_QUAKEY` `0x10005cd0`).
+    /// Never asked with any of them 0, nor while replaying.
+    Quake {
+        vertical: bool,
+        pixels: i32,
+        times: i32,
+        step_ms: i32,
+    },
     /// Shows (`KANJYOINFO`) or takes away (`KANJYOINFOEND`) Summer Radish
     /// 2's affection meter. Both ignore the replay.
     AffectionMeter(bool),
@@ -1108,7 +1118,7 @@ impl Machine {
                 return Ok(None);
             }
             "MESSWINDOW" | "WIPE" | "PLAYMOVIE" | "PLAYSE" | "WAITSE" | "WAITTIME" | "BYTEVIEW"
-            | "EASYSOUNDMODE" | "EASYCGMODE" | "EASYREPLAYMODE"
+            | "EASYSOUNDMODE" | "EASYCGMODE" | "EASYREPLAYMODE" | "QUAKEX" | "QUAKEY"
                 if replaying =>
             {
                 return Ok(None);
@@ -1146,6 +1156,20 @@ impl Machine {
                 x: self.int_arg(args, 1, 0),
                 y: self.int_arg(args, 2, 0),
             },
+            "QUAKEX" | "QUAKEY" => {
+                let pixels = self.int_arg(args, 0, 0);
+                let times = self.int_arg(args, 1, 0);
+                let step_ms = self.int_arg(args, 2, 0);
+                if pixels == 0 || times == 0 || step_ms == 0 {
+                    return Ok(None);
+                }
+                Request::Quake {
+                    vertical: name == "QUAKEY",
+                    pixels,
+                    times,
+                    step_ms,
+                }
+            }
             "KANJYOINFO" => Request::AffectionMeter(true),
             "KANJYOINFOEND" => Request::AffectionMeter(false),
             "LOADCHAR" => Request::LoadChar {

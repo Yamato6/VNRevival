@@ -128,6 +128,16 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
   one with a continue; interface tour
 - [x] The player's text settings and sharp text; manual, developer notes and the supported games table
 
+### ＬＯＳＴ－Ｍ — Overflow MainSystem with XML scripts (`vnr-summer-radish`)
+- [x] Detected by its property file (`Lost-M.conf`); patch packs listed, the empty `VOICE000.cmp` skipped
+- [x] Script machine: the shared functions, screen quakes, name entry; runs to every kind of ending, original saves replay
+- [ ] Scene, sound and text; every file the scripts ask for is found
+- [ ] Message window, name plates and wipes, compared with the original
+- [ ] Title, name entry, opening movie, CG, sound and replay modes, the extra movie
+- [ ] Saves, globals, settings, translations
+- [ ] Every ending reached headless from a walkthrough; interface tour
+- [ ] Manual, developer notes and the supported games table
+
 ## Player
 
 - [x] Library, menus, saves, history, settings, extras, accessibility, interface languages

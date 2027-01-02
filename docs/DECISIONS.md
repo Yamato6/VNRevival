@@ -319,3 +319,13 @@ and the screens to itself. It adds only what the original has: no
 history or auto mode, since its lines move on by themselves. The
 player's text settings and sharp text apply to its scenes' lines (D5),
 and sharp text to the quiz, whose layout stays the original's.
+
+**D43. ＬＯＳＴ－Ｍ is a third edition of `vnr-summer-radish`.** Its modules
+are Summer Radish 2's byte for byte, but for `MainSystem.dll` (the disc
+check) and no game module at all, so the game runs on the stock screens
+(title, CG, sound and replay modes, save and load, settings) that D24's
+crate already plays. As with D37 it is its own backend (`lost-m`, with its
+own saves and mods folders), told apart by its property file
+(`Lost-M.conf`); the edition drops the functions of both Summer Radish
+modules. A patch pack that does not open (its `VOICE000.cmp` is the
+loader stub alone) is skipped, as the engine does.

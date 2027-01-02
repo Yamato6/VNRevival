@@ -270,6 +270,41 @@ fn wait_time_takes_a_number_written_as_text() {
     assert_eq!(vm.run(100), Stop::Request(wait));
 }
 
+/// ＬＯＳＴ－Ｍ shakes the screen; a quake of nothing, or one on the way
+/// back to a save, is not asked.
+#[test]
+fn quakes_shake_unless_they_are_empty_or_replayed() {
+    let quake = |name: &str, args: &[i32]| {
+        let args: Vec<String> = args.iter().map(|a| value("INT", &a.to_string())).collect();
+        call(name, &args)
+    };
+    let body = [
+        quake("QUAKEX", &[8, 4, 2]),
+        quake("QUAKEY", &[8, 4]),
+        quake("QUAKEY", &[6, 4, 3]),
+        line(0),
+        quit(1),
+    ];
+    let mut vm = machine_of(Edition::LostM, &[("a", &block("A", &body))]);
+    let shake = |vertical, pixels, step_ms| {
+        Stop::Request(Request::Quake {
+            vertical,
+            pixels,
+            times: 4,
+            step_ms,
+        })
+    };
+    assert_eq!(vm.run(100), shake(false, 8, 2));
+    vm.answer(Answer::Done).unwrap();
+    assert_eq!(vm.run(100), shake(true, 6, 3));
+    vm.answer(Answer::Done).unwrap();
+    assert_eq!(message(&mut vm), "line 0");
+    let last = vm.history().len() - 1;
+    vm.replay_to(last).unwrap();
+    assert_eq!(message(&mut vm), "line 0");
+    assert!(vm.reported.is_empty(), "{:?}", vm.reported);
+}
+
 /// `arbeit.XML` of Summer Radish 2 has a statement between two blocks.
 #[test]
 fn statements_outside_blocks_run_in_file_order() {
@@ -491,6 +526,15 @@ fn game2() -> Option<Game> {
     game_of("SUMMER_RADISH2_GAME_DIR", Edition::Two)
 }
 
+fn lost_m() -> Option<Game> {
+    game_of("LOST_M_GAME_DIR", Edition::LostM)
+}
+
+/// Every game there is.
+fn games() -> impl Iterator<Item = Game> {
+    [game(), game2(), lost_m()].into_iter().flatten()
+}
+
 impl Game {
     fn machine(&self) -> Machine {
         Machine::new(self.library.clone(), self.edition)
@@ -505,6 +549,7 @@ impl Game {
         let maps: &[PlaceMap] = match self.edition {
             Edition::Vacation => &MAPS,
             Edition::Two => &SUMMER_RADISH2_MAPS,
+            Edition::LostM => &[],
         };
         (maps.iter())
             .map(|map| {
@@ -624,6 +669,14 @@ fn summer_radish2_runs_from_the_title_to_an_ending() {
     runs_to_an_ending(&game, 30, 300);
 }
 
+/// No map, no uniform: the choices alone lead to each heroine.
+#[test]
+fn lost_m_runs_from_the_title_to_an_ending() {
+    let Some(game) = lost_m() else { return };
+    assert_eq!(game.library.len(), 103);
+    runs_to_an_ending(&game, 40, 500);
+}
+
 /// A save taken anywhere brings back the same request and variables.
 fn any_step_replays(game: &Game, seed: u64) {
     let places = game.places();
@@ -671,10 +724,7 @@ fn any_step_replays(game: &Game, seed: u64) {
 
 #[test]
 fn any_step_of_a_game_replays() {
-    if let Some(game) = game() {
-        any_step_replays(&game, 3);
-    }
-    if let Some(game) = game2() {
+    for game in games() {
         any_step_replays(&game, 3);
     }
 }
@@ -711,10 +761,7 @@ fn saves_replay(game: &Game) {
 
 #[test]
 fn original_saves_replay() {
-    if let Some(game) = game() {
-        saves_replay(&game);
-    }
-    if let Some(game) = game2() {
+    for game in games() {
         saves_replay(&game);
     }
 }
@@ -722,11 +769,12 @@ fn original_saves_replay() {
 /// Every function of each game's modules is one the machine knows.
 #[test]
 fn every_function_is_known() {
-    let both = [
+    let all = [
         (Edition::Vacation, SIGNATURES),
         (Edition::Two, SUMMER_RADISH2_SIGNATURES),
+        (Edition::LostM, SIGNATURES),
     ];
-    for (edition, own) in both {
+    for (edition, own) in all {
         let mut vm = machine_of(edition, &[("a", &block("A", &[line(0)]))]);
         vm.run(100);
         let names = (SIGNATURES.iter().chain(own)).map(|s| s.name);

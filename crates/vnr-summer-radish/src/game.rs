@@ -1606,6 +1606,8 @@ impl Game {
             }
             // No script calls them: `kanjyou.XML` draws its own meter.
             Request::AffectionMeter(_) => {}
+            // The screen does not shake yet.
+            Request::Quake { .. } => {}
             Request::LoadChar {
                 picture,
                 slot,

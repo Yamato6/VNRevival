@@ -233,6 +233,7 @@ fn scene(
     let scenes = match edition {
         Edition::Vacation => SCENES,
         Edition::Two => SCENES2,
+        Edition::LostM => &[],
     };
     scenes.iter().find(|s| s.0 == script)
 }

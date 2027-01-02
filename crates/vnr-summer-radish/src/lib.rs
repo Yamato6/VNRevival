@@ -1,6 +1,7 @@
 //! VNRevival backend for the later MainSystem engine (`MainSystem.dll`
 //! with `SCRIPT.mod`), the one of サマー・ラディッシュ・バケーション！！
-//! (Summer Radish Vacation!!, 2004).
+//! (Summer Radish Vacation!!, 2004), also played by サマーラディッシュ２ and
+//! ＬＯＳＴ－Ｍ.
 //!
 //! Packs and pictures are those of 妹でいこう！, so their helpers come from
 //! `vnr-mainsystem`; the scripts are XML and every module has functions
@@ -24,10 +25,10 @@ pub mod window;
 
 use std::path::Path;
 
-use overflow_mainsystem::Pack;
 use overflow_mainsystem::xml_script::{
     self, PLACES, SUMMER_RADISH2_PLACES, Signature, UNIFORM_BASES,
 };
+use overflow_mainsystem::{Pack, PackError};
 use vnr_core::{Backend, BackendError, GameInfo, LaunchOptions, Session, find_ci, resolve_ci};
 use vnr_mainsystem::assets::{pack_dir, property_file};
 
@@ -42,14 +43,19 @@ pub enum Edition {
     Vacation,
     /// サマーラディッシュ２ (`SummerRadish2.sdll`, patch packs).
     Two,
+    /// ＬＯＳＴ－Ｍ (`Lost-M.conf`): Summer Radish 2's modules without a
+    /// module of its own, so only the stock screens; patch packs.
+    LostM,
 }
 
 impl Edition {
-    /// The game's own module, which tells the editions apart.
-    pub fn module(self) -> &'static str {
+    /// The game's own module, which tells the editions apart; ＬＯＳＴ－Ｍ
+    /// has none.
+    pub fn module(self) -> Option<&'static str> {
         match self {
-            Edition::Vacation => "module/SummerRadish.sdll",
-            Edition::Two => "module/SummerRadish2.sdll",
+            Edition::Vacation => Some("module/SummerRadish.sdll"),
+            Edition::Two => Some("module/SummerRadish2.sdll"),
+            Edition::LostM => None,
         }
     }
 
@@ -59,6 +65,9 @@ impl Edition {
         match self {
             Edition::Vacation => xml_script::signature(name),
             Edition::Two => xml_script::summer_radish2_signature(name),
+            Edition::LostM => {
+                xml_script::signature(name).filter(|s| s.module != "SummerRadish.sdll")
+            }
         }
     }
 
@@ -67,6 +76,7 @@ impl Edition {
         match self {
             Edition::Vacation => &window::SPEAKERS,
             Edition::Two => &window::SPEAKERS2,
+            Edition::LostM => &[],
         }
     }
 
@@ -82,43 +92,51 @@ impl Edition {
         match self {
             Edition::Vacation => &PLACES,
             Edition::Two => &SUMMER_RADISH2_PLACES,
+            Edition::LostM => &[],
         }
     }
 
     /// The opening movie, in the game's folder: `S2_000` plays it in
-    /// Summer Radish 2, `proro` in Ver1.1.
+    /// Summer Radish 2, `0G` in ＬＯＳＴ－Ｍ, `proro` in Ver1.1.
     pub fn opening_movie(self) -> &'static str {
         match self {
             Edition::Vacation => "summer_op.mpg",
-            Edition::Two => "opening.mpg",
+            Edition::Two | Edition::LostM => "opening.mpg",
         }
     }
 
     /// What `UNISELECT` adds to the uniform chosen to set `制服番号` and
-    /// `EV制服`.
+    /// `EV制服` (ＬＯＳＴ－Ｍ has no `UNISELECT`).
     pub fn uniform_bases(self) -> (i32, i32) {
         UNIFORM_BASES[match self {
-            Edition::Vacation => 0,
+            Edition::Vacation | Edition::LostM => 0,
             Edition::Two => 1,
         }]
     }
 
     /// Whether saves are made in `EasySaveLoad.sdll`'s dialog (Summer
-    /// Radish 2): titles without the progress, and the text of the last
-    /// `RESOURCE` as the comment, where Ver1.1's own dialog names
+    /// Radish 2, ＬＯＳＴ－Ｍ): titles without the progress, and the text of
+    /// the last `RESOURCE` as the comment, where Ver1.1's own dialog names
     /// `進行状況` and leaves the comment empty.
     pub fn easy_save_load(self) -> bool {
-        self == Edition::Two
+        self != Edition::Vacation
     }
 
     /// The edition of a folder that holds the XML engine (`SCRIPT.mod`).
-    /// A folder without either game's module is taken as Ver1.1, as
-    /// before Summer Radish 2 was known.
+    /// ＬＯＳＴ－Ｍ is known by its property file; a folder without either
+    /// Summer Radish's module is taken as Ver1.1, as before Summer Radish
+    /// 2 was known.
     pub fn of(dir: &Path) -> Option<Edition> {
-        if property_file(dir).is_none() || resolve_ci(dir, "module/SCRIPT.mod").is_none() {
-            return None;
-        }
-        Some(if resolve_ci(dir, Edition::Two.module()).is_some() {
+        let property = property_file(dir)?;
+        resolve_ci(dir, "module/SCRIPT.mod")?;
+        let name = property.file_name()?.to_string_lossy();
+        Some(if name.eq_ignore_ascii_case("Lost-M.conf") {
+            Edition::LostM
+        } else if Edition::Two
+            .module()
+            .and_then(|m| resolve_ci(dir, m))
+            .is_some()
+        {
             Edition::Two
         } else {
             Edition::Vacation
@@ -181,7 +199,13 @@ fn detect(
         details.push((format!("{name}.cmp"), value));
     }
     for name in patch_packs(&packs) {
-        let value = entries(&name)?;
+        // The engine skips a patch pack that does not open, such as
+        // ＬＯＳＴ－Ｍ's `VOICE000.cmp`, which is the stub alone.
+        let value = match Pack::open(packs.join(&name)) {
+            Ok(pack) => format!("{} entries", pack.entries().len()),
+            Err(PackError::StubOnly) => "stub only, skipped".to_string(),
+            Err(_) => "unreadable, skipped".to_string(),
+        };
         details.push((name, value));
     }
     Ok(Some(GameInfo {
@@ -248,6 +272,33 @@ impl Backend for SummerRadish2 {
     }
 }
 
+/// The backend of ＬＯＳＴ－Ｍ: Summer Radish 2's engine without a module
+/// of its own.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct LostM;
+
+impl Backend for LostM {
+    fn id(&self) -> &'static str {
+        "lost-m"
+    }
+
+    fn name(&self) -> &'static str {
+        "Overflow MainSystem (XML scripts, LOST-M)"
+    }
+
+    fn detect(&self, dir: &Path) -> Result<Option<GameInfo>, BackendError> {
+        detect(dir, Edition::LostM, self.id())
+    }
+
+    fn open(
+        &self,
+        _game: &GameInfo,
+        _options: &LaunchOptions,
+    ) -> Result<Box<dyn Session>, BackendError> {
+        Err("ＬＯＳＴ－Ｍ is detected but not playable yet".into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,7 +341,34 @@ mod tests {
         assert_eq!(SummerRadish.detect(&dir).unwrap(), None);
         let err = SummerRadish2.detect(&dir).unwrap_err();
         assert!(err.to_string().contains("SCRIPT"), "{err}");
+        assert_eq!(LostM.detect(&dir).unwrap(), None);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn lost_m_is_known_by_its_property_file() {
+        let dir = scratch_dir("lostm");
+        fs::write(dir.join("lost-m.CONF"), "PackFolder = PACK\\\n").unwrap();
+        // Without SCRIPT.mod the folder is no XML engine.
+        assert_eq!(Edition::of(&dir), None);
+        fs::create_dir_all(dir.join("module")).unwrap();
+        fs::write(dir.join("module/SCRIPT.mod"), b"").unwrap();
+        assert_eq!(Edition::of(&dir), Some(Edition::LostM));
+        assert_eq!(SummerRadish.detect(&dir).unwrap(), None);
+        assert_eq!(SummerRadish2.detect(&dir).unwrap(), None);
+        let err = LostM.detect(&dir).unwrap_err();
+        assert!(err.to_string().contains("pack"), "{err}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn lost_m_has_only_the_shared_functions() {
+        let lost_m = Edition::LostM;
+        assert!(lost_m.signature("MESSAGE").is_some());
+        assert!(lost_m.signature("EASYCGMODE").is_some());
+        for name in ["MAPSELECT", "UNISELECT", "TOPLADY"] {
+            assert!(lost_m.signature(name).is_none(), "{name}");
+        }
     }
 
     #[test]
@@ -379,6 +457,38 @@ mod tests {
                 "INI000.cmp 4 entries",
                 "SCRIPT000.cmp 53 entries",
                 "VOICE000.cmp 4 entries"
+            ]
+        );
+    }
+
+    /// Runs against a real install when `LOST_M_GAME_DIR` is set.
+    #[test]
+    fn detects_lost_m() {
+        let Some(dir) = std::env::var_os("LOST_M_GAME_DIR") else {
+            eprintln!("LOST_M_GAME_DIR not set, skipping");
+            return;
+        };
+        let dir = Path::new(&dir);
+        assert_eq!(SummerRadish.detect(dir).unwrap(), None);
+        assert_eq!(SummerRadish2.detect(dir).unwrap(), None);
+        let info = LostM.detect(dir).unwrap().expect("not detected");
+        assert_eq!(info.engine, "lost-m");
+        assert_eq!(info.title, "ＬＯＳＴ－Ｍ");
+        let details: Vec<String> = info
+            .details
+            .iter()
+            .map(|(k, v)| format!("{k} {v}"))
+            .collect();
+        assert_eq!(
+            details,
+            [
+                "GRAPHIC.cmp 644 entries",
+                "INI.cmp 10 entries",
+                "SCRIPT.cmp 103 entries",
+                "SOUND.cmp 449 entries",
+                "VOICE.cmp 4435 entries",
+                "GRAPHIC000.cmp 6 entries",
+                "VOICE000.cmp stub only, skipped"
             ]
         );
     }

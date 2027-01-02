@@ -1941,7 +1941,7 @@ fn who(edition: Edition, n: i32) -> &'static str {
 fn ending_logo(game: &Game) -> i32 {
     match game.vm.edition() {
         Edition::Vacation => game.vm.local_int(NEXT_LOGO),
-        Edition::Two => match game.vm.globals.variables.get(LOGO) {
+        Edition::Two | Edition::LostM => match game.vm.globals.variables.get(LOGO) {
             Some(Value::Int(n)) => *n,
             _ => -1,
         },

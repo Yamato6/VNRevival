@@ -173,8 +173,14 @@ impl std::fmt::Debug for Assets {
 
 /// The property files the games' loaders name: `PROPERTY.CNF`, or
 /// `SRadish2.conf` for サマーラディッシュ２ (its exe passes the name to
-/// `MainSystem.dll`), or `M-UNITY.CNF` for マジカル★ユニティー.
-pub const PROPERTY_FILES: [&str; 3] = ["PROPERTY.CNF", "SRadish2.conf", "M-UNITY.CNF"];
+/// `MainSystem.dll`), `M-UNITY.CNF` for マジカル★ユニティー, or `Lost-M.conf`
+/// for ＬＯＳＴ－Ｍ.
+pub const PROPERTY_FILES: [&str; 4] = [
+    "PROPERTY.CNF",
+    "SRadish2.conf",
+    "M-UNITY.CNF",
+    "Lost-M.conf",
+];
 
 /// The game's property file (one of [`PROPERTY_FILES`]), if any.
 pub fn property_file(root: &Path) -> Option<PathBuf> {

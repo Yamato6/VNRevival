@@ -261,14 +261,16 @@ const YES: usize = 0;
 
 fn map_layout(edition: Edition) -> &'static MapLayout {
     match edition {
-        Edition::Vacation => &MAPS1,
+        // ＬＯＳＴ－Ｍ has no map screen.
+        Edition::Vacation | Edition::LostM => &MAPS1,
         Edition::Two => &MAPS2,
     }
 }
 
 fn uniform_layout(edition: Edition) -> &'static UniformLayout {
     match edition {
-        Edition::Vacation => &UNIFORMS1,
+        // ＬＯＳＴ－Ｍ has no uniform screen.
+        Edition::Vacation | Edition::LostM => &UNIFORMS1,
         Edition::Two => &UNIFORMS2,
     }
 }
