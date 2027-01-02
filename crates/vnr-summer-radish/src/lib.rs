@@ -105,6 +105,12 @@ impl Edition {
         }
     }
 
+    /// The movie the title's extras play once the game is cleared
+    /// (`_SPMOVIE` of ＬＯＳＴ－Ｍ's `START`), in the game's folder.
+    pub fn extra_movie(self) -> Option<&'static str> {
+        (self == Edition::LostM).then_some("spmovie.mpg")
+    }
+
     /// What `UNISELECT` adds to the uniform chosen to set `制服番号` and
     /// `EV制服` (ＬＯＳＴ－Ｍ has no `UNISELECT`).
     pub fn uniform_bases(self) -> (i32, i32) {

@@ -125,6 +125,29 @@ pub fn tunes(ini: &Profile, vm: &Machine) -> Vec<Tune> {
 
 /// The title of a track, as written in the sound mode.
 pub fn tune_title(edition: Edition, name: &str) -> &str {
+    if edition == Edition::LostM {
+        return match name {
+            "LM01" => "pessimistic rage",
+            "LM02" => "高潔",
+            "LM03" => "母性",
+            "LM04" => "純真",
+            "LM05" => "夢想",
+            "LM06" => "逃避",
+            "LM07" => "憧憬",
+            "LM08" => "平穏",
+            "LM09" => "激昂",
+            "LM10" => "悲観",
+            "LM11" => "虚無",
+            "LM12" => "静寂",
+            "LM13" => "緊迫",
+            "LM14" => "恐怖",
+            "LM15" => "懐古",
+            "LM16" => "純愛",
+            "LM17" => "陵辱",
+            "SleepInMyLove_Full" => "Sleep in my Love",
+            _ => name,
+        };
+    }
     if edition == Edition::Two {
         return match name {
             "M1" => "Sunshine",
@@ -226,6 +249,36 @@ const SCENES2: &[(&str, &str, &str, &str)] = &[
     ("rep016", "理香", "SCENE 3", "ev04a"),
 ];
 
+/// ＬＯＳＴ－Ｍ's: pictures without words, in four runs of one woman each
+/// (the scenes of 美沙子's route first). The picture is the first the scene
+/// shows, but `rep023`'s, which begins as `rep022`.
+const SCENES_LOST_M: &[(&str, &str, &str, &str)] = &[
+    ("rep000", "美沙子", "SCENE 1", "c15"),
+    ("rep001", "美沙子", "SCENE 2", "c43"),
+    ("rep002", "美沙子", "SCENE 3", "c18"),
+    ("rep003", "美沙子", "SCENE 4", "c45"),
+    ("rep004", "美沙子", "SCENE 5", "c51"),
+    ("rep005", "美沙子", "SCENE 6", "c23"),
+    ("rep006", "美沙子", "SCENE 7", "c30"),
+    ("rep007", "美沙子", "SCENE 8", "c53"),
+    ("rep008", "操子", "SCENE 1", "c49b"),
+    ("rep009", "操子", "SCENE 2", "c41"),
+    ("rep010", "操子", "SCENE 3", "c26"),
+    ("rep011", "操子", "SCENE 4", "c31"),
+    ("rep012", "操子", "SCENE 5", "c08"),
+    ("rep013", "操子", "SCENE 6", "c56"),
+    ("rep014", "円", "SCENE 1", "c14"),
+    ("rep015", "円", "SCENE 2", "c20"),
+    ("rep016", "円", "SCENE 3", "c11"),
+    ("rep017", "円", "SCENE 4", "c35"),
+    ("rep018", "芽衣子", "SCENE 1", "c58"),
+    ("rep019", "芽衣子", "SCENE 2", "c59"),
+    ("rep020", "芽衣子", "SCENE 3", "c59e"),
+    ("rep021", "芽衣子", "SCENE 4", "c63"),
+    ("rep022", "芽衣子", "SCENE 5", "c60d"),
+    ("rep023", "芽衣子", "SCENE 6", "c60"),
+];
+
 fn scene(
     edition: Edition,
     script: &str,
@@ -233,7 +286,7 @@ fn scene(
     let scenes = match edition {
         Edition::Vacation => SCENES,
         Edition::Two => SCENES2,
-        Edition::LostM => &[],
+        Edition::LostM => SCENES_LOST_M,
     };
     scenes.iter().find(|s| s.0 == script)
 }

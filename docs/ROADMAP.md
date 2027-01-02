@@ -133,7 +133,7 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
 - [x] Script machine: the shared functions, screen quakes, name entry; runs to every kind of ending, original saves replay
 - [x] Scene, sound and text; every file the scripts ask for is found; the screen shakes
 - [x] Message window, name plates and wipes, compared with the original; the whole screen shakes, window too
-- [ ] Title, name entry, opening movie, CG, sound and replay modes, the extra movie
+- [x] Title, name entry, opening movie, CG, sound and replay modes, the extra movie; extras with track titles and scenes
 - [ ] Saves, globals, settings, translations
 - [ ] Every ending reached headless from a walkthrough; interface tour
 - [ ] Manual, developer notes and the supported games table

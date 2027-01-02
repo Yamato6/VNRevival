@@ -358,3 +358,319 @@ fn the_text_lies_where_the_original_writes_it() {
     assert!(x0.abs_diff(83) <= 2 && x1.abs_diff(571) <= 4, "{bounds:?}");
     assert!(y0.abs_diff(437) <= 2 && y1.abs_diff(461) <= 2, "{bounds:?}");
 }
+
+/// The warning, the logo and the title's one page of buttons where
+/// `EASYTITLE.INI` puts them (`ABSOLUTE`): five wait for `clear` (LOAD
+/// for a save), the others keep their places; START goes to the name
+/// entry.
+#[test]
+fn the_title_starts_a_game_lost_m() {
+    let Some(mut game) = open_lost_m() else {
+        return;
+    };
+    no_original_saves(&mut game);
+    game.start(Start::OriginalTitle).unwrap();
+    let mut p = Player::new(game);
+    let mut seen = Vec::new();
+    while p.game.mode != Mode::Title {
+        p.step(&[]);
+        if let Some(Base::Event(path)) = &p.game.shown.base
+            && seen.last() != Some(path)
+        {
+            seen.push(path.clone());
+        }
+        assert!(p.number < 60 * 60, "{:?}", p.game.mode);
+    }
+    assert_eq!(
+        seen,
+        ["GRAPHIC/TITLE/WARNING.CGD", "GRAPHIC/TITLE/OverFlow.CGD"]
+    );
+    p.title();
+    p.shot("lm_title");
+    let music = p.game.music.as_ref().unwrap().name.clone();
+    assert_eq!(music, "SleepInMyLove_Full_Orch");
+    let places = p.places();
+    assert_eq!(
+        places,
+        [
+            (Pick::Name("START".into()), 0, 37),
+            (Pick::Config, 0, 163),
+            (Pick::Exit, 0, 479),
+        ]
+    );
+    p.game.pick_title(Pick::Name("START".into()));
+    for _ in 0..60 * 5 {
+        if p.step(&[]) == SessionEvent::AskOptions {
+            break;
+        }
+    }
+    assert_eq!(p.game.mode, Mode::Names);
+
+    let Some(mut game) = open_lost_m() else {
+        return;
+    };
+    no_original_saves(&mut game);
+    game.started = true;
+    (game.vm.globals.variables).insert("clear".into(), Value::Int(1));
+    game.start(Start::OriginalTitle).unwrap();
+    let mut p = Player::new(game);
+    p.title();
+    p.shot("lm_title_clear");
+    let names: Vec<_> = p
+        .places()
+        .into_iter()
+        .map(|(pick, _, y)| (pick, y))
+        .collect();
+    let name = |n: &str| Pick::Name(n.into());
+    assert_eq!(
+        names,
+        [
+            (name("START"), 37),
+            (Pick::Config, 163),
+            (name("_CG"), 226),
+            (name("_REPLAY"), 289),
+            (name("_SOUND"), 352),
+            (name("_SPMOVIE"), 415),
+            (Pick::Exit, 479),
+        ]
+    );
+}
+
+/// The interface's first scene is `opening.mpg`, its last `spmovie.mpg`,
+/// which the title's extras play too.
+#[test]
+fn the_movies_are_scenes_lost_m() {
+    for id in [MOVIE_SCENE, EXTRA_MOVIE_SCENE] {
+        let Some(mut game) = open_lost_m() else {
+            return;
+        };
+        game.start(Start::Scene(id.into())).unwrap();
+        let mut p = Player::new(game);
+        for _ in 0..60 * 4 {
+            p.step(&[]);
+        }
+        assert_eq!(p.game.mode, Mode::Movie, "{id}");
+        assert!(p.mixer.is_playing(CHANNEL_MOVIE), "{id}");
+        p.shot(&format!("lm_movie_{id}"));
+    }
+    let Some(mut p) = open_extra_lost_m("_SPMOVIE", &[]) else {
+        return;
+    };
+    assert_eq!(p.game.mode, Mode::Movie);
+    assert!(p.game.music.is_none());
+    while p.game.mode == Mode::Movie {
+        p.click();
+    }
+    p.title();
+}
+
+/// The title with `clear` and `flags` set, after picking `name`.
+fn open_extra_lost_m(name: &str, flags: &[&str]) -> Option<Player> {
+    let mut game = open_lost_m()?;
+    game.started = true;
+    for flag in flags.iter().chain(&["clear"]) {
+        (game.vm.globals.variables).insert(flag.to_string(), Value::Int(1));
+    }
+    game.start(Start::OriginalTitle).unwrap();
+    let mut p = Player::new(game);
+    p.title();
+    p.game.pick_title(Pick::Name(name.into()));
+    for _ in 0..35 {
+        p.step(&[]);
+    }
+    if p.game.mode == Mode::Extras {
+        p.faded();
+    }
+    Some(p)
+}
+
+/// The CG mode: five pages of twelve, 53 entries and 125 pictures; the
+/// seen ones one after the other.
+#[test]
+fn the_cg_mode_shows_what_was_seen_lost_m() {
+    let flags = ["CG0001", "CG0002", "CG0018"];
+    let Some(mut p) = open_extra_lost_m("_CG", &flags) else {
+        return;
+    };
+    assert_eq!(p.game.mode, Mode::Extras);
+    p.shot("lm_cg_mode");
+    assert_eq!(p.extras().chips(), 15);
+    let shots = extras::graphics(&p.game.files.cg, &p.game.vm);
+    assert_eq!(shots.len(), 53);
+    assert_eq!(shots.iter().flatten().count(), 125);
+    assert!(shots.iter().flatten().all(|s| !s.name.is_empty()));
+    let seen: Vec<_> = (shots.iter().flatten())
+        .filter(|s| s.seen)
+        .map(|s| s.name.as_str())
+        .collect();
+    assert_eq!(seen, ["c02", "c02b", "c15"], "{seen:?}");
+    // Entry 1 has two pictures.
+    p.click_chip(1);
+    assert!(p.extras().viewing());
+    p.faded();
+    p.shot("lm_cg_view");
+    p.click();
+    assert!(p.extras().viewing());
+    p.faded();
+    p.click();
+    assert!(!p.extras().viewing());
+    p.faded();
+    p.click_chip(13);
+    p.shot("lm_cg_mode_2");
+    p.leave_extras(14);
+}
+
+/// The sound mode plays its eighteen tracks, each with a title, and the
+/// title's music comes back.
+#[test]
+fn the_sound_mode_plays_every_track_lost_m() {
+    let Some(mut p) = open_extra_lost_m("_SOUND", &[]) else {
+        return;
+    };
+    assert_eq!(p.game.mode, Mode::Extras);
+    p.shot("lm_sound_mode");
+    let name = |p: &Player| p.game.music.as_ref().map(|t| t.name.clone());
+    assert_eq!(name(&p), None, "it opens in silence");
+    let tunes = extras::tunes(&p.game.files.sound, &p.game.vm);
+    assert_eq!(tunes.len(), 18);
+    for tune in &tunes {
+        let title = extras::tune_title(Edition::LostM, &tune.name);
+        assert_ne!(title, tune.name);
+        assert!(
+            p.game.assets.music(&tune.name, tune.looping).is_some(),
+            "{}",
+            tune.name
+        );
+    }
+    p.click_chip(3);
+    assert_eq!(name(&p).as_deref(), Some("LM04"));
+    p.shot("lm_sound_playing");
+    p.click_chip(17);
+    assert_eq!(name(&p).as_deref(), Some("SleepInMyLove_Full"));
+    let exit = usize::try_from(p.game.files.sound.int("TOTAL", "EXITNO", -1)).unwrap();
+    p.leave_extras(exit);
+    assert_eq!(name(&p).as_deref(), Some("SleepInMyLove_Full_Orch"));
+}
+
+/// A scene picked in the replay mode comes back to it, with `LM01`.
+#[test]
+fn the_replay_mode_comes_back_after_a_scene_lost_m() {
+    let Some(mut p) = open_extra_lost_m("_REPLAY", &["rep000", "rep013"]) else {
+        return;
+    };
+    assert_eq!(p.game.mode, Mode::Extras);
+    p.shot("lm_replay_mode");
+    assert_eq!(p.extras().chips(), 15);
+    assert_eq!(p.game.music.as_ref().unwrap().name, "LM01");
+    p.click_chip(1);
+    assert!(p.game.wipe.is_none(), "a locked one");
+    // Entry 13, the second of the second page.
+    p.click_chip(13);
+    p.click_chip(1);
+    p.message();
+    assert!(p.game.extras.is_none());
+    p.shot("lm_replay_scene");
+    let messages = skip_until(&mut p.game, 1, |g| g.mode == Mode::Extras);
+    assert!(messages > 0);
+    p.number = p.game.frame + 1;
+    p.faded();
+    assert_eq!(p.game.music.as_ref().unwrap().name, "LM01");
+    assert_eq!(p.extras().lit(), Some(1));
+    p.leave_extras(14);
+}
+
+/// The credits are nine pictures, and end the game.
+#[test]
+fn the_staff_roll_plays_lost_m() {
+    let Some(mut game) = open_lost_m() else {
+        return;
+    };
+    game.reset();
+    game.vm.start("ending").unwrap();
+    let mut pictures = Vec::new();
+    let start = game.frame;
+    while game.mode != Mode::Ended {
+        game.frame += 1;
+        if let Some(Base::Event(path)) = &game.stage.base
+            && pictures.last() != Some(path)
+        {
+            assert!(!game.window_shown);
+            pictures.push(path.clone());
+        }
+        game.tick();
+        game.run();
+        assert!(game.frame - start < 60 * 60 * 5, "it does not end");
+    }
+    assert_eq!(game.event.take(), Some(SessionEvent::ToMenu));
+    let expected: Vec<_> = (1..=9).map(|n| format!("GRAPHIC/ENDING/{n}.CGD")).collect();
+    assert_eq!(pictures, expected);
+    let seconds = (game.frame - start) / u64::from(FPS);
+    println!("{seconds} s");
+    assert!(seconds >= 80, "{seconds} s");
+}
+
+/// The interface's list has the opening, every scene of the replay mode,
+/// each with a picture of its own, and the extras' movie; each scene plays
+/// to its end.
+#[test]
+fn every_scene_plays_to_its_end_lost_m() {
+    let Some(mut game) = open_lost_m() else {
+        return;
+    };
+    let mut scenes = game.scenes();
+    assert_eq!(scenes.remove(0).id, MOVIE_SCENE);
+    let extra = scenes.pop().unwrap();
+    assert_eq!(extra.id, EXTRA_MOVIE_SCENE);
+    assert!(game.scene_thumbnail(scenes.len() + 1).is_some());
+    assert!(game.scene_thumbnail(scenes.len() + 2).is_none());
+    assert_eq!(scenes.len(), 24);
+    let mut pictures = BTreeSet::new();
+    for (i, scene) in scenes.iter().enumerate() {
+        assert!(!scene.group.is_empty() && !scene.title.is_empty());
+        let picture = extras::scene_picture(&scene.id, &game.files.cg, &game.vm).unwrap();
+        assert!(pictures.insert(picture), "{}", scene.id);
+        let thumbnail = game.scene_thumbnail(i + 1).unwrap();
+        assert_eq!(
+            (thumbnail.width, thumbnail.height),
+            (stage::WIDTH, stage::HEIGHT)
+        );
+    }
+    for scene in scenes {
+        for seed in 0..2 {
+            game.start(Start::Scene(scene.id.clone())).unwrap();
+            let messages = skip_until(&mut game, seed, |g| g.mode == Mode::Ended);
+            assert!(messages > 0, "{}", scene.id);
+            assert_eq!(game.event.take(), Some(SessionEvent::ToMenu));
+        }
+    }
+}
+
+/// The gallery has every entry of the CG mode, of the size of the screen,
+/// and the music room every track with its title.
+#[test]
+fn the_gallery_and_the_music_are_complete_lost_m() {
+    let Some(mut game) = open_lost_m() else {
+        return;
+    };
+    let gallery = game.gallery();
+    assert_eq!(gallery.len(), 53);
+    let shots = extras::graphics(&game.files.cg, &game.vm);
+    for (i, shots) in shots.iter().enumerate() {
+        for v in 0..shots.len() {
+            let p = game.gallery_picture(i, v).unwrap();
+            assert!(
+                p.width >= stage::WIDTH && p.height == stage::HEIGHT,
+                "{i} {v}"
+            );
+        }
+        let small = game.gallery_thumbnail(i).unwrap();
+        assert_eq!((small.width, small.height), (150, 113));
+    }
+    let tracks = game.tracks();
+    assert_eq!(tracks.len(), 18);
+    assert_eq!(tracks[0].title, "pessimistic rage");
+    assert_eq!(tracks[17].title, "Sleep in my Love");
+    for i in 0..18 {
+        assert!(game.track(i).is_some(), "{i}");
+    }
+}

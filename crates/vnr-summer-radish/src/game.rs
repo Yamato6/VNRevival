@@ -88,6 +88,8 @@ const MOVIE_HELD_MS: u64 = 1000;
 /// The id of the opening movie in the interface's scene list, which has it
 /// first, as for the other games; the original's replay mode does not.
 pub const MOVIE_SCENE: &str = "OPENING";
+/// The id of the extras' movie (`Edition::extra_movie`), last in the list.
+pub const EXTRA_MOVIE_SCENE: &str = "SPMOVIE";
 
 /// How often what is kept across games is written if it changed.
 const STORE_FRAMES: u64 = 10 * FPS as u64;
@@ -543,11 +545,16 @@ impl Game {
 
     /// Runs a scene of the replay mode by itself, for the interface.
     fn start_scene(&mut self, id: &str) -> Result<(), String> {
-        if id == MOVIE_SCENE {
+        let edition = self.vm.edition();
+        let movie = match id {
+            MOVIE_SCENE => Some(edition.opening_movie()),
+            EXTRA_MOVIE_SCENE => edition.extra_movie(),
+            _ => None,
+        };
+        if let Some(movie) = movie {
             self.original = false;
             self.booting = false;
             self.reset();
-            let movie = self.vm.edition().opening_movie();
             if !self.play_movie(movie) {
                 return Err(format!("cannot play {movie}"));
             }
@@ -2369,7 +2376,14 @@ impl Session for Game {
                     id,
                 }
             });
-        std::iter::once(movie).chain(scenes).collect()
+        // Like the original's button, it waits for the end of the game.
+        let extra = edition.extra_movie().map(|_| ReplayScene {
+            id: EXTRA_MOVIE_SCENE.into(),
+            title: String::new(),
+            group: "スペシャルムービー".into(),
+            unlocked: self.vm.is_set(CLEAR),
+        });
+        (std::iter::once(movie).chain(scenes).chain(extra)).collect()
     }
 
     /// The title's picture for the movie, an event picture of each scene.
@@ -2378,7 +2392,12 @@ impl Session for Game {
             return self.cover();
         };
         let scenes = extras::scenes(&self.files.replay, &self.vm);
-        let path = extras::scene_picture(&scenes.get(index)?.0, &self.files.cg, &self.vm)?;
+        let Some((script, _)) = scenes.get(index) else {
+            // The extras' movie.
+            return (index == scenes.len() && self.vm.edition().extra_movie().is_some())
+                .then(|| self.cover())?;
+        };
+        let path = extras::scene_picture(script, &self.files.cg, &self.vm)?;
         self.assets.sprite(&path)
     }
 }
