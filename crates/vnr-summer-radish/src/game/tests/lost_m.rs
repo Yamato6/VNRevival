@@ -674,3 +674,284 @@ fn the_gallery_and_the_music_are_complete_lost_m() {
         assert!(game.track(i).is_some(), "{i}");
     }
 }
+
+/// The original's saves are listed with the date of their title and the
+/// comment `EasySaveLoad.sdll` kept (`SAVE\LOAST-M.INI`, the game's own
+/// spelling), which is the one taken here from their steps; each goes on
+/// from the list with the names it was saved with.
+#[test]
+fn original_saves_are_listed_lost_m() {
+    let Some(mut game) = open_lost_m() else {
+        return;
+    };
+    assert_eq!(game.shipped.profile.as_deref(), Some("SAVE/LOAST-M.INI"));
+    let saves = game.original_saves();
+    if saves.is_empty() {
+        eprintln!("no saves of the original, skipping");
+        return;
+    }
+    println!("{saves:#?}");
+    for save in saves {
+        let summary = &save.summary;
+        assert_eq!(summary.saved_at.len(), "2026-12-30 21:58".len(), "{save:?}");
+        assert!(summary.chapter.is_empty() && !summary.excerpt.is_empty());
+        game.load_original(save.id).unwrap();
+        game.run();
+        // A wipe may come first.
+        for _ in 0..600 {
+            if game.can_save() {
+                break;
+            }
+            game.frame += 1;
+            game.tick();
+            game.run();
+        }
+        assert!(
+            game.can_save(),
+            "{save:?} {:?} {}",
+            game.mode,
+            game.script()
+        );
+        assert!(matches!(
+            game.shown.base,
+            Some(Base::Background(_) | Base::Event(_))
+        ));
+        assert_eq!(game.save().unwrap().excerpt, summary.excerpt);
+    }
+}
+
+/// A save brings the game back, at messages and at choices, with the
+/// names typed; its title has no progress and its comment is the text on
+/// screen, or the first choice, at most 31 units long.
+#[test]
+fn saves_and_loads_lost_m() {
+    let Some(mut game) = open_lost_m() else {
+        return;
+    };
+    let mut other = open_lost_m().unwrap();
+    let (mut n, mut saved, mut at_choices) = (0, 0, 0);
+    let mut check = |game: &mut Game| {
+        let save = game.save().unwrap();
+        assert!(save.chapter.is_empty());
+        assert!((1..=31).contains(&save.excerpt.encode_utf16().count()));
+        let shown = match &game.mode {
+            Mode::Choice { items, .. } => items[0].text.clone(),
+            _ => game.message.as_ref().unwrap().1.text.clone(),
+        };
+        assert!(
+            shown.starts_with(&save.excerpt),
+            "{shown} / {}",
+            save.excerpt
+        );
+        let payload = serde_json::from_str(&save.payload.to_string()).unwrap();
+        load(&mut other, &SaveData { payload, ..save });
+        assert_eq!(state(&other), state(game));
+        assert!(other.can_save());
+        assert_eq!(other.name(1), game.name(1));
+    };
+    game.player.skip_unread = true;
+    game.start(Start::NewGame).unwrap();
+    let mut seed = 5;
+    for frame in 0..10_000_000u64 {
+        game.frame = frame;
+        game.skipping = true;
+        match &game.mode {
+            Mode::Choice { items, .. } => {
+                let n = items.len();
+                if at_choices < 3 {
+                    at_choices += 1;
+                    check(&mut game);
+                }
+                let i = pick(&mut seed, n);
+                game.pick(i);
+            }
+            Mode::Screen => take(&mut game, pick(&mut seed, 60)),
+            Mode::Names => {
+                game.event = None;
+                game.dismissed();
+            }
+            Mode::Message => {
+                n += 1;
+                if n == 100 {
+                    game.set_option("ChangeName01", "太郎").unwrap();
+                }
+                if n % 151 == 0 && saved < 8 {
+                    saved += 1;
+                    check(&mut game);
+                }
+            }
+            Mode::Ended => break,
+            _ => {}
+        }
+        if saved == 8 && at_choices == 3 {
+            break;
+        }
+        game.tick();
+        game.run();
+    }
+    assert_eq!((saved, at_choices), (8, 3));
+    assert_eq!(other.name(1), "太郎");
+}
+
+/// What was read, the hero's names and the hair switches are there the
+/// next time; the first time they come from the original's `SAVE`, which
+/// is not touched.
+#[test]
+fn globals_and_options_are_kept_lost_m() {
+    let Some(mut game) = open_lost_m() else {
+        return;
+    };
+    let dir = scratch("globals-lost-m");
+    let original = vnr_core::resolve_ci(&game.root, "SAVE/GLOBAL.DAT");
+    let before = original.as_ref().map(|p| std::fs::read(p).unwrap());
+    game.set_saves_dir(Some(dir.clone()));
+    if let Some(data) = &before {
+        let data = overflow_mainsystem::xml_save::GlobalData::parse(data).unwrap();
+        let read = |g: &Game| g.vm.globals.flags.values().map(|f| f.len()).sum::<usize>();
+        let all: usize = data.tables.iter().map(|t| t.flags.len()).sum();
+        assert!(all > 0);
+        assert_eq!(read(&game), all, "every flag is of this version");
+    }
+    let names: Vec<_> = (0..4)
+        .map(
+            |i| match &game.vm.globals.variables[&format!("PlayerName{i:02}")] {
+                Value::Str(name) => name.clone(),
+                v => panic!("{v:?}"),
+            },
+        )
+        .collect();
+    assert_eq!(names, ["遠野", "周平", "とおの", "しゅうへい"]);
+    let fields = game.options(Language::English);
+    assert_eq!(fields[4].id, "translation");
+    game.set_option("ChangeName00", "山田").unwrap();
+    let hair: Vec<_> = (fields.iter())
+        .filter(|f| f.id.ends_with("CgFlag"))
+        .map(|f| f.label.clone())
+        .collect();
+    assert_eq!(
+        hair,
+        ["Body hair: 円", "Body hair: 操子", "Body hair: 美沙子"]
+    );
+    let id = &fields
+        .iter()
+        .find(|f| f.label == "Body hair: 円")
+        .unwrap()
+        .id;
+    let value = |g: &mut Game| {
+        let fields = g.options(Language::English);
+        fields.into_iter().find(|f| f.id == *id).unwrap().value
+    };
+    let turned = if value(&mut game) == "1" { "0" } else { "1" };
+    game.set_option(id, turned).unwrap();
+    assert!(game.set_option(id, "2").is_err());
+    let globals = game.vm.globals.clone();
+    assert_eq!(globals.variables["HAIR円"] == Value::Int(0), turned == "0");
+    game.vm.globals.set("REP000", 1);
+    let globals = game.vm.globals.clone();
+    drop(game);
+
+    let mut game = open_lost_m().unwrap();
+    game.set_saves_dir(Some(dir.clone()));
+    assert_eq!(game.vm.globals, globals);
+    assert_eq!(value(&mut game), turned);
+    assert_eq!(game.options(Language::English)[0].value, "山田");
+    drop(game);
+    let after = original.as_ref().map(|p| std::fs::read(p).unwrap());
+    assert!(after == before, "the original's file changed");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A mod made from the text export of the scripts that run, patch packs
+/// first, is shown with its names; saves go from one language to the
+/// other.
+#[test]
+fn plays_a_translation_lost_m() {
+    use overflow_mainsystem::text::{analyze_xml, export_xml};
+    let Some(mut game) = open_lost_m() else {
+        return;
+    };
+    let mods = scratch("mods-lost-m");
+    let text = mods.join("en/text");
+    std::fs::create_dir_all(&text).unwrap();
+    std::fs::write(
+        mods.join("en/mod.json"),
+        r#"{ "name": "English", "names": { "surname": "Tohno", "given": "Shuuhei" } }"#,
+    )
+    .unwrap();
+    let mut translated = 0;
+    let mut named = 0;
+    for (name, script) in scripts_lost_m(&game.root) {
+        if analyze_xml(&script).is_empty() {
+            continue;
+        }
+        let mut catalog = export_xml(&name, &script, "en");
+        for m in &mut catalog.messages {
+            let names: String = (0..4)
+                .map(|n| format!("*{n}"))
+                .filter(|n| m.id.contains(n))
+                .collect();
+            named += usize::from(!names.is_empty());
+            m.string =
+                format!("Some words of a line long enough to be wrapped, {translated}{names}");
+            translated += 1;
+        }
+        let file = name.rsplit('/').next().unwrap().replace(".xml", "");
+        std::fs::write(text.join(format!("{file}.po")), catalog.write()).unwrap();
+    }
+    println!("{translated} entries, {named} with a name");
+    assert!(translated > 10_000 && named > 0);
+
+    let saves = scratch("mod-saves-lost-m");
+    game.set_saves_dir(Some(saves.clone()));
+    game.set_mods_dir(Some(mods.clone()));
+    game.vm
+        .globals
+        .variables
+        .retain(|name, _| !name.starts_with("ChangeName"));
+    game.set_option("translation", "en").unwrap();
+    assert_eq!(game.options(Language::English)[1].value, "Shuuhei");
+    game.start(Start::NewGame).unwrap();
+    // Past the name entry, to the first line that names the hero.
+    let text = |g: &Game| (g.message.as_ref()).map(|(_, line)| line.text.clone());
+    skip_until(&mut game, 5, |g| g.mode == Mode::Message);
+    let first = text(&game).unwrap();
+    assert!(first.starts_with("Some words"), "{first}");
+    skip_until(&mut game, 5, |g| {
+        let said = || {
+            g.history()
+                .pop()
+                .is_some_and(|h| h.text.contains("Shuuhei"))
+        };
+        g.mode == Mode::Message && said()
+    });
+    let mut p = Player::new(game);
+    for _ in 0..30 {
+        p.click();
+        let said = p.message();
+        assert!(said.starts_with("Some words"), "{said}");
+    }
+    let history = p.game.history();
+    assert!(
+        history
+            .iter()
+            .any(|h| h.speaker.as_deref() == Some("Shuuhei"))
+    );
+    let save = p.game.save().unwrap();
+    assert!(save.excerpt.starts_with("Some words"));
+    drop(p);
+
+    let mut game = open_lost_m().unwrap();
+    game.set_saves_dir(Some(saves.clone()));
+    game.set_mods_dir(Some(mods.clone()));
+    load(&mut game, &save);
+    assert_eq!(game.history(), history);
+    game.set_option("translation", "").unwrap();
+    let japanese = game.history();
+    assert_eq!(japanese.len(), history.len());
+    assert!(!japanese[0].text.starts_with("Some words"));
+    load(&mut game, &save);
+    assert_eq!(game.history(), japanese);
+    drop(game);
+    let _ = std::fs::remove_dir_all(mods);
+    let _ = std::fs::remove_dir_all(saves);
+}
