@@ -76,14 +76,14 @@ impl Edition {
         match self {
             Edition::Vacation => &window::SPEAKERS,
             Edition::Two => &window::SPEAKERS2,
-            Edition::LostM => &[],
+            Edition::LostM => &window::LOST_M_SPEAKERS,
         }
     }
 
     /// Whether name plate 0 is the hero's, written with his name once he
-    /// is renamed (Ver1.1; in Summer Radish 2 it is りでる's).
+    /// is renamed (Ver1.1, ＬＯＳＴ－Ｍ; in Summer Radish 2 it is りでる's).
     pub fn hero_plate(self) -> bool {
-        self == Edition::Vacation
+        self != Edition::Two
     }
 
     /// The places by number, which `MAPSELECT` gives and whose variable
@@ -112,6 +112,12 @@ impl Edition {
             Edition::Vacation | Edition::LostM => 0,
             Edition::Two => 1,
         }]
+    }
+
+    /// Whether a new game begins with the uniforms (`UNISELECT`); in
+    /// ＬＯＳＴ－Ｍ it begins after the name entry.
+    pub fn chooses_uniform(self) -> bool {
+        self != Edition::LostM
     }
 
     /// Whether saves are made in `EasySaveLoad.sdll`'s dialog (Summer
@@ -292,10 +298,10 @@ impl Backend for LostM {
 
     fn open(
         &self,
-        _game: &GameInfo,
-        _options: &LaunchOptions,
+        game: &GameInfo,
+        options: &LaunchOptions,
     ) -> Result<Box<dyn Session>, BackendError> {
-        Err("ＬＯＳＴ－Ｍ is detected but not playable yet".into())
+        SummerRadish.open(game, options)
     }
 }
 

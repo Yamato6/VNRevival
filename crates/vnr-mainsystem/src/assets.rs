@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use overflow_mainsystem::graphic::{self, AnimPart, Image};
-use overflow_mainsystem::{Bgd, Cgd, Chr, Cmap, Pack};
+use overflow_mainsystem::{Bgd, Cgd, Chr, Cmap, Pack, PackError};
 use vnr_core::ogg::Ogg;
 use vnr_core::{Clip, Sprite, find_ci};
 
@@ -225,7 +225,13 @@ impl Assets {
             let mut list = Vec::new();
             for n in (0..100).rev() {
                 if let Some(path) = find_ci(&dir, &format!("{name}{n:03}.CMP")) {
-                    list.push(Pack::open(&path).map_err(|e| format!("{}: {e}", path.display()))?);
+                    match Pack::open(&path) {
+                        Ok(pack) => list.push(pack),
+                        // The engine skips a patch pack that is only the
+                        // stub (ＬＯＳＴ－Ｍ's `VOICE000.cmp`).
+                        Err(PackError::StubOnly) => {}
+                        Err(e) => return Err(format!("{}: {e}", path.display())),
+                    }
                 }
             }
             match find_ci(&dir, &format!("{name}.CMP")) {

@@ -132,6 +132,15 @@ enum Mode {
         start: u64,
         ms: u64,
     },
+    /// `QUAKEX`/`QUAKEY` shakes the scene from frame `start`: `steps`
+    /// offsets, each held `hold` frames ([`Game::quake_offset`]).
+    Quake {
+        vertical: bool,
+        pixels: i32,
+        steps: u64,
+        hold: u64,
+        start: u64,
+    },
     /// The title menu, [`Game::menu`].
     Title,
     /// The CG, sound or replay mode, [`Game::extras`].
@@ -1581,6 +1590,12 @@ impl Game {
             }
             Request::Title { ini, page } => return self.open_title(&ini, page),
             Request::NameEntry if !self.vm.replaying() => {
+                if !self.vm.edition().chooses_uniform() {
+                    // `START` stopped the title's music: the first scene
+                    // plays its own.
+                    self.booting = false;
+                    self.music = None;
+                }
                 self.mode = Mode::Names;
                 self.event = Some(SessionEvent::AskOptions);
                 return;
@@ -1606,8 +1621,25 @@ impl Game {
             }
             // No script calls them: `kanjyou.XML` draws its own meter.
             Request::AffectionMeter(_) => {}
-            // The screen does not shake yet.
-            Request::Quake { .. } => {}
+            Request::Quake {
+                vertical,
+                pixels,
+                times,
+                step_ms,
+            } => {
+                if !self.skipping {
+                    // Each offset is drawn at least once, as the original
+                    // repaints the screen for each.
+                    self.mode = Mode::Quake {
+                        vertical,
+                        pixels,
+                        steps: 4 * u64::try_from(times).unwrap_or(0),
+                        hold: frames(u64::try_from(step_ms).unwrap_or(0)).max(1),
+                        start: self.frame,
+                    };
+                    return;
+                }
+            }
             Request::LoadChar {
                 picture,
                 slot,
@@ -1828,6 +1860,15 @@ impl Game {
                     self.done();
                 }
             }
+            Mode::Quake {
+                steps, hold, start, ..
+            } => {
+                // A click ends it, back at (0, 0).
+                let over = (self.frame.saturating_sub(start) / hold) >= steps;
+                if over || click || self.skipping {
+                    self.done();
+                }
+            }
             Mode::Title => self.tick_title(),
             Mode::Screen => self.tick_screen(),
             Mode::Extras => self.tick_extras(),
@@ -1889,6 +1930,30 @@ impl Game {
         }
     }
 
+    /// Where the scene is drawn while it shakes (`Fn_QUAKEX` `0x100059d0`,
+    /// `Fn_QUAKEY` `0x10005cd0`): through −pixels, 0, +pixels, 0 on x or
+    /// y, one offset a step; the window stays in place.
+    fn quake_offset(&self) -> (i32, i32) {
+        let Mode::Quake {
+            vertical,
+            pixels,
+            steps,
+            hold,
+            start,
+        } = self.mode
+        else {
+            return (0, 0);
+        };
+        let step = self.frame.saturating_sub(start) / hold;
+        let d = match step % 4 {
+            _ if step >= steps => 0,
+            0 => -pixels,
+            2 => pixels,
+            _ => 0,
+        };
+        if vertical { (0, d) } else { (d, 0) }
+    }
+
     fn draw(&mut self, canvas: &mut Canvas) {
         self.pen = Pen::new(self.overlay);
         self.draw_scene(canvas);
@@ -1926,6 +1991,12 @@ impl Game {
                     .filter(|l| l.characters.contains(&m.character))
                     .map_or(0, |l| l.frame);
                 m.draw(canvas, frame);
+            }
+            let (x, y) = self.quake_offset();
+            if (x, y) != (0, 0) {
+                let scene = canvas.rgba().to_vec();
+                canvas.clear(Color::BLACK);
+                canvas.copy_rgba(x, y, canvas.width(), canvas.height(), &scene);
             }
         }
         if let Mode::Choice { items, hover } = &self.mode {

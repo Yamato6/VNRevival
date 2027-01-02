@@ -2069,3 +2069,6 @@ fn routes_of_the_walkthrough() {
 
 /// サマーラディッシュ２ on the same game.
 mod two;
+
+/// ＬＯＳＴ－Ｍ on the same game.
+mod lost_m;
