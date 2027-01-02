@@ -83,7 +83,7 @@ game and plays its original scripts on Windows, macOS and Linux, much as
 | [サマー・ラディッシュ・バケーション！！](https://yamato6.github.io/VNRevival-web/games/summer-radish/) Ver1.1 | 2004 | Overflow MainSystem (XML) | ✅ Complete |
 | [サマーラディッシュ２](https://yamato6.github.io/VNRevival-web/games/summer-radish2/) | 2004 | Overflow MainSystem (XML) | ✅ Complete |
 | [マジカル★ユニティー](https://yamato6.github.io/VNRevival-web/games/magical-unity/) | 2003 | Overflow MainSystem (no scripts) | ✅ Complete |
-| ＬＯＳＴ－Ｍ | 2004 | Overflow MainSystem (XML) | ✅ Complete |
+| [ＬＯＳＴ－Ｍ](https://yamato6.github.io/VNRevival-web/games/lost-m/) | 2004 | Overflow MainSystem (XML) | ✅ Complete |
 
 **Complete** means playable from start to finish on the original
 scripts, with every engine function the scripts use implemented and
