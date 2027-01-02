@@ -572,3 +572,5 @@ fn the_boss_movie_plays_centred() {
     assert!(player.until(SECOND, &[], |g| g.boss_movie.is_none()));
     assert!(!boss_movie(&player.game), "then the flow goes on");
 }
+
+mod screens;

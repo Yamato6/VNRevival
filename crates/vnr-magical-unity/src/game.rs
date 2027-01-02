@@ -3,8 +3,9 @@
 //!
 //! The flow asks for one thing at a time ([`Request`]); the session shows
 //! or plays it and answers with the milliseconds it took. The game's own
-//! screens (logo, title, continue, game over, staff roll) come in a later
-//! step: until then the session stands in for them (D16).
+//! screens (logo, title, continue, game over, staff roll) are `Game_Run`'s
+//! (`Screen_Open`, `Screen_RunMenu`, `Game_StaffRoll`); started on
+//! VNRevival's menu the game skips the logo and the title.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -14,7 +15,7 @@ use overflow_mainsystem::stages::{Command, Scene};
 use overflow_mainsystem::{GameModule, Quiz};
 use vnr_core::{
     BackendError, Canvas, Clip, Color, FPS, Font, FontChoice, FontFamily, Frame, InputEvent, Key,
-    Mixer, MouseButton, SaveData, Session, SessionEvent, Settings as PlayerSettings, Start,
+    Mixer, MouseButton, SaveData, Session, SessionEvent, Settings as PlayerSettings, Sprite, Start,
     TextStyle,
 };
 use vnr_mainsystem::assets::{Assets, Picture};
@@ -29,8 +30,10 @@ use crate::quiz::MsvcRand;
 use crate::{MODULE, MOVIES, PACKS};
 
 mod hud;
+mod screens;
 
 use hud::{Hud, Pictures, QuizKey, QuizScreen};
+use screens::{Answer, Kind as MenuKind, Menu, MenuKey, QuitDialog};
 
 /// `Sound_PlaySe` channel 0 (the right answer's SE 001).
 pub const CHANNEL_SE0: usize = 0;
@@ -45,6 +48,22 @@ const CHANNELS: usize = 5;
 const LOGO: &str = "GRAPHIC/Logo.CGD";
 const LOGO_MS: u64 = 3000;
 const GAME_OVER: &str = "GRAPHIC/gameover.CGD";
+/// `Screen_Open` state 4: BGM `gameover`, once.
+const GAME_OVER_MUSIC: &str = "gameover";
+/// A screen comes in from black over 500 ms (`FUN_100011e0`; the continue
+/// screen fades in over what was shown) and goes out to black over 500 ms
+/// with the music (`FUN_10001410`).
+const SCREEN_FADE_MS: u32 = 500;
+/// `Game_StaffRoll`: BGM `ending_short` once; each picture fades in over
+/// the last in 1 s (`StaffRoll_ShowPicture`) and stays 5.5 s, `Fin<k>a`
+/// 2 s; only `ED14` can be clicked away; then `KRO` (black).
+const STAFF_MUSIC: &str = "ending_short";
+const STAFF_DIR: &str = "GRAPHIC/EVT";
+const STAFF_FADE_MS: u32 = 1000;
+const STAFF_MS: u64 = 0x157c;
+const STAFF_SHORT_MS: u64 = 2000;
+const STAFF_PICTURES: u32 = 13;
+const STAFF_BLACK: &str = "KRO";
 
 /// The scene's frame, `QUIZ/WAKU3.CHR` at (30, 400) (`FUN_10001f90`).
 const FRAME: &str = "GRAPHIC/QUIZ/WAKU3.CHR";
@@ -166,8 +185,19 @@ enum Doing {
     },
     /// The steps in `Game::acts`, one after another.
     Acts,
+    /// The title or the continue screen (`Screen_RunMenu`).
+    Menu,
     /// The flow has quit.
     Over,
+}
+
+/// How a picture of the game's own comes in.
+#[derive(Debug, Clone, Copy)]
+enum Fade {
+    /// From black (`FUN_100011e0`).
+    FromBlack(u32),
+    /// Over what was shown (`StaffRoll_ShowPicture`).
+    Cross(u32),
 }
 
 /// One step of a battle's or a stage end's script (`Stage_Run` code 4,
@@ -193,6 +223,21 @@ enum Act {
     HideMark,
     /// `Stage_End`: the music stops and the stage's pictures go.
     EndStage,
+    /// A full-screen picture of the game's own comes in; waited for as
+    /// `Wipe`.
+    Show(String, Fade),
+    /// Until this long has passed or a click.
+    SleepOrClick(u64),
+}
+
+/// `FUN_10001410`: the music fades over 500 ms while the screen fades to
+/// black, then stops.
+fn close_screen() -> Vec<Act> {
+    vec![
+        Act::FadeMusic(u64::from(SCREEN_FADE_MS)),
+        Act::FadeScreen,
+        Act::Stop(CHANNEL_MUSIC),
+    ]
 }
 
 /// The game.
@@ -264,6 +309,14 @@ pub struct Game {
     /// began.
     acts: VecDeque<Act>,
     act_since: u64,
+    /// The reply once the acts are done, if not the time they took.
+    after: Option<Reply>,
+    /// The title or continue screen, and the quit dialog over the title.
+    menu: Option<Menu>,
+    dialog: Option<QuitDialog>,
+    /// The menus' keys and where the left button went up this frame.
+    menu_keys: Vec<MenuKey>,
+    release_at: Option<(i32, i32)>,
     /// Where the pointer is, a click and the quiz's keys this frame.
     pointer: (i32, i32),
     click_at: Option<(i32, i32)>,
@@ -351,6 +404,11 @@ impl Game {
             time_over: None,
             acts: VecDeque::new(),
             act_since: 0,
+            after: None,
+            menu: None,
+            dialog: None,
+            menu_keys: Vec::new(),
+            release_at: None,
             pointer: (0, 0),
             click_at: None,
             keys: Vec::new(),
@@ -429,9 +487,9 @@ impl Game {
     }
 
     /// `SOUND/BGM/INTORO/<name>.ogg` once, if there is one, then
-    /// `SOUND/BGM/<name>.ogg` again and again.
-    fn play_music(&mut self, name: &str) {
-        let Some(track) = self.assets.sound(&format!("SOUND/BGM/{name}.ogg"), true) else {
+    /// `SOUND/BGM/<name>.ogg` again and again (or once).
+    fn play_music(&mut self, name: &str, looping: bool) {
+        let Some(track) = self.assets.sound(&format!("SOUND/BGM/{name}.ogg"), looping) else {
             return;
         };
         let intro = format!("SOUND/BGM/INTORO/{name}.ogg");
@@ -486,23 +544,19 @@ impl Game {
         let request = self.request.clone();
         self.doing = match request {
             Request::Logo => {
-                if self.start == Start::OriginalTitle {
-                    self.full = self.picture(LOGO);
-                    Doing::Wait {
-                        ms: LOGO_MS,
-                        click: true,
-                    }
-                } else {
-                    Doing::Wait {
-                        ms: 0,
-                        click: false,
-                    }
+                if self.start != Start::OriginalTitle {
+                    return self.elapsed_reply();
                 }
+                let mut acts = vec![
+                    Act::Show(LOGO.into(), Fade::FromBlack(SCREEN_FADE_MS)),
+                    Act::SleepOrClick(LOGO_MS),
+                ];
+                acts.extend(close_screen());
+                self.script(acts)
             }
-            // Stand-in (D16) until the title screen is ported.
-            // After a game, back to the menu.
-            Request::Title => {
-                self.full = None;
+            // Started on VNRevival's menu: straight into a new game, and
+            // back to the menu after it.
+            Request::Title if self.start != Start::OriginalTitle => {
                 if self.played {
                     self.event = Some(SessionEvent::ToMenu);
                     Doing::Over
@@ -510,22 +564,20 @@ impl Game {
                     return self.reply(Reply::Start);
                 }
             }
-            // Stand-in (D16) until the continue screen is ported.
-            Request::Continue => return self.reply(Reply::Continue(true)),
+            Request::Title => self.open_menu(MenuKind::Title),
+            Request::Continue => self.open_menu(MenuKind::Continue),
             Request::GameOver => {
-                self.full = self.picture(GAME_OVER);
-                Doing::Wait {
-                    ms: u64::MAX,
-                    click: true,
-                }
+                self.play_music(GAME_OVER_MUSIC, false);
+                let mut acts = vec![
+                    Act::Show(GAME_OVER.into(), Fade::FromBlack(SCREEN_FADE_MS)),
+                    Act::SleepOrClick(u64::MAX),
+                ];
+                acts.extend(close_screen());
+                self.script(acts)
             }
-            // Stand-in (D16) until the staff roll is ported.
-            Request::StaffRoll { .. } => {
-                self.stop(CHANNEL_MUSIC);
-                return self.elapsed_reply();
-            }
+            Request::StaffRoll { ending } => self.staff_roll(ending),
             Request::Quit => {
-                self.event = Some(SessionEvent::ToMenu);
+                self.event = Some(SessionEvent::Exit);
                 Doing::Over
             }
             Request::StageBegin { stage } => {
@@ -543,7 +595,7 @@ impl Game {
                 return self.elapsed_reply();
             }
             Request::Music { name } => {
-                self.play_music(&name);
+                self.play_music(&name, true);
                 return self.elapsed_reply();
             }
             Request::Movie { name, fade_screen } => {
@@ -624,6 +676,105 @@ impl Game {
                 self.script(vec![Act::Sleep(TIME_OVER_MS)])
             }
         };
+    }
+
+    /// `Screen_Open` 2 or 3 and `FUN_100011e0`: the screen comes in
+    /// (from black, or the continue screen over what was shown) with its
+    /// music, and the button under the pointer is picked.
+    fn open_menu(&mut self, kind: MenuKind) -> Doing {
+        let old = self.shown_canvas.clone();
+        self.full = None;
+        self.leave_scene();
+        self.clear_battle();
+        self.hud_shown = false;
+        self.background = None;
+        self.time_over = None;
+        self.menu = Some(Menu::load(&mut self.assets, kind, self.pointer));
+        self.dialog = None;
+        self.play_music(kind.music(), true);
+        let fade = match kind {
+            MenuKind::Title => Fade::FromBlack(SCREEN_FADE_MS),
+            MenuKind::Continue => Fade::Cross(SCREEN_FADE_MS),
+        };
+        self.fade_in(old, fade);
+        Doing::Menu
+    }
+
+    /// The screen as it is now comes in over `old`.
+    fn fade_in(&mut self, old: Canvas, fade: Fade) {
+        if self.skipping {
+            return;
+        }
+        let mut new = Canvas::new(WIDTH, HEIGHT);
+        self.paint(&mut new);
+        let (kind, ms) = match fade {
+            Fade::FromBlack(ms) => (WipeKind::FromColor(Color::BLACK), ms),
+            Fade::Cross(ms) => (WipeKind::Cross, ms),
+        };
+        self.wipe = Some(Wipe::new(kind, old, new, self.frame, ms));
+    }
+
+    /// `Game_StaffRoll`: `ED01` … `ED13`, `Fin<k>`, `Fin<k>a`, `Fin<k>b`,
+    /// `ED14`, then black; back to the logo.
+    fn staff_roll(&mut self, ending: u32) -> Doing {
+        self.play_music(STAFF_MUSIC, false);
+        let fade = Fade::Cross(STAFF_FADE_MS);
+        let show = |name: String| Act::Show(format!("{STAFF_DIR}/{name}.CGD"), fade);
+        let mut acts = Vec::new();
+        for n in 1..=STAFF_PICTURES {
+            acts.extend([show(format!("ED{n:02}")), Act::Sleep(STAFF_MS)]);
+        }
+        acts.extend([
+            show(format!("Fin{ending}")),
+            Act::Sleep(STAFF_MS),
+            show(format!("Fin{ending}a")),
+            Act::Sleep(STAFF_SHORT_MS),
+            show(format!("Fin{ending}b")),
+            Act::Sleep(STAFF_MS),
+            show(format!("ED{:02}", STAFF_PICTURES + 1)),
+            Act::SleepOrClick(STAFF_MS),
+            show(STAFF_BLACK.into()),
+        ]);
+        self.script(acts)
+    }
+
+    /// A menu's frame: the quit dialog takes the input while it is open.
+    fn run_menu(&mut self) {
+        let keys = std::mem::take(&mut self.menu_keys);
+        let click = self.click_at.take();
+        let release = self.release_at.take();
+        if self.wipe.is_some() {
+            return;
+        }
+        if let Some(dialog) = &mut self.dialog {
+            match dialog.input(click, release, &keys) {
+                Some(Answer::Quit) => {
+                    self.dialog = None;
+                    self.after = Some(Reply::Quit);
+                    self.doing = self.script(close_screen());
+                }
+                Some(Answer::Cancel) => self.dialog = None,
+                None => {}
+            }
+            return;
+        }
+        let Some(menu) = &mut self.menu else { return };
+        let kind = menu.kind;
+        let step = menu.input(self.pointer, click.is_some(), &keys);
+        for (channel, n) in step.sounds {
+            self.play_se(channel, n);
+        }
+        let reply = match (kind, step.taken) {
+            (_, None) => return,
+            (MenuKind::Title, Some(0)) => Reply::Start,
+            (MenuKind::Title, Some(_)) => {
+                self.dialog = Some(QuitDialog::new());
+                return;
+            }
+            (MenuKind::Continue, Some(b)) => Reply::Continue(b == 0),
+        };
+        self.after = Some(reply);
+        self.doing = self.script(close_screen());
     }
 
     /// Starts `acts` as [`Doing::Acts`].
@@ -799,6 +950,8 @@ impl Game {
         self.leave_scene();
         self.clear_battle();
         self.background = None;
+        self.full = None;
+        self.menu = None;
         if self.skipping {
             return 0;
         }
@@ -961,7 +1114,8 @@ impl Game {
                     self.reply(Reply::Elapsed(ms));
                 }
             }
-            Doing::Acts => self.run_acts(),
+            Doing::Acts => self.run_acts(click),
+            Doing::Menu => self.run_menu(),
             Doing::Voice { cut } => {
                 let cut = *cut;
                 let over = !self.playing(CHANNEL_VOICE)
@@ -1058,7 +1212,7 @@ impl Game {
 
     /// Runs [`Game::acts`] until one has to wait; replies once all are
     /// done.
-    fn run_acts(&mut self) {
+    fn run_acts(&mut self, click: bool) {
         while let Some(act) = self.acts.front().cloned() {
             let waited = ms_of(self.frame.saturating_sub(self.act_since));
             let done = match act {
@@ -1106,6 +1260,14 @@ impl Game {
                     continue;
                 }
                 Act::Sleep(ms) => waited >= ms || self.skipping,
+                Act::SleepOrClick(ms) => waited >= ms || click || (self.skipping && ms != u64::MAX),
+                Act::Show(path, fade) => {
+                    let old = self.shown_canvas.clone();
+                    self.full = self.picture(&path);
+                    self.fade_in(old, fade);
+                    self.acts[0] = Act::Wipe;
+                    continue;
+                }
                 Act::HideMark => {
                     self.mark = None;
                     true
@@ -1113,6 +1275,7 @@ impl Game {
                 Act::EndStage => {
                     self.stop(CHANNEL_MUSIC);
                     self.music = None;
+                    self.background = None;
                     self.leave_scene();
                     self.clear_battle();
                     self.time_over = None;
@@ -1125,7 +1288,10 @@ impl Game {
             self.acts.pop_front();
             self.act_since = self.frame;
         }
-        self.elapsed_reply();
+        match self.after.take() {
+            Some(reply) => self.reply(reply),
+            None => self.elapsed_reply(),
+        }
     }
 
     /// `Stage_TickTimers` steps the enemy each frame of a battle
@@ -1177,6 +1343,13 @@ impl Game {
         canvas.clear(Color::BLACK);
         if let Some(full) = &self.full {
             canvas.draw(&full.sprite, full.x, full.y, 255);
+            return;
+        }
+        if let Some(menu) = &self.menu {
+            menu.draw(canvas);
+            if let Some(dialog) = &self.dialog {
+                dialog.draw(canvas, &mut self.fonts);
+            }
             return;
         }
         if let Some(bg) = &self.background {
@@ -1278,7 +1451,9 @@ impl Game {
 
     fn input(&mut self, frame: &Frame<'_>) {
         self.keys.clear();
+        self.menu_keys.clear();
         self.click_at = None;
+        self.release_at = None;
         for event in frame.input {
             match *event {
                 InputEvent::MouseMove { x, y } => self.pointer = (x, y),
@@ -1291,9 +1466,32 @@ impl Game {
                     self.pointer = (x, y);
                     self.click_at = Some((x, y));
                 }
+                InputEvent::MouseUp {
+                    button: MouseButton::Left,
+                    x,
+                    y,
+                } => {
+                    self.pointer = (x, y);
+                    self.release_at = Some((x, y));
+                }
                 InputEvent::KeyDown(Key::Control) => self.skipping = true,
                 InputEvent::KeyUp(Key::Control) => self.skipping = false,
                 InputEvent::KeyDown(key) => {
+                    let menu_key = match key {
+                        Key::Up => Some(MenuKey::Up),
+                        Key::Down => Some(MenuKey::Down),
+                        Key::Left => Some(MenuKey::Left),
+                        Key::Right => Some(MenuKey::Right),
+                        Key::Enter | Key::Space => Some(MenuKey::Confirm),
+                        Key::Escape => Some(MenuKey::Cancel),
+                        _ => None,
+                    };
+                    self.menu_keys.extend(menu_key);
+                    // The confirm key also ends the logo, the game over
+                    // and the last staff picture (`FUN_10008a50`).
+                    if menu_key == Some(MenuKey::Confirm) {
+                        self.clicked = true;
+                    }
                     let key = match key {
                         Key::Up => QuizKey::Up,
                         Key::Down => QuizKey::Down,
@@ -1353,6 +1551,9 @@ impl Session for Game {
         self.boss_movie = None;
         self.time_over = None;
         self.acts.clear();
+        self.after = None;
+        self.menu = None;
+        self.dialog = None;
         self.request = self.flow.next(Reply::Elapsed(0));
         self.since = self.frame;
         self.serve();
@@ -1387,6 +1588,23 @@ impl Session for Game {
 
     fn hides_pointer(&self) -> bool {
         self.movie.is_some()
+    }
+
+    fn at_title(&self) -> bool {
+        matches!(self.doing, Doing::Menu)
+            && self
+                .menu
+                .as_ref()
+                .is_some_and(|m| m.kind == MenuKind::Title)
+            && self.dialog.is_none()
+    }
+
+    fn own_screen(&self) -> bool {
+        self.dialog.is_some()
+    }
+
+    fn cover(&mut self) -> Option<Arc<Sprite>> {
+        self.picture(&MenuKind::Title.file("CGD")).map(|p| p.sprite)
     }
 
     fn apply(&mut self, settings: &PlayerSettings) {
@@ -1444,7 +1662,7 @@ pub fn code_names() -> Vec<String> {
         "SOUND/SE/031.ogg",
         "SOUND/SE/032.ogg",
         "QUIZ/DATA.INI",
-        "GRAPHIC/EVT/Kro.CGD",
+        "GRAPHIC/EVT/KRO.CGD",
     ]
     .iter()
     .map(|s| s.to_string())
