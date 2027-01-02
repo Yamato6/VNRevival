@@ -82,7 +82,7 @@ game and plays its original scripts on Windows, macOS and Linux, much as
 | [ぷれじゃ〜ボックス](https://yamato6.github.io/VNRevival-web/games/pleasure-box/) | 2001 | OverflowADV2 build 201 | ✅ Complete |
 | [サマー・ラディッシュ・バケーション！！](https://yamato6.github.io/VNRevival-web/games/summer-radish/) Ver1.1 | 2004 | Overflow MainSystem (XML) | ✅ Complete |
 | [サマーラディッシュ２](https://yamato6.github.io/VNRevival-web/games/summer-radish2/) | 2004 | Overflow MainSystem (XML) | ✅ Complete |
-| マジカル★ユニティー | 2003 | Overflow MainSystem (no scripts) | ✅ Complete |
+| [マジカル★ユニティー](https://yamato6.github.io/VNRevival-web/games/magical-unity/) | 2003 | Overflow MainSystem (no scripts) | ✅ Complete |
 
 **Complete** means playable from start to finish on the original
 scripts, with every engine function the scripts use implemented and
