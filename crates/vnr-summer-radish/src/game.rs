@@ -132,7 +132,7 @@ enum Mode {
         start: u64,
         ms: u64,
     },
-    /// `QUAKEX`/`QUAKEY` shakes the scene from frame `start`: `steps`
+    /// `QUAKEX`/`QUAKEY` shakes the frame from frame `start`: `steps`
     /// offsets, each held `hold` frames ([`Game::quake_offset`]).
     Quake {
         vertical: bool,
@@ -1930,9 +1930,9 @@ impl Game {
         }
     }
 
-    /// Where the scene is drawn while it shakes (`Fn_QUAKEX` `0x100059d0`,
+    /// Where the frame is drawn while it shakes (`Fn_QUAKEX` `0x100059d0`,
     /// `Fn_QUAKEY` `0x10005cd0`): through −pixels, 0, +pixels, 0 on x or
-    /// y, one offset a step; the window stays in place.
+    /// y, one offset a step; the window moves with the scene.
     fn quake_offset(&self) -> (i32, i32) {
         let Mode::Quake {
             vertical,
@@ -1960,6 +1960,15 @@ impl Game {
         if let Some(sprite) = &self.byte_view {
             let (x, y) = screens::BYTE_VIEW_AT;
             canvas.draw(sprite, x, y, 255);
+        }
+        // The whole frame moves, window and all: `GraphicBase.mod` adds
+        // the offset where it copies the finished frame to the screen
+        // (`FUN_10001020`).
+        let (x, y) = self.quake_offset();
+        if (x, y) != (0, 0) {
+            let frame = canvas.rgba().to_vec();
+            canvas.clear(Color::BLACK);
+            canvas.copy_rgba(x, y, canvas.width(), canvas.height(), &frame);
         }
     }
 
@@ -1991,12 +2000,6 @@ impl Game {
                     .filter(|l| l.characters.contains(&m.character))
                     .map_or(0, |l| l.frame);
                 m.draw(canvas, frame);
-            }
-            let (x, y) = self.quake_offset();
-            if (x, y) != (0, 0) {
-                let scene = canvas.rgba().to_vec();
-                canvas.clear(Color::BLACK);
-                canvas.copy_rgba(x, y, canvas.width(), canvas.height(), &scene);
             }
         }
         if let Mode::Choice { items, hover } = &self.mode {

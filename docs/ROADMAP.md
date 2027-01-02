@@ -132,7 +132,7 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
 - [x] Detected by its property file (`Lost-M.conf`); patch packs listed, the empty `VOICE000.cmp` skipped
 - [x] Script machine: the shared functions, screen quakes, name entry; runs to every kind of ending, original saves replay
 - [x] Scene, sound and text; every file the scripts ask for is found; the screen shakes
-- [ ] Message window, name plates and wipes, compared with the original
+- [x] Message window, name plates and wipes, compared with the original; the whole screen shakes, window too
 - [ ] Title, name entry, opening movie, CG, sound and replay modes, the extra movie
 - [ ] Saves, globals, settings, translations
 - [ ] Every ending reached headless from a walkthrough; interface tour
