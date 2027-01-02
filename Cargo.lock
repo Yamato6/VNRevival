@@ -361,7 +361,7 @@ dependencies = [
 [[package]]
 name = "indeo"
 version = "1.2.0"
-source = "git+https://github.com/Yamato6/VNTools-rs#b2fef15c0d974c19fe86129af6cf7f0f7b9df14c"
+source = "git+https://github.com/Yamato6/VNTools-rs#bbb5edeb10ff9135cb4697c69314646ca193272a"
 dependencies = [
  "thiserror",
 ]
@@ -457,7 +457,7 @@ dependencies = [
 [[package]]
 name = "mpeg1"
 version = "1.2.0"
-source = "git+https://github.com/Yamato6/VNTools-rs#b2fef15c0d974c19fe86129af6cf7f0f7b9df14c"
+source = "git+https://github.com/Yamato6/VNTools-rs#bbb5edeb10ff9135cb4697c69314646ca193272a"
 dependencies = [
  "thiserror",
 ]
@@ -489,7 +489,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 [[package]]
 name = "overflow-adv2"
 version = "1.2.0"
-source = "git+https://github.com/Yamato6/VNTools-rs#b2fef15c0d974c19fe86129af6cf7f0f7b9df14c"
+source = "git+https://github.com/Yamato6/VNTools-rs#bbb5edeb10ff9135cb4697c69314646ca193272a"
 dependencies = [
  "encoding_rs",
  "thiserror",
@@ -499,7 +499,7 @@ dependencies = [
 [[package]]
 name = "overflow-adv3"
 version = "1.2.0"
-source = "git+https://github.com/Yamato6/VNTools-rs#b2fef15c0d974c19fe86129af6cf7f0f7b9df14c"
+source = "git+https://github.com/Yamato6/VNTools-rs#bbb5edeb10ff9135cb4697c69314646ca193272a"
 dependencies = [
  "overflow-adv2",
  "thiserror",
@@ -509,7 +509,7 @@ dependencies = [
 [[package]]
 name = "overflow-lpp"
 version = "1.2.0"
-source = "git+https://github.com/Yamato6/VNTools-rs#b2fef15c0d974c19fe86129af6cf7f0f7b9df14c"
+source = "git+https://github.com/Yamato6/VNTools-rs#bbb5edeb10ff9135cb4697c69314646ca193272a"
 dependencies = [
  "encoding_rs",
  "overflow-adv2",
@@ -520,7 +520,7 @@ dependencies = [
 [[package]]
 name = "overflow-mainsystem"
 version = "1.2.0"
-source = "git+https://github.com/Yamato6/VNTools-rs#b2fef15c0d974c19fe86129af6cf7f0f7b9df14c"
+source = "git+https://github.com/Yamato6/VNTools-rs#bbb5edeb10ff9135cb4697c69314646ca193272a"
 dependencies = [
  "thiserror",
  "vntools-po",
@@ -793,7 +793,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 [[package]]
 name = "topcat-tcd3"
 version = "1.2.0"
-source = "git+https://github.com/Yamato6/VNTools-rs#b2fef15c0d974c19fe86129af6cf7f0f7b9df14c"
+source = "git+https://github.com/Yamato6/VNTools-rs#bbb5edeb10ff9135cb4697c69314646ca193272a"
 dependencies = [
  "encoding_rs",
  "mpeg1",
@@ -966,7 +966,7 @@ dependencies = [
 [[package]]
 name = "vntools-po"
 version = "1.2.0"
-source = "git+https://github.com/Yamato6/VNTools-rs#b2fef15c0d974c19fe86129af6cf7f0f7b9df14c"
+source = "git+https://github.com/Yamato6/VNTools-rs#bbb5edeb10ff9135cb4697c69314646ca193272a"
 dependencies = [
  "encoding_rs",
  "thiserror",
