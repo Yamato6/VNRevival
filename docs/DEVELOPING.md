@@ -96,6 +96,7 @@ Radish Vacation, `PBOX_GAME_DIR` for ぷれじゃ〜ボックス,
 `SUMMER_RADISH_GAME_DIR` for サマー・ラディッシュ・バケーション！！,
 `SUMMER_RADISH2_GAME_DIR` for サマーラディッシュ２,
 `MAGICAL_UNITY_GAME_DIR` for マジカル★ユニティー,
+`LOST_M_GAME_DIR` for ＬＯＳＴ－Ｍ,
 `MAINSYSTEM_GAME_DIR` for 妹でいこう！ (whose own tests
 save screenshots of the prologue, the title and the staff roll to
 `MAINSYSTEM_SHOTS`). With `VNR_SHOT_DIR` set,
@@ -114,7 +115,8 @@ history; サマー・ラディッシュ・バケーション！！ has one as we
 `SUMMER_RADISH_SHOTS`; サマーラディッシュ２ has
 `routes_of_the_walkthrough2` and `summer_radish2_interface_tour`;
 マジカル★ユニティー has `every_ending_is_reached` and
-`magical_unity_interface_tour`).
+`magical_unity_interface_tour`; ＬＯＳＴ－Ｍ has
+`routes_of_the_scripts_lost_m` and `lost_m_interface_tour`).
 `TCD3_ROUTE` and `ADV3_ROUTE` name the one route to play.
 `each_game_is_claimed_by_one_backend`
 checks that every installed game is recognised by its own backend only.
@@ -126,6 +128,7 @@ MAINSYSTEM_GAME_DIR="/path/to/PlentyOfPretty" PBOX_GAME_DIR="/path/to/PBOX" \
 SUMMER_RADISH_GAME_DIR="/path/to/SummerRadish1.1" \
 SUMMER_RADISH2_GAME_DIR="/path/to/SummerRadish2" \
 MAGICAL_UNITY_GAME_DIR="/path/to/MagicalUNITy" \
+LOST_M_GAME_DIR="/path/to/LOST-M" \
 cargo test
 ```
 
@@ -1009,6 +1012,53 @@ the maps, every scene, the extras, the wipes, the choice plates, the
 saves and a translation; `vm/tests.rs` plays whole games of both
 editions. `summer_radish2_interface_tour` (in `vnrevival`) shoots the
 interface.
+
+## ＬＯＳＴ－Ｍ: what is implemented
+
+ＬＯＳＴ－Ｍ runs on Summer Radish 2's modules, byte for byte but for
+`MainSystem.dll` and `DiscCheck.mod` (the disc check), and has no module
+of its own: its screens are the stock `Easy*` ones. It is the third
+backend of `vnr-summer-radish` (`LostM`, D43), known by its property
+file `Lost-M.conf`. Its `Edition` leaves out the functions of both
+Summer Radish modules and has no uniforms, maps or places. Update packs
+are read as in Summer Radish 2; the empty `VOICE000.cmp` (a stub) is
+skipped.
+
+Implemented: `QUAKEX` and `QUAKEY`, new to this game, shake the screen
+by the given pixels, times and step. `GraphicBase.mod` adds the offset
+where it copies the finished frame to the window, so the whole frame
+moves, message window and name plate too, with black at the edge;
+skipping never shakes. The name plates are the 62 rows of
+`MESFRAME/NAME.TEXB`, row 0 the hero's, written with his name once he
+is renamed; minor speakers' mouths move on slots 12 and 13.
+`NAMEENTRY`, after the title's START, asks for 遠野 周平 as Ver1.1 does,
+and the voiced lines that name him have the original's takes without
+the name. The title is the one page of `EASYTITLE.INI` (`ALIGN
+ABSOLUTE`: a hidden button leaves its gap); its extras, once an ending
+is reached, are the CG, replay and sound modes and `_SPMOVIE`, which
+plays `spmovie.mpg` and is also the last scene of VNRevival's list.
+The staff roll shows `ENDING/1` to `9`. Saves, the original's saves
+and `GLOBAL.DAT` work as in Summer Radish 2, with the profile
+`SAVE\LOAST-M.INI` (the game's spelling); the options are the hero's
+names, the voices, and the body hair of 円, 操子 and 美沙子.
+
+The differences are Summer Radish 2's, plus:
+
+- The CG mode keeps the original's eight pictures that no script shows
+  (c27a, c32a, c59c, c59d, c59f, c60f, c62, c63b), so it never fills.
+- `SE/200`, the logo's `SE/LOGO_*` sounds, 13 music intros and 564
+  voices the scripts name have no file; nothing plays in their place.
+
+`routes_of_the_scripts_lost_m` (`src/game/tests/lost_m.rs`) plays the 13
+routes of `tests/data/routes_lost_m.txt`, read from the scripts since no
+walkthrough was published: together they take every answer of the 20
+story choices, reach the eight endings, each known by its last script
+and the logo it leaves set, and open every scene and every picture the
+scripts can show. The other tests of `lost_m.rs` cover the quake, the
+wipes, the window and choice plates against the original's
+screenshots, the title, the extras, every scene, the saves and a
+translation; `vm/tests.rs` plays whole games of the three editions.
+`lost_m_interface_tour` (in `vnrevival`) shoots the interface.
 
 ## マジカル★ユニティー: what is implemented
 

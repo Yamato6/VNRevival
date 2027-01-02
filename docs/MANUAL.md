@@ -10,8 +10,9 @@ Supported today: **Pure Mail** (Overflow, 2001), the DVD edition,
 **Snow Radish Vacation** (Overflow, 2001), **妹でいこう！** (Overflow,
 2002), **ぷれじゃ〜ボックス** (Overflow, 2001), **サマー・ラディッシュ・
 バケーション！！** Ver1.1 (Summer Radish Vacation!!, Overflow, 2004),
-**サマーラディッシュ２** (Summer Radish 2, Overflow, 2004) and
-**マジカル★ユニティー** (Overflow, 2003).
+**サマーラディッシュ２** (Summer Radish 2, Overflow, 2004),
+**マジカル★ユニティー** (Overflow, 2003) and **ＬＯＳＴ－Ｍ** (Overflow,
+2004).
 
 * [Starting VNRevival](#starting-vnrevival)
 * [The library](#the-library)
@@ -84,7 +85,8 @@ library opens.
   ラディッシュ・バケーション！！, the one with `SummerRadish.exe`,
   `PROPERTY.CNF` and the `PACK` and `module` folders; for サマーラディッシュ２,
   the one with `SummerRadish2.exe`, `SRadish2.conf` and the `PACK` and
-  `module` folders. When VNRevival
+  `module` folders; for ＬＯＳＴ－Ｍ, the one with `Lost-M.exe`,
+  `Lost-M.conf` and the `PACK` and `module` folders. When VNRevival
   recognises it, the game's name appears at the bottom; click **Use this folder**. The drives are listed
   on the left (Windows); `..` goes up one folder.
 * Click a game to play it.
@@ -168,6 +170,12 @@ opens VNRevival's load screen, and CONFIG its settings. Once you have
 reached an ending, the same page also has the original's CG, sound and
 replay modes.
 
+ＬＯＳＴ－Ｍ's title also comes after a warning and the logo. START asks
+for the hero's name and starts the game; LOAD, once there is a save,
+opens VNRevival's load screen, and CONFIG its settings. Once you have
+reached an ending, the title also has the original's CG, replay and
+sound modes and a button that plays the special movie.
+
 ぷれじゃ〜ボックス has no title screen of its own: the game itself is a
 menu. *New game* (or *At start* set to the game's title) starts it as
 the original does, with the greeting of its two hosts, and then its
@@ -197,8 +205,8 @@ voice to end. A choice always waits for you.
 
 The **pause menu** has: back to the game, save, load, history, auto mode,
 settings, extras (over the game's own title only), main menu, change
-game and quit. In サマー・ラディッシュ・バケーション！！ and サマーラディッシュ２ it
-also has the previous choice, which takes you back to the last choice
+game and quit. In サマー・ラディッシュ・バケーション！！, サマーラディッシュ２ and
+ＬＯＳＴ－Ｍ it also has the previous choice, which takes you back to the last choice
 you made, after asking. Escape or a right click closes any screen.
 
 In **果てしなく青い** the row of buttons under the message window works
@@ -402,7 +410,9 @@ readings are the original ones. The names you typed last are offered
 again at the next new game, as in the original. Unlike the original, you
 can also change them during a game in *Settings → Game*: the hero is
 called by the new names from then on, also in that game's saves.
-サマーラディッシュ２ does not ask for a name.
+**ＬＯＳＴ－Ｍ** asks the same way after START, for 遠野 周平 (とおの,
+しゅうへい); once the names are changed, the voices use the original's
+takes without his name. サマーラディッシュ２ does not ask for a name.
 
 ## Translations
 
@@ -564,6 +574,11 @@ same commands export its text: given `SCRIPT.cmp`, they also read the
 game's update packs (`SCRIPT000.cmp`), whose scripts are the ones it
 plays. The speakers' names are pictures, and there are no hero's names.
 
+For **ＬＯＳＴ－Ｍ** the mods folder is `mods/lost-m/`. The same
+commands export its text, update packs included. As in サマー・
+ラディッシュ・バケーション！！ the hero's names are written `*0` and `*1`,
+and `names` in `mod.json` can give them.
+
 For **マジカル★ユニティー** the mods folder is `mods/magical-unity/`. Given
 the game's folder, the same commands write `data.po` (the questions and
 answers) and `m-unity.po` (the lines of the stages' scenes):
@@ -583,7 +598,8 @@ at the top of the list when loading.
 
 Saves made with the original program cannot be loaded, and VNRevival's
 saves cannot be used by the original. The exceptions are サマー・
-ラディッシュ・バケーション！！ and サマーラディッシュ２: when the game's folder
+ラディッシュ・バケーション！！, サマーラディッシュ２ and ＬＯＳＴ－Ｍ: when the
+game's folder
 has saves of the original, the load screen has an *Original's saves*
 button that lists them. They are only read; save in one of the slots to
 keep your progress. Their pause menu also has *Previous choice*, which
@@ -608,8 +624,8 @@ The history lists the messages and chat lines of the current session,
 with who said them. Scroll with the wheel, the arrow keys or Page Up and
 Page Down; scrolling down past the end closes it. Lines with a voice
 have a small mark: click them to hear the voice again. In サマー・
-ラディッシュ・バケーション！！ and サマーラディッシュ２ the line under the mouse
-has a button to go on from there: the game goes back to that line.
+ラディッシュ・バケーション！！, サマーラディッシュ２ and ＬＯＳＴ－Ｍ the line
+under the mouse has a button to go on from there: the game goes back to that line.
 
 Pure Mail shows its own history, as the original does: the scene
 darkened, the current message in the middle and the others around it
@@ -718,6 +734,10 @@ opening movie comes first in the list, open from the start.
 サマーラディッシュ２ does the same with its own `SAVE\GLOBAL.DAT`: the
 gallery, music room and scene list are its CG, sound and replay modes,
 the scenes named by heroine, after the opening movie.
+ＬＯＳＴ－Ｍ does the same with its `SAVE\GLOBAL.DAT`; its special
+movie comes last in the scene list, once you have reached an ending.
+As in the original, eight pictures of its CG mode are never shown by
+the game, so that mode never fills.
 
 For ぷれじゃ〜ボックス VNRevival reads `SAVE\SAVEFL99.SAV`, and, while
 they belong to the same scripts (as the original checks), what you
@@ -825,6 +845,9 @@ and the original's `SAVE\SMRADISH.INI` have them) and the translation;
 for サマーラディッシュ２, the same switches (voices, and body hair for
 りでる, さゆら and りん; from its `CONFIG.INI` and the original's
 `SAVE\SummerRadish2.INI`) and the translation;
+for ＬＯＳＴ－Ｍ, the hero's names, which of 芽衣子, 円, 操子 and 美沙子
+are voiced, body hair for the last three (from its `CONFIG.INI` and
+the original's `SAVE\LOAST-M.INI`) and the translation;
 for 果てしなく青い and Snow Radish Vacation, the translation.
 
 ## Fonts
@@ -838,7 +861,8 @@ In サマー・ラディッシュ・バケーション！！ *Original* also giv
 the original's font: the heroines speak in bold ＭＳ Ｐ明朝, the others in
 ＭＳ Ｐゴシック. With any other font everyone uses that font, and the
 heroines' lines stay bold. In サマーラディッシュ２ the bold ＭＳ Ｐ明朝 is for
-りでる, さゆら, りん, 理香, 時, 初花おばさま and お母さん.
+りでる, さゆら, りん, 理香, 時, 初花おばさま and お母さん; in ＬＯＳＴ－Ｍ
+for 芽衣子, 円, 操子 and 美沙子.
 
 Noto Sans JP comes with VNRevival (in the `fonts` folder of the
 download), so it is always there. The others can be installed for free:
@@ -903,7 +927,8 @@ below it. For Pure Mail it must have `PMAIL.EXE`, `OF_ADV2.INI` and
 and `pack\SCRIPT.cmp`; for ぷれじゃ〜ボックス, `OF_ADV21.INI` and
 `pack\SCRIPT.DAT`; for サマー・ラディッシュ・バケーション！！, `PROPERTY.CNF`
 and `module\SCRIPT.mod`; for サマーラディッシュ２, `SRadish2.conf`,
-`module\SCRIPT.mod` and `module\SummerRadish2.sdll`.
+`module\SCRIPT.mod` and `module\SummerRadish2.sdll`; for ＬＯＳＴ－Ｍ,
+`Lost-M.conf` and `module\SCRIPT.mod`.
 
 **There is no sound.** VNRevival still runs without a sound device. Check
 the volumes in *Settings → Sound* and that the system has an output

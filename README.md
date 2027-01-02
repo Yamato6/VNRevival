@@ -83,6 +83,7 @@ game and plays its original scripts on Windows, macOS and Linux, much as
 | [サマー・ラディッシュ・バケーション！！](https://yamato6.github.io/VNRevival-web/games/summer-radish/) Ver1.1 | 2004 | Overflow MainSystem (XML) | ✅ Complete |
 | [サマーラディッシュ２](https://yamato6.github.io/VNRevival-web/games/summer-radish2/) | 2004 | Overflow MainSystem (XML) | ✅ Complete |
 | [マジカル★ユニティー](https://yamato6.github.io/VNRevival-web/games/magical-unity/) | 2003 | Overflow MainSystem (no scripts) | ✅ Complete |
+| ＬＯＳＴ－Ｍ | 2004 | Overflow MainSystem (XML) | ✅ Complete |
 
 **Complete** means playable from start to finish on the original
 scripts, with every engine function the scripts use implemented and
@@ -123,6 +124,10 @@ published walkthroughs to the endings. Each game's page on the
 * **マジカル★ユニティー** — the logo, the title with its quit dialog, the
   stages with their scenes, quiz, battles, boss movies and time over,
   the continue and game over screens and the eight staff rolls.
+* **ＬＯＳＴ－Ｍ** — the title with its extras and special movie, the
+  name entry, the heroines' fonts, the shaking screen, the mask wipes
+  and the CG, sound and replay modes; it also loads the original's
+  saves.
 
 </details>
 
@@ -163,6 +168,7 @@ Get the package for your system from the
 | サマー・ラディッシュ・バケーション！！ | `SummerRadish.exe`, `PACK` and `module` |
 | サマーラディッシュ２ | `SummerRadish2.exe`, `PACK` and `module` |
 | マジカル★ユニティー | `MagicalUNITy.exe`, `M-UNITY.CNF`, `PACK`, `MOVIE` and `module` |
+| ＬＯＳＴ－Ｍ | `Lost-M.exe`, `Lost-M.conf`, `PACK` and `module` |
 
 </details>
 
@@ -331,7 +337,7 @@ choices in [docs/DECISIONS.md](docs/DECISIONS.md).
 - [x] Translation mods (text) — replacing pictures and sounds is in progress
 - [x] Pure Mail · Large PonPon · 果てしなく青い · Snow Radish Vacation
 - [x] 妹でいこう！ · ぷれじゃ〜ボックス · サマー・ラディッシュ・バケーション！！ · サマーラディッシュ２
-- [x] マジカル★ユニティー
+- [x] マジカル★ユニティー · ＬＯＳＴ－Ｍ
 - [ ] More engines
 
 ## License
