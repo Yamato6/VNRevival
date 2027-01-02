@@ -75,12 +75,16 @@ pub struct Anim {
 impl Anim {
     /// Loads `SYSDAT/<name>.MANP`.
     pub fn load(assets: &mut Assets, name: &str) -> Option<Self> {
-        let file = format!("SYSDAT/{name}.MANP");
-        let data = assets.read(&file)?;
+        Self::load_file(assets, &format!("SYSDAT/{name}.MANP"), name)
+    }
+
+    /// Loads the `MANP` at pack path `file`, kept in saves as `name`.
+    pub fn load_file(assets: &mut Assets, file: &str, name: &str) -> Option<Self> {
+        let data = assets.read(file)?;
         let manp = match Manp::parse(&data) {
             Ok(m) => m,
             Err(e) => {
-                assets.report(&file, &e.to_string());
+                assets.report(file, &e.to_string());
                 return None;
             }
         };
@@ -97,7 +101,7 @@ impl Anim {
                         },
                     );
                 }
-                Err(e) => assets.report(&file, &e),
+                Err(e) => assets.report(file, &e),
             }
         }
         Some(Self {
@@ -186,6 +190,29 @@ impl Anim {
             return true;
         }
         false
+    }
+
+    /// Change to sequence `id` at the next rest, its waits counting from
+    /// `now` (`FUN_10001d90` of マジカル★ユニティー's `GObj_Manpu.mod`, message
+    /// 8): true once changed.
+    pub fn change_at_rest_from(&mut self, id: i32, now: u64) -> bool {
+        let resting = self.running && self.idle;
+        let changed = self.change_at_rest(id, now);
+        if changed && resting {
+            self.time = now;
+        }
+        changed
+    }
+
+    /// Stops at once, the frame left on show (message 9 of the same
+    /// module).
+    pub fn stop_now(&mut self) {
+        self.running = false;
+    }
+
+    /// Whether the program has sequence `id`.
+    pub fn has_sequence(&self, id: i32) -> bool {
+        self.seqs.sequences.iter().any(|(i, _)| *i == id)
     }
 
     /// Whether the program rests or has stopped.
@@ -363,5 +390,36 @@ mod tests {
         assert_eq!((a.shown, a.idle()), (Some(9), true));
         assert!(a.stop_at_rest());
         assert_eq!(a.shown, None);
+    }
+
+    #[test]
+    fn a_change_from_now_restarts_the_waits() {
+        // Sequence 0: frame 1, rest 100; sequence 1: frame 2, wait 100,
+        // frame 3, rest 100.
+        let mut a = anim(&[]);
+        a.seqs = Arc::new(Seqs {
+            sequences: vec![(0, 0), (1, 12)],
+            words: vec![
+                0x1000_0001,
+                0x2100_0064,
+                0,
+                0x1000_0002,
+                0x2000_0064,
+                0x1000_0003,
+                0x2100_0064,
+                0,
+            ],
+        });
+        assert!(a.start(0, 0));
+        a.step(500);
+        assert!(a.idle(), "resting since 0");
+        assert!(a.change_at_rest_from(1, 500));
+        a.step(550);
+        assert_eq!(a.shown, Some(2), "the wait counts from 500");
+        a.step(600);
+        assert_eq!(a.shown, Some(3));
+        a.stop_now();
+        a.step(900);
+        assert_eq!((a.shown, a.idle()), (Some(3), true), "stopped, still shown");
     }
 }

@@ -2,10 +2,11 @@
 //! voices, sound effects and movies.
 //!
 //! The flow asks for one thing at a time ([`Request`]); the session shows
-//! or plays it and answers with the milliseconds it took. The battles and
-//! the game's own screens (logo, title, continue, game over, staff roll)
-//! come in later steps: until then the session stands in for them (D16).
+//! or plays it and answers with the milliseconds it took. The game's own
+//! screens (logo, title, continue, game over, staff roll) come in a later
+//! step: until then the session stands in for them (D16).
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -18,6 +19,7 @@ use vnr_core::{
 };
 use vnr_mainsystem::assets::{Assets, Picture};
 use vnr_mainsystem::game::{MOUTH_LEVEL, MOUTH_WINDOW};
+use vnr_mainsystem::manpu::Anim;
 use vnr_mainsystem::movie::Movie;
 use vnr_mainsystem::stage::{HEIGHT, WIDTH};
 use vnr_mainsystem::wipe::{Kind as WipeKind, Wipe};
@@ -80,6 +82,35 @@ const MOUTH_FRAMES: u32 = 3;
 const MUSIC_FADE_MS: u64 = 500;
 const LAYER_FADE_MS: u32 = 500;
 
+/// `Stage_TimeOver`: `timeover.CHR` moved by (0x55, 0xfb) from its own
+/// place, in front of everything (z 0); the music fades over 1000 ms and
+/// the sign stays one second.
+const TIME_OVER: &str = "GRAPHIC/timeover.CHR";
+const TIME_OVER_AT: (i32, i32) = (0x55, 0xfb);
+const TIME_OVER_MS: u64 = 1000;
+/// Out of lives: the music fades over 1000 ms.
+const LOST_MUSIC_FADE_MS: u64 = 1000;
+/// `Stage_TimeOver` after the time-over scene: the music fades 500 ms.
+const TIME_OVER_MUSIC_FADE_MS: u64 = 500;
+
+/// The enemy's `MANP` sequences (`Stage_Run` code 4): 0 comes in, 1 idle,
+/// 2 the player is hit, 3 the enemy is hit, 4 beaten.
+const SEQ_APPEAR: i32 = 0;
+const SEQ_IDLE: i32 = 1;
+const SEQ_PLAYER_HIT: i32 = 2;
+const SEQ_ENEMY_HIT: i32 = 3;
+const SEQ_BEATEN: i32 = 4;
+/// A battle's voices (FORMATS "Stage tables", word 6).
+const VOICE_APPEARS: usize = 0;
+const VOICE_QUESTION: usize = 1;
+const VOICE_HURRY: usize = 2;
+const VOICE_HIT: usize = 3;
+const VOICE_PLAYER_HIT: usize = 4;
+const VOICE_OUT_OF_LIVES: usize = 5;
+const VOICE_DEFEATED: usize = 6;
+/// `kagezako` (shadow 0) is only placed in stages 1 and 3.
+const MINION_SHADOW_STAGES: [usize; 2] = [1, 3];
+
 fn ms_of(frames: u64) -> u64 {
     frames * 1000 / u64::from(FPS)
 }
@@ -102,8 +133,8 @@ enum Doing {
         ms: u64,
         click: bool,
     },
-    /// A scene's wipe, then the line.
-    Wipe,
+    /// A scene's wipe.
+    SceneWipe,
     /// A line's voice plays (stopped after `cut` ms if given).
     Voice {
         cut: Option<u64>,
@@ -129,10 +160,39 @@ enum Doing {
         hurry_at: u64,
         hurry: Option<String>,
     },
-    /// The ○ or × of an answer, until the enemy's voice ends.
-    Hit,
+    /// The boss movie plays, stopped after `cut` ms (the stage clock).
+    BossMovie {
+        cut: u64,
+    },
+    /// The steps in `Game::acts`, one after another.
+    Acts,
     /// The flow has quit.
     Over,
+}
+
+/// One step of a battle's or a stage end's script (`Stage_Run` code 4,
+/// `Stage_TimeOver`, `Game_Run`).
+#[derive(Debug, Clone)]
+enum Act {
+    /// Until the wipe or fade is over.
+    Wipe,
+    /// Until the enemy changes to this sequence at a rest (message 8 of
+    /// `GObj_Manpu.mod`, `FUN_1000b2c0`).
+    Change(i32),
+    /// A sound effect on a channel.
+    Se(usize, u32),
+    Voice(String),
+    /// Until the voice ends; then it stops (`FUN_10007000`).
+    WaitVoice,
+    Stop(usize),
+    FadeMusic(u64),
+    /// The screen fades to black (`Stage_FadeMovieLayer`).
+    FadeScreen,
+    Sleep(u64),
+    /// The ○ or × goes (`FUN_10002e70`).
+    HideMark,
+    /// `Stage_End`: the music stops and the stage's pictures go.
+    EndStage,
 }
 
 /// The game.
@@ -168,8 +228,6 @@ pub struct Game {
     frame_picture: Option<Picture>,
     scene_shown: bool,
     text: Option<Shown>,
-    /// The last transition was a scene's (`Stage + 0x4c`).
-    scene_wipe_last: bool,
     wipe: Option<Wipe>,
     /// Drawn screen, the wipe's old picture.
     shown_canvas: Canvas,
@@ -193,6 +251,19 @@ pub struct Game {
     asking: Option<QuizScreen>,
     /// The ○ (true) or × of the last answer, while it shows.
     mark: Option<bool>,
+    /// The battle's enemy (`Stage + 0xdc`, z 1000) and its shadow with
+    /// where it goes (`Stage + 0xe0`, z 1001), shown until a scene comes,
+    /// the screen fades or the stage ends.
+    enemy: Option<Anim>,
+    shadow: Option<(Picture, i32, i32)>,
+    /// The boss movie (`Stage + 0x134`, z 100) while it plays.
+    boss_movie: Option<Movie>,
+    /// `timeover.CHR` while it shows.
+    time_over: Option<Picture>,
+    /// What [`Doing::Acts`] has left to do, and when the current step
+    /// began.
+    acts: VecDeque<Act>,
+    act_since: u64,
     /// Where the pointer is, a click and the quiz's keys this frame.
     pointer: (i32, i32),
     click_at: Option<(i32, i32)>,
@@ -261,7 +332,6 @@ impl Game {
             frame_picture: None,
             scene_shown: false,
             text: None,
-            scene_wipe_last: false,
             wipe: None,
             shown_canvas,
             movie: None,
@@ -275,6 +345,12 @@ impl Game {
             hud_shown: false,
             asking: None,
             mark: None,
+            enemy: None,
+            shadow: None,
+            boss_movie: None,
+            time_over: None,
+            acts: VecDeque::new(),
+            act_since: 0,
             pointer: (0, 0),
             click_at: None,
             keys: Vec::new(),
@@ -457,9 +533,9 @@ impl Game {
                 self.full = None;
                 self.leave_scene();
                 self.hud_shown = stage < 5;
-                // `Stage_Begin` resets the last transition (`Stage +
-                // 0x4c`); `Stage_Run` loads the background or clears it.
-                self.scene_wipe_last = false;
+                self.clear_battle();
+                self.time_over = None;
+                // `Stage_Run` loads the background or clears it.
                 let background =
                     (self.flow.module().stages.get(stage - 1)).and_then(|s| s.background.clone());
                 self.background =
@@ -470,19 +546,20 @@ impl Game {
                 self.play_music(&name);
                 return self.elapsed_reply();
             }
-            Request::Movie {
-                name,
-                fade_movie_layer,
-            } => {
-                let ms = self.fade_layer(fade_movie_layer);
+            Request::Movie { name, fade_screen } => {
+                let ms = self.fade_layer(fade_screen);
                 Doing::MovieFade { name, ms }
             }
-            Request::Voice {
-                name,
-                fade_movie_layer,
-            } => {
-                let ms = self.fade_layer(fade_movie_layer);
+            Request::Voice { name, fade_screen } => {
+                let ms = self.fade_layer(fade_screen);
                 Doing::VoiceFade { name, ms }
+            }
+            Request::SceneBegin { scene, again } => {
+                let Some(shown) = self.scene(scene) else {
+                    return self.reply(Reply::Elapsed(0));
+                };
+                self.show_scene(&shown, again);
+                Doing::SceneWipe
             }
             Request::Line {
                 scene,
@@ -492,13 +569,8 @@ impl Game {
                 let Some(shown) = self.scene(scene) else {
                     return self.reply(Reply::Elapsed(0));
                 };
-                if line == 0 {
-                    self.show_scene(&shown);
-                    Doing::Wipe
-                } else {
-                    self.show_line(&shown, line);
-                    self.speak(&shown, line, cut_ms)
-                }
+                self.show_line(&shown, line);
+                self.speak(&shown, line, cut_ms)
             }
             Request::Rest { ms, cut_ms } => Doing::Wait {
                 ms: u64::from(ms.min(cut_ms)),
@@ -511,25 +583,131 @@ impl Game {
                 stage_ms,
             } => self.ask(command, asked, question_ms, stage_ms),
             Request::Hit { command, right } => self.hit(command, right),
-            Request::StageEnd { .. } => {
-                self.stop(CHANNEL_MUSIC);
-                self.music = None;
-                self.leave_scene();
-                return self.elapsed_reply();
+            Request::StageEnd {
+                time_over,
+                fade_screen,
+                ..
+            } => {
+                let mut acts = Vec::new();
+                if time_over {
+                    acts.extend([Act::FadeMusic(TIME_OVER_MUSIC_FADE_MS), Act::FadeScreen]);
+                }
+                if fade_screen {
+                    acts.push(Act::FadeScreen);
+                }
+                acts.push(Act::EndStage);
+                self.script(acts)
             }
-            // Stand-ins (D16) until the battles are ported. A battle's and
-            // a boss movie's transitions are not a scene's (`Stage +
-            // 0x4c` = 4, 6).
-            Request::BossMovie { .. } | Request::BattleBegin { .. } => {
-                self.scene_wipe_last = false;
-                self.leave_scene();
-                return self.elapsed_reply();
+            Request::BattleBegin { command, again } => self.battle_begin(command, again),
+            Request::BossMovie { command, cut_ms } => self.boss_movie(command, cut_ms),
+            Request::BattleLost { command } => {
+                let voice = self.battle_voice(command, VOICE_OUT_OF_LIVES);
+                let mut acts = vec![Act::FadeMusic(LOST_MUSIC_FADE_MS)];
+                if let Some(v) = voice {
+                    acts.extend([Act::Voice(v), Act::WaitVoice]);
+                }
+                self.script(acts)
             }
-            Request::BattleLost { .. } | Request::BattleWon { .. } | Request::TimeOver => {
-                self.leave_scene();
-                return self.elapsed_reply();
+            Request::BattleWon { command } => {
+                let mut acts = vec![Act::Change(SEQ_BEATEN)];
+                // The sound only comes with the "defeated" voice.
+                if let Some(v) = self.battle_voice(command, VOICE_DEFEATED) {
+                    let sound = self.flow.battle_of(command).and_then(|b| b.sounds[2]);
+                    acts.extend(sound.map(|n| Act::Se(CHANNEL_SE0, n)));
+                    acts.extend([Act::Voice(v), Act::WaitVoice, Act::Stop(CHANNEL_SE0)]);
+                }
+                self.script(acts)
+            }
+            Request::TimeOver => {
+                self.time_over = self.picture(TIME_OVER);
+                self.fade_music(LOST_MUSIC_FADE_MS);
+                self.script(vec![Act::Sleep(TIME_OVER_MS)])
             }
         };
+    }
+
+    /// Starts `acts` as [`Doing::Acts`].
+    fn script(&mut self, acts: Vec<Act>) -> Doing {
+        self.acts = acts.into();
+        self.act_since = self.frame;
+        Doing::Acts
+    }
+
+    /// Voice `i` of the battle of `command` (FORMATS "Stage tables").
+    fn battle_voice(&self, command: usize, i: usize) -> Option<String> {
+        self.flow
+            .battle_of(command)
+            .and_then(|b| b.voices[i].clone())
+    }
+
+    /// The enemy and its shadow go (`Stage_DrawHud` out of battle mode).
+    fn clear_battle(&mut self) {
+        self.enemy = None;
+        self.shadow = None;
+    }
+
+    /// `Stage_Run` code 4 up to the first question: the enemy's `MANP` and
+    /// shadow, its sound on channel 1, the wipe, sequence 0 until it rests
+    /// and turns to sequence 1, then the "appears" voice.
+    fn battle_begin(&mut self, command: usize, again: bool) -> Doing {
+        let Some(battle) = self.flow.battle_of(command).cloned() else {
+            return self.script(Vec::new());
+        };
+        let old = self.shown_canvas.clone();
+        self.leave_scene();
+        let file = format!("GRAPHIC/MANPU/{}.MANP", battle.enemy);
+        self.enemy = Anim::load_file(&mut self.assets, &file, &battle.enemy);
+        let now = self.now();
+        if let Some(enemy) = &mut self.enemy {
+            enemy.stop_now();
+            enemy.start(SEQ_APPEAR, now);
+        }
+        let stage = self.flow.stage();
+        let shadow = match battle.shadow {
+            0 if !MINION_SHADOW_STAGES.contains(&stage) => None,
+            _ => battle.shadow_sprite(),
+        };
+        self.shadow = shadow
+            .and_then(|name| self.picture(&format!("GRAPHIC/CHR/{name}.CHR")))
+            .map(|p| (p, battle.shadow_x, battle.shadow_y));
+        if let Some(n) = battle.sounds[0] {
+            self.play_se(CHANNEL_SE1, n);
+        }
+        self.start_wipe(old, again);
+        let mut acts = vec![Act::Wipe, Act::Change(SEQ_IDLE)];
+        if let Some(v) = battle.voices[VOICE_APPEARS].clone() {
+            acts.extend([Act::Voice(v), Act::WaitVoice]);
+        }
+        self.script(acts)
+    }
+
+    /// `Stage_Run` code 6: the boss movie centred with its sound on
+    /// channel 1; the music goes on.
+    fn boss_movie(&mut self, command: usize, cut_ms: u32) -> Doing {
+        let stage = self.flow.stage();
+        let command = (self.flow.module().stages.get(stage.wrapping_sub(1)))
+            .and_then(|s| s.commands.get(command))
+            .cloned();
+        let Some(Command::BossMovie { name, sound }) = command else {
+            return self.script(Vec::new());
+        };
+        if let Some(n) = sound {
+            self.play_se(CHANNEL_SE1, n);
+        }
+        match Movie::open(&self.root, &format!("{MOVIES}/{name}.avi")) {
+            Ok(mut movie) => {
+                let volume = self.channel_volume(CHANNEL_MOVIE);
+                movie.start(self.mixer.as_ref(), CHANNEL_MOVIE, volume, self.frame);
+                self.boss_movie = Some(movie);
+                Doing::BossMovie {
+                    cut: u64::from(cut_ms),
+                }
+            }
+            Err(e) => {
+                self.assets.report(&name, &e);
+                self.script(Vec::new())
+            }
+        }
     }
 
     /// `Quiz_Ask`: the question's text and plates, the enemy's "question"
@@ -555,26 +733,31 @@ impl Game {
             self.pointer,
             &self.pictures,
         ));
-        if let Some(v) = voice(1) {
+        if let Some(v) = voice(VOICE_QUESTION) {
             self.play_voice(&v);
         }
         Doing::Ask {
             limit: u64::from(question_ms.min(stage_ms)),
             hurry_at: u64::from(question_ms.saturating_sub(HURRY_MS)),
-            hurry: voice(2),
+            hurry: voice(VOICE_HURRY),
         }
     }
 
     /// `Stage_Run` after an answer: the quiz goes, ○ with SE 001 and the
-    /// enemy's "hit" voice, or × with the battle's sound and its "player
-    /// hit" voice.
+    /// enemy's "hit" voice (sequence 3), or × with the battle's sound and
+    /// its "player hit" voice (sequence 2). Once the voice ends the voice
+    /// and both sound channels stop; back to sequence 1 while both sides
+    /// have lives and hit points left; then the mark goes.
     fn hit(&mut self, command: usize, right: bool) -> Doing {
         self.asking = None;
         self.mark = Some(right);
         let battle = self.flow.battle_of(command).cloned();
         let (sound, voice) = match (&battle, right) {
-            (_, true) => (Some(1), battle.as_ref().and_then(|b| b.voices[3].clone())),
-            (Some(b), false) => (b.sounds[1], b.voices[4].clone()),
+            (_, true) => (
+                Some(1),
+                battle.as_ref().and_then(|b| b.voices[VOICE_HIT].clone()),
+            ),
+            (Some(b), false) => (b.sounds[1], b.voices[VOICE_PLAYER_HIT].clone()),
             (None, false) => (None, None),
         };
         if let Some(n) = sound {
@@ -583,20 +766,42 @@ impl Game {
         if !(voice.is_some_and(|v| !self.skipping && self.play_voice(&v))) {
             self.stop(CHANNEL_VOICE);
         }
-        Doing::Hit
+        let sequence = if right { SEQ_ENEMY_HIT } else { SEQ_PLAYER_HIT };
+        let mut acts = vec![
+            Act::Change(sequence),
+            Act::WaitVoice,
+            Act::Stop(CHANNEL_SE0),
+            Act::Stop(CHANNEL_SE1),
+        ];
+        let hit_points = self.flow.battle().map_or(0, |(_, hp)| hp);
+        if self.flow.lives() > 0 && hit_points > 0 {
+            acts.push(Act::Change(SEQ_IDLE));
+        }
+        acts.push(Act::HideMark);
+        self.script(acts)
     }
 
-    /// Codes 5 and 7: the music fades; with a boss movie layer the screen
-    /// fades to black first and is cleared. How long to wait.
-    fn fade_layer(&mut self, layer: bool) -> u64 {
+    /// Codes 5 and 7: the music fades; with anything shown since the
+    /// stage began or the last fade the screen fades to black first and
+    /// is cleared. How long to wait.
+    fn fade_layer(&mut self, fade: bool) -> u64 {
         self.fade_music(MUSIC_FADE_MS);
-        if !layer || self.skipping {
+        if !fade {
             return 0;
         }
-        self.scene_wipe_last = false;
+        self.fade_screen()
+    }
+
+    /// `Stage_FadeMovieLayer`: the screen fades to black over 500 ms and
+    /// everything on it goes. How long to wait.
+    fn fade_screen(&mut self) -> u64 {
         let old = self.shown_canvas.clone();
         self.leave_scene();
+        self.clear_battle();
         self.background = None;
+        if self.skipping {
+            return 0;
+        }
         let mut new = Canvas::new(WIDTH, HEIGHT);
         new.clear(Color::BLACK);
         let kind = WipeKind::ToColor(Color::BLACK);
@@ -604,34 +809,17 @@ impl Game {
         u64::from(LAYER_FADE_MS)
     }
 
-    /// `Stage_PlayScene`: the sprite and the background, the scene's
-    /// layers, then the mask wipe.
-    fn show_scene(&mut self, scene: &Scene) {
-        let old = self.shown_canvas.clone();
-        self.sprite =
-            (scene.sprite.as_ref()).and_then(|n| self.picture(&format!("GRAPHIC/CHR/{n}.CHR")));
-        if let Some(name) = &scene.background {
-            self.background = self.picture(&format!("GRAPHIC/BG/{name}.BGD"));
+    /// `FUN_100033c0`: from `old` to the screen as it is now through a
+    /// 1 s mask, `ALPMASK/0014` when `again` (the same kind of transition
+    /// as the last one) else `0030`.
+    fn start_wipe(&mut self, old: Canvas, again: bool) {
+        if self.skipping {
+            return;
         }
-        self.frame_picture = self.picture(FRAME);
-        self.scene_shown = true;
-        // The sprite comes with its mouth closed; the frame the lip sync
-        // counts from (`DAT_1001cde0`) stays as it was.
-        self.mouth_shown = 0;
-        self.mouth_moved = self.now();
-        self.text = None;
-        let mask = if self.scene_wipe_last {
-            SCENE_MASK
-        } else {
-            FIRST_SCENE_MASK
-        };
-        self.scene_wipe_last = true;
+        let mask = if again { SCENE_MASK } else { FIRST_SCENE_MASK };
         let mut new = Canvas::new(WIDTH, HEIGHT);
         self.paint(&mut new);
-        if !self.skipping
-            && let Some(mask) = self.assets.mask(mask)
-        {
-            let (width, height, values) = mask;
+        if let Some((width, height, values)) = self.assets.mask(mask) {
             let mask = vnr_mainsystem::wipe::Mask {
                 width,
                 height,
@@ -640,6 +828,26 @@ impl Game {
             let kind = WipeKind::Mask(Arc::new(mask), MASK_SHARPNESS);
             self.wipe = Some(Wipe::new(kind, old, new, self.frame, SCENE_WIPE_MS));
         }
+    }
+
+    /// `Stage_PlayScene`: the sprite and the background, the scene's
+    /// layers (the enemy goes), then the mask wipe.
+    fn show_scene(&mut self, scene: &Scene, again: bool) {
+        let old = self.shown_canvas.clone();
+        self.sprite =
+            (scene.sprite.as_ref()).and_then(|n| self.picture(&format!("GRAPHIC/CHR/{n}.CHR")));
+        if let Some(name) = &scene.background {
+            self.background = self.picture(&format!("GRAPHIC/BG/{name}.BGD"));
+        }
+        self.frame_picture = self.picture(FRAME);
+        self.scene_shown = true;
+        self.clear_battle();
+        // The sprite comes with its mouth closed; the frame the lip sync
+        // counts from (`DAT_1001cde0`) stays as it was.
+        self.mouth_shown = 0;
+        self.mouth_moved = self.now();
+        self.text = None;
+        self.start_wipe(old, again);
     }
 
     /// The scene's layers go (the quiz screen or a new stage comes).
@@ -735,19 +943,25 @@ impl Game {
                     }
                 }
             }
-            Doing::Wipe => {
+            Doing::SceneWipe => {
+                // The wipe's time is the stage clock's.
                 if self.wipe.is_none() {
-                    let Request::Line { scene, cut_ms, .. } = self.request.clone() else {
-                        return;
-                    };
-                    if let Some(shown) = self.scene(scene) {
-                        self.show_line(&shown, 0);
-                        self.doing = self.speak(&shown, 0, cut_ms);
-                        // The line starts after the wipe.
-                        self.since = self.frame;
-                    }
+                    self.elapsed_reply();
                 }
             }
+            Doing::BossMovie { cut } => {
+                // `Stage_TickTimers` first: the stage clock ends it.
+                let cut = *cut;
+                let playing = (self.boss_movie.as_mut())
+                    .is_some_and(|m| m.advance(self.mixer.as_ref(), CHANNEL_MOVIE, self.frame));
+                if elapsed >= cut || !playing || self.skipping {
+                    self.stop(CHANNEL_MOVIE);
+                    self.boss_movie = None;
+                    let ms = u32::try_from(elapsed.min(cut)).unwrap_or(u32::MAX);
+                    self.reply(Reply::Elapsed(ms));
+                }
+            }
+            Doing::Acts => self.run_acts(),
             Doing::Voice { cut } => {
                 let cut = *cut;
                 let over = !self.playing(CHANNEL_VOICE)
@@ -839,17 +1053,91 @@ impl Game {
                     });
                 }
             }
-            Doing::Hit => {
-                if !self.playing(CHANNEL_VOICE) || self.skipping {
-                    // The voice waited for, the voice and both sound
-                    // channels stop; then the mark goes (`FUN_10002e70`).
-                    self.stop(CHANNEL_VOICE);
-                    self.stop(CHANNEL_SE0);
-                    self.stop(CHANNEL_SE1);
-                    self.mark = None;
-                    self.elapsed_reply();
+        }
+    }
+
+    /// Runs [`Game::acts`] until one has to wait; replies once all are
+    /// done.
+    fn run_acts(&mut self) {
+        while let Some(act) = self.acts.front().cloned() {
+            let waited = ms_of(self.frame.saturating_sub(self.act_since));
+            let done = match act {
+                Act::Wipe => self.wipe.is_none(),
+                Act::Change(sequence) => {
+                    let now = self.now();
+                    let skipping = self.skipping;
+                    self.enemy.as_mut().is_none_or(|enemy| {
+                        if skipping {
+                            enemy.start(sequence, now)
+                        } else {
+                            enemy.change_at_rest_from(sequence, now)
+                        }
+                    })
                 }
+                Act::Se(channel, n) => {
+                    self.play_se(channel, n);
+                    true
+                }
+                Act::Voice(name) => {
+                    if self.skipping || !self.play_voice(&name) {
+                        self.stop(CHANNEL_VOICE);
+                    }
+                    true
+                }
+                Act::WaitVoice => {
+                    let over = !self.playing(CHANNEL_VOICE) || self.skipping;
+                    if over {
+                        self.stop(CHANNEL_VOICE);
+                    }
+                    over
+                }
+                Act::Stop(channel) => {
+                    self.stop(channel);
+                    true
+                }
+                Act::FadeMusic(ms) => {
+                    self.fade_music(ms);
+                    true
+                }
+                Act::FadeScreen => {
+                    self.fade_screen();
+                    // Waited for as `Wipe`.
+                    self.acts[0] = Act::Wipe;
+                    continue;
+                }
+                Act::Sleep(ms) => waited >= ms || self.skipping,
+                Act::HideMark => {
+                    self.mark = None;
+                    true
+                }
+                Act::EndStage => {
+                    self.stop(CHANNEL_MUSIC);
+                    self.music = None;
+                    self.leave_scene();
+                    self.clear_battle();
+                    self.time_over = None;
+                    true
+                }
+            };
+            if !done {
+                return;
             }
+            self.acts.pop_front();
+            self.act_since = self.frame;
+        }
+        self.elapsed_reply();
+    }
+
+    /// `Stage_TickTimers` steps the enemy each frame of a battle
+    /// (`Stage_DrawHud`, message 11); not during a wipe, a movie or the
+    /// time-over sign.
+    fn step_enemy(&mut self) {
+        let still = self.wipe.is_some() || self.boss_movie.is_some() || self.time_over.is_some();
+        let now = self.now();
+        if let Some(enemy) = &mut self.enemy
+            && !still
+        {
+            enemy.step(now);
         }
     }
 
@@ -894,6 +1182,13 @@ impl Game {
         if let Some(bg) = &self.background {
             canvas.draw(&bg.sprite, bg.x, bg.y, 255);
         }
+        // Placed with `FUN_1000b5b0`, from the CHR's own position.
+        if let Some((shadow, x, y)) = &self.shadow {
+            canvas.draw(&shadow.sprite, shadow.x + x, shadow.y + y, 255);
+        }
+        if let Some(enemy) = &self.enemy {
+            enemy.draw(canvas);
+        }
         self.paint_scene(canvas);
         if self.hud_shown {
             let hud = Hud {
@@ -910,6 +1205,13 @@ impl Game {
         }
         if let Some(right) = self.mark {
             hud::draw_mark(canvas, &self.pictures, right);
+        }
+        if let Some(movie) = &self.boss_movie {
+            movie.draw_centred(canvas);
+        }
+        if let Some(sign) = &self.time_over {
+            let (x, y) = (TIME_OVER_AT.0 + sign.x, TIME_OVER_AT.1 + sign.y);
+            canvas.draw(&sign.sprite, x, y, 255);
         }
     }
 
@@ -1042,12 +1344,15 @@ impl Session for Game {
         self.full = None;
         self.background = None;
         self.leave_scene();
-        self.scene_wipe_last = false;
         self.wipe = None;
         self.movie = None;
         self.hud_shown = false;
         self.asking = None;
         self.mark = None;
+        self.clear_battle();
+        self.boss_movie = None;
+        self.time_over = None;
+        self.acts.clear();
         self.request = self.flow.next(Reply::Elapsed(0));
         self.since = self.frame;
         self.serve();
@@ -1062,6 +1367,7 @@ impl Session for Game {
         }
         self.input(frame);
         self.animate();
+        self.step_enemy();
         self.tick();
         self.draw(frame.canvas);
         self.event.take().unwrap_or(SessionEvent::Continue)

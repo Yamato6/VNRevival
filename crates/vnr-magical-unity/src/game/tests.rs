@@ -143,7 +143,7 @@ fn the_prologue_plays() {
         player.game.request(),
         &Request::Movie {
             name: "prorogue".into(),
-            fade_movie_layer: false
+            fade_screen: false
         }
     );
     player.until(3 * SECOND, &[], |_| false);
@@ -168,7 +168,7 @@ fn the_prologue_plays() {
         player.game.text_lines(),
         ["【クリス】", "よぉーし！　行くよ！"]
     );
-    // The battles stand in; answered right, the next scene is the boss's.
+    // Through the two battles, answered right, to the boss's scene.
     assert!(player.answering(90 * SECOND, false, |g| {
         g.flow().command() == Some(5) && in_line(g, 0)
     }));
@@ -444,4 +444,131 @@ fn every_question_fits_its_box() {
     // One line is 18 full-width characters, 432 pixels: its text object
     // cuts the last 10.
     assert_eq!(over, ["『ホースラディッシュ』って何のこと？"]);
+}
+
+/// The enemy's sequence running, if any.
+fn enemy_sequence(game: &Game) -> Option<i32> {
+    game.enemy.as_ref().and_then(|e| e.kept().sequence)
+}
+
+/// Every enemy the tables name loads, with the five sequences `Stage_Run`
+/// plays.
+#[test]
+fn every_enemy_has_its_sequences() {
+    let Some(dir) = game_dir() else {
+        return;
+    };
+    let mut game = Game::new(&dir, String::new()).unwrap();
+    let module = game.flow().module().clone();
+    let mut enemies = BTreeSet::new();
+    for stage in &module.stages {
+        for command in &stage.commands {
+            if let Command::Battle(b) = command {
+                enemies.insert(b.enemy.clone());
+            }
+        }
+    }
+    for name in &enemies {
+        let file = format!("GRAPHIC/MANPU/{name}.MANP");
+        let anim = Anim::load_file(&mut game.assets, &file, name).unwrap();
+        for sequence in SEQ_APPEAR..=SEQ_BEATEN {
+            assert!(
+                anim.has_sequence(sequence),
+                "{name} has no sequence {sequence}"
+            );
+        }
+    }
+    assert_eq!(enemies.len(), 25);
+}
+
+/// Stage 1's first battle: the enemy and its shadow come in through the
+/// wipe and settle on sequence 1; each right answer plays sequence 3 and
+/// back to 1; the last one beats it (sequence 4) and gives a life back.
+#[test]
+fn a_battle_runs_from_entrance_to_defeat() {
+    let Some(mut player) = Player::open() else {
+        return;
+    };
+    // Skip to the last line of the opening scene, then play on.
+    let held = [InputEvent::KeyDown(Key::Control)];
+    assert!(player.until(60 * SECOND, &held, |g| in_line(g, 1)));
+    player.step(&[InputEvent::KeyUp(Key::Control)]);
+    assert!(player.until(10 * SECOND, &[], |g| {
+        matches!(g.request(), Request::BattleBegin { .. })
+    }));
+    assert_eq!(
+        player.game.request(),
+        &Request::BattleBegin {
+            command: 3,
+            again: false
+        }
+    );
+    assert!(player.game.wipe.is_some(), "the 0030 wipe");
+    assert!(player.game.sprite.is_none(), "the scene went");
+    let (shadow, x, y) = player.game.shadow.as_ref().unwrap();
+    assert_eq!((*x, *y), (-15, 0), "kagezako, placed by the table");
+    assert!(shadow.sprite.width > 0);
+    assert_eq!(enemy_sequence(&player.game), Some(SEQ_APPEAR));
+    player.until(SECOND / 2, &[], |_| false);
+    player.shoot("battle-wipe");
+    // Sequence 0 rests, then 1 and the "appears" voice.
+    assert!(player.until(10 * SECOND, &[], |g| {
+        enemy_sequence(g) == Some(SEQ_IDLE)
+    }));
+    assert!(player.game.playing(CHANNEL_VOICE), "羽玉_000");
+    assert!(player.until(10 * SECOND, &[], asking));
+    player.until(SECOND, &[], |_| false);
+    player.shoot("battle");
+    // A right answer: sequence 3, then 1 again.
+    assert!(player.answering(10, false, |g| g.mark.is_some()));
+    assert!(player.until(5 * SECOND, &[], |g| {
+        enemy_sequence(g) == Some(SEQ_ENEMY_HIT)
+    }));
+    player.until(SECOND / 4, &[], |_| false);
+    player.shoot("battle-hit");
+    assert!(player.until(10 * SECOND, &[], asking));
+    assert_eq!(enemy_sequence(&player.game), Some(SEQ_IDLE));
+    // The last hit point: no way back to 1, but sequence 4.
+    let lives = player.game.flow().lives();
+    assert!(player.answering(10, false, |g| g.mark.is_some()));
+    assert!(player.until(10 * SECOND, &[], |g| {
+        matches!(g.request(), Request::BattleWon { command: 3 })
+    }));
+    assert_eq!(enemy_sequence(&player.game), Some(SEQ_ENEMY_HIT));
+    assert!(player.game.mark.is_none(), "the ○ went");
+    assert!(player.until(5 * SECOND, &[], |g| {
+        enemy_sequence(g) == Some(SEQ_BEATEN)
+    }));
+    assert_eq!(player.game.flow().lives(), (lives + 1).min(5));
+    // The next enemy comes in through the 0014 wipe.
+    assert!(player.until(20 * SECOND, &[], |g| {
+        matches!(g.request(), Request::BattleBegin { .. })
+    }));
+    assert_eq!(
+        player.game.request(),
+        &Request::BattleBegin {
+            command: 4,
+            again: true
+        }
+    );
+}
+
+/// Stage 1's first boss movie plays centred, in front of the HUD, to its
+/// end, with the music going on.
+#[test]
+fn the_boss_movie_plays_centred() {
+    let Some(mut player) = Player::open() else {
+        return;
+    };
+    let boss_movie = |g: &Game| matches!(g.request(), Request::BossMovie { .. });
+    assert!(player.answering(120 * SECOND, true, boss_movie));
+    player.step(&[InputEvent::KeyUp(Key::Control)]);
+    assert!(player.game.boss_movie.is_some());
+    assert_eq!(player.game.music.as_deref(), Some("1トキメキ"));
+    // 1bosskaiten1: 8 frames at 12 a second.
+    player.until(SECOND / 3, &[], |_| false);
+    assert!(player.game.boss_movie.is_some(), "it plays on");
+    player.shoot("boss-movie");
+    assert!(player.until(SECOND, &[], |g| g.boss_movie.is_none()));
+    assert!(!boss_movie(&player.game), "then the flow goes on");
 }

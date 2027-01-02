@@ -117,6 +117,15 @@ impl Movie {
         micros < self.frames as u64 * self.frame_micros
     }
 
+    /// Draws the picture at its own size, centred, over what is drawn.
+    pub fn draw_centred(&self, canvas: &mut Canvas) {
+        if let Some(p) = &self.picture {
+            let x = (canvas.width() as i32 - p.width as i32) / 2;
+            let y = (canvas.height() as i32 - p.height as i32) / 2;
+            canvas.draw(p, x, y, 255);
+        }
+    }
+
     /// Draws the picture over the whole screen.
     pub fn draw(&self, canvas: &mut Canvas) {
         canvas.clear(Color::BLACK);

@@ -42,6 +42,14 @@ pub mod state {
     pub const NEXT_STAGE: u32 = 13;
 }
 
+/// The command codes kept as the last transition (`Stage + 0x4c`):
+/// `Stage_PlayScene` passes 2 for every scene.
+mod code {
+    pub const SCENE: u32 = 2;
+    pub const BATTLE: u32 = 4;
+    pub const BOSS_MOVIE: u32 = 6;
+}
+
 /// Where a scene comes from in its stage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SceneRef {
@@ -72,26 +80,26 @@ pub enum Request {
     StageBegin { stage: usize },
     /// Code 1: the stage's music (the stage clock starts). Reply: elapsed.
     Music { name: String },
-    /// Code 5: fade the music out (500 ms), fade the boss movie layer if
-    /// `fade_movie_layer`, then play `MOVIE\<name>.avi` full screen.
+    /// Code 5: fade the music out (500 ms), fade the screen to black if
+    /// `fade_screen` (`Stage_FadeMovieLayer`: anything shown since the
+    /// stage began or the last fade), then play `MOVIE\<name>.avi` full
+    /// screen. Reply: elapsed.
+    Movie { name: String, fade_screen: bool },
+    /// Code 6: the boss movie of command `command`, centred in front of
+    /// everything but the time-over sign (z 100), with its sound. Stop it
+    /// after `cut_ms` if it lasts that long (the stage clock ran out).
     /// Reply: elapsed.
-    Movie {
-        name: String,
-        fade_movie_layer: bool,
-    },
-    /// Code 6: the boss movie of command `command` on the layer behind the
-    /// HUD. Stop it after `cut_ms` if it lasts that long (the stage clock
-    /// ran out). Reply: elapsed.
     BossMovie { command: usize, cut_ms: u32 },
-    /// Code 7: fade the music out (and the boss movie layer if
-    /// `fade_movie_layer`), then play the voice and wait for it. Reply:
-    /// elapsed.
-    Voice {
-        name: String,
-        fade_movie_layer: bool,
-    },
-    /// Show line `line` of a scene (its sprite and background with the
-    /// first line) and play its voice; stop the voice after `cut_ms` if
+    /// Code 7: fade the music out (and the screen if `fade_screen`), then
+    /// play the voice and wait for it. Reply: elapsed.
+    Voice { name: String, fade_screen: bool },
+    /// A scene comes in (`Stage_PlayScene`): its sprite, background and
+    /// frame through the 1 s mask wipe (`FUN_100033c0`), `ALPMASK/0014`
+    /// when `again` (the last transition was a scene's) else `0030`. The
+    /// wipe's time is the stage clock's. Reply: elapsed.
+    SceneBegin { scene: SceneRef, again: bool },
+    /// Show line `line` of a scene (after [`Request::SceneBegin`]) and play
+    /// its voice; stop the voice after `cut_ms` if
     /// given (the stage clock ran out). Reply: how long the voice played
     /// (0 without one).
     Line {
@@ -102,9 +110,12 @@ pub enum Request {
     /// The rest of a line's [`LINE_MS`] after its voice: wait `ms`, or stop
     /// after `cut_ms`. Reply: elapsed.
     Rest { ms: u32, cut_ms: u32 },
-    /// Code 4: the enemy of command `command` appears (its sound, its
-    /// animation, its "appears" voice, waited for). Reply: elapsed.
-    BattleBegin { command: usize },
+    /// Code 4: the enemy of command `command` appears: its `MANP` and
+    /// shadow, its sound, the 1 s mask wipe (`ALPMASK/0014` when `again`,
+    /// the last transition was a battle's, else `0030`), its sequence 0
+    /// until it rests, then its "appears" voice, waited for. Reply:
+    /// elapsed.
+    BattleBegin { command: usize, again: bool },
     /// A question: `asked.order` says which answer each plate shows. The
     /// question clock is `question_ms`; the stage clock has `stage_ms`
     /// left; the "hurry" voice plays `HURRY_MS` before the question clock
@@ -115,28 +126,31 @@ pub enum Request {
         question_ms: u32,
         stage_ms: u32,
     },
-    /// The answer's outcome: on a right one the enemy is hit (SE 001, its
-    /// "hit" voice); on a wrong one or a question's time-out the player is
-    /// (the battle's sound, its "player hit" voice) and the right plate is
-    /// marked. Reply: elapsed.
+    /// The answer's outcome: on a right one the enemy is hit (○, SE 001,
+    /// its "hit" voice, sequence 3); on a wrong one or a question's
+    /// time-out the player is (×, the battle's sound, its "player hit"
+    /// voice, sequence 2). Once the voice ends, back to sequence 1 while
+    /// both sides have lives and hit points left. Reply: elapsed.
     Hit { command: usize, right: bool },
     /// The player is out of lives: the music fades (1000 ms) and the
     /// enemy's "player out of lives" voice plays. Reply: elapsed.
     BattleLost { command: usize },
-    /// The enemy is beaten (its animation, sound and "defeated" voice).
-    /// Reply: elapsed.
+    /// The enemy is beaten: sequence 4 at its next rest, then its
+    /// "defeated" sound and voice if it has that voice. Reply: elapsed.
     BattleWon { command: usize },
     /// `Stage_TimeOver` with the stage lost: `timeover.CHR`, the music fades
     /// (1000 ms), one second. Reply: elapsed.
     TimeOver,
-    /// The stage ends (`Stage_End`): won or lost, `time_over` when its
-    /// time-over scene played (the music fades 500 ms), and whether the boss
-    /// movie layer fades first (stage 4 won, stage 5). Reply: elapsed.
+    /// The stage ends (`Stage_End`): won or lost. `time_over` when its
+    /// time-over scene played (`Stage_TimeOver`: the music fades 500 ms
+    /// and the screen fades), `fade_screen` when `Game_Run` fades the
+    /// screen after the stage (stage 4 won, stage 5); the music stops.
+    /// Reply: elapsed.
     StageEnd {
         stage: usize,
         won: bool,
         time_over: bool,
-        fade_movie_layer: bool,
+        fade_screen: bool,
     },
 }
 
@@ -173,6 +187,8 @@ enum Pos {
     Game(u32),
     /// The stage's next command.
     Command,
+    /// A scene's wipe.
+    SceneBegin { scene: SceneRef, kind: Kind },
     /// A line of a scene.
     Line {
         scene: SceneRef,
@@ -241,8 +257,10 @@ pub struct Flow {
     clock: Option<u32>,
     /// The running battle's command and the enemy's hit points.
     battle: Option<(usize, u32)>,
-    /// A boss movie has played in this stage (`Stage + 0x4c`).
-    movie_layer: bool,
+    /// The last transition (`Stage + 0x4c`): the code of the last scene
+    /// (2), battle (4) or boss movie (6) since the stage began or the
+    /// screen last faded, else 0.
+    transition: u32,
     warned: bool,
 }
 
@@ -263,7 +281,7 @@ impl Flow {
             pc: 0,
             clock: None,
             battle: None,
-            movie_layer: false,
+            transition: 0,
             warned: false,
         }
     }
@@ -516,6 +534,16 @@ impl Flow {
         match self.pos {
             Pos::Game(s) => self.game(s),
             Pos::Command => self.run_command(),
+            Pos::SceneBegin { scene, kind } => {
+                let again = self.transition == code::SCENE;
+                self.transition = code::SCENE;
+                self.pending = Pending::Elapsed(Pos::Line {
+                    scene,
+                    kind,
+                    line: 0,
+                });
+                Some(Request::SceneBegin { scene, again })
+            }
             Pos::Line { scene, kind, line } => {
                 let lines = self.scene(scene).map_or(0, |s| s.lines.len());
                 if line >= lines {
@@ -555,10 +583,9 @@ impl Flow {
                 if named.is_some() && named == self.command() {
                     self.clock = None;
                     self.battle = None;
-                    self.pos = Pos::Line {
+                    self.pos = Pos::SceneBegin {
                         scene: SceneRef::TimeOver,
                         kind: Kind::TimeOver,
-                        line: 0,
                     };
                     return None;
                 }
@@ -568,6 +595,8 @@ impl Flow {
                 if self.stage == 3 {
                     return Some(self.time_over_lost());
                 }
+                // The music fades and the screen with it.
+                self.transition = 0;
                 self.pos = Pos::Return {
                     next: state::NEXT_STAGE,
                     time_over: true,
@@ -576,10 +605,10 @@ impl Flow {
             }
             Pos::Return { next, time_over } => {
                 // `Game_Run` after `Stage_Run`: stage 4 won and stage 5 fade
-                // the boss movie layer; every stage stops its music and
-                // closes (`Stage_End`).
+                // the screen (`Stage_FadeMovieLayer`); every stage stops its
+                // music and closes (`Stage_End`).
                 let won = next == state::NEXT_STAGE;
-                let fade_movie_layer = (self.stage == 4 && won) || self.stage == 5;
+                let fade_screen = (self.stage == 4 && won) || self.stage == 5;
                 self.battle = None;
                 self.clock = None;
                 self.pending = Pending::Elapsed(Pos::Game(next));
@@ -587,7 +616,7 @@ impl Flow {
                     stage: self.stage,
                     won,
                     time_over,
-                    fade_movie_layer,
+                    fade_screen,
                 })
             }
         }
@@ -643,7 +672,7 @@ impl Flow {
                 self.pc = 0;
                 self.clock = None;
                 self.battle = None;
-                self.movie_layer = false;
+                self.transition = 0;
                 self.pending = Pending::Elapsed(Pos::Command);
                 Some(Request::StageBegin { stage: self.stage })
             }
@@ -713,28 +742,29 @@ impl Flow {
                 if !timed {
                     self.clock = None;
                 }
-                self.pos = Pos::Line {
+                self.pos = Pos::SceneBegin {
                     scene: SceneRef::Command(index),
                     kind: if timed { Kind::Timed } else { Kind::Untimed },
-                    line: 0,
                 };
                 None
             }
             Command::Battle(battle) => {
                 self.battle = Some((index, battle.hit_points));
+                let again = self.transition == code::BATTLE;
+                self.transition = code::BATTLE;
                 self.pending = Pending::Elapsed(Pos::Battle);
-                Some(Request::BattleBegin { command: index })
-            }
-            Command::Movie(name) => {
-                let fade_movie_layer = std::mem::take(&mut self.movie_layer);
-                self.pending = Pending::Elapsed(Pos::Command);
-                Some(Request::Movie {
-                    name,
-                    fade_movie_layer,
+                Some(Request::BattleBegin {
+                    command: index,
+                    again,
                 })
             }
+            Command::Movie(name) => {
+                let fade_screen = std::mem::take(&mut self.transition) != 0;
+                self.pending = Pending::Elapsed(Pos::Command);
+                Some(Request::Movie { name, fade_screen })
+            }
             Command::BossMovie { .. } => {
-                self.movie_layer = true;
+                self.transition = code::BOSS_MOVIE;
                 self.pending = Pending::BossMovie;
                 Some(Request::BossMovie {
                     command: index,
@@ -742,12 +772,9 @@ impl Flow {
                 })
             }
             Command::Voice(name) => {
-                let fade_movie_layer = std::mem::take(&mut self.movie_layer);
+                let fade_screen = std::mem::take(&mut self.transition) != 0;
                 self.pending = Pending::Elapsed(Pos::Command);
-                Some(Request::Voice {
-                    name,
-                    fade_movie_layer,
-                })
+                Some(Request::Voice { name, fade_screen })
             }
         }
     }
@@ -1161,7 +1188,10 @@ mod tests {
         let ends = stage_ends(&log);
         assert_eq!(ends[0], (1, false, false));
         let t = log.iter().position(|r| *r == Request::TimeOver).unwrap();
-        assert!(matches!(log[t - 1], Request::BattleBegin { command: 2 }));
+        assert!(matches!(
+            log[t - 1],
+            Request::BattleBegin { command: 2, .. }
+        ));
     }
 
     #[test]
