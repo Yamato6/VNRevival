@@ -82,6 +82,7 @@ game and plays its original scripts on Windows, macOS and Linux, much as
 | [ぷれじゃ〜ボックス](https://yamato6.github.io/VNRevival-web/games/pleasure-box/) | 2001 | OverflowADV2 build 201 | ✅ Complete |
 | [サマー・ラディッシュ・バケーション！！](https://yamato6.github.io/VNRevival-web/games/summer-radish/) Ver1.1 | 2004 | Overflow MainSystem (XML) | ✅ Complete |
 | [サマーラディッシュ２](https://yamato6.github.io/VNRevival-web/games/summer-radish2/) | 2004 | Overflow MainSystem (XML) | ✅ Complete |
+| マジカル★ユニティー | 2003 | Overflow MainSystem (no scripts) | ✅ Complete |
 
 **Complete** means playable from start to finish on the original
 scripts, with every engine function the scripts use implemented and
@@ -119,6 +120,9 @@ published walkthroughs to the endings. Each game's page on the
   of each day with who is where, the affection chart, the scrolling
   panoramas, the mask wipes and the CG, sound and replay modes; it also
   loads the original's saves.
+* **マジカル★ユニティー** — the logo, the title with its quit dialog, the
+  stages with their scenes, quiz, battles, boss movies and time over,
+  the continue and game over screens and the eight staff rolls.
 
 </details>
 
@@ -158,6 +162,7 @@ Get the package for your system from the
 | ぷれじゃ〜ボックス | `pleasure.exe`, `OF_ADV21.INI` and `pack` |
 | サマー・ラディッシュ・バケーション！！ | `SummerRadish.exe`, `PACK` and `module` |
 | サマーラディッシュ２ | `SummerRadish2.exe`, `PACK` and `module` |
+| マジカル★ユニティー | `MagicalUNITy.exe`, `M-UNITY.CNF`, `PACK`, `MOVIE` and `module` |
 
 </details>
 
@@ -326,6 +331,7 @@ choices in [docs/DECISIONS.md](docs/DECISIONS.md).
 - [x] Translation mods (text) — replacing pictures and sounds is in progress
 - [x] Pure Mail · Large PonPon · 果てしなく青い · Snow Radish Vacation
 - [x] 妹でいこう！ · ぷれじゃ〜ボックス · サマー・ラディッシュ・バケーション！！ · サマーラディッシュ２
+- [x] マジカル★ユニティー
 - [ ] More engines
 
 ## License

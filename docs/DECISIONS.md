@@ -6,8 +6,8 @@ Settled choices for VNRevival. New ones get the next number.
 codec DLLs stay out (`.gitignore`). VNRevival plays the user's own copy;
 tests find each game through an environment variable (`ADV2_GAME_DIR`,
 `LPP_GAME_DIR`, `TCD3_GAME_DIR`, `ADV3_GAME_DIR`, `MAINSYSTEM_GAME_DIR`,
-`PBOX_GAME_DIR`, `SUMMER_RADISH_GAME_DIR`) and are skipped when it is not
-set. CI has no game data.
+`PBOX_GAME_DIR`, `SUMMER_RADISH_GAME_DIR`, `SUMMER_RADISH2_GAME_DIR`,
+`MAGICAL_UNITY_GAME_DIR`) and are skipped when it is not set. CI has no game data.
 
 **D2. Formats live in VNTools-rs, behaviour lives here.** File formats,
 script parsing and text export are VNTools-rs crates; VNRevival depends on
@@ -307,3 +307,15 @@ what was seen in any game: the staff roll's pictures (`GRAPHIC/EVT`, one
 entry per ending with its two variants), the music, each ending's staff
 roll and each movie, replayed alone over black (a boss movie centred, as
 in its stage). The record is `extras.json` in the game's save folder.
+
+**D42. MainSystem without scripts gets its own crate.** マジカル★ユニティー
+runs on MainSystem's modules and packs, but its game is `M-UNITY.sdll`
+alone: a state machine over stage tables, with no script machine, no
+`MainSystem.exe` and no message window. As with D13 and D24,
+`vnr-magical-unity` uses `vnr-mainsystem` as a library (packs, pictures,
+`MANP` animations, wipes, movies) and keeps the flow (`Flow`, answered
+one `Request` at a time, so the rules run headless in tests), the quiz
+and the screens to itself. It adds only what the original has: no
+history or auto mode, since its lines move on by themselves. The
+player's text settings and sharp text apply to its scenes' lines (D5),
+and sharp text to the quiz, whose layout stays the original's.

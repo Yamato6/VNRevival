@@ -13,7 +13,7 @@ use overflow_mainsystem::Cmap;
 use overflow_mainsystem::quiz::Question;
 use vnr_core::{Canvas, Color, Font, Sprite, TextStyle};
 use vnr_mainsystem::assets::{Assets, Picture};
-use vnr_mainsystem::message::cut;
+use vnr_mainsystem::message::{Pen, cut};
 
 use crate::quiz::Asked;
 
@@ -283,6 +283,7 @@ impl QuizScreen {
         pictures: &Pictures,
         seconds: u32,
         (question_font, answer_font): (Option<&mut Font>, &mut Font),
+        (pen, overlay): (&mut Pen, bool),
     ) {
         draw_picture(canvas, &pictures.question_frame, QUESTION_FRAME_AT);
         draw_picture(canvas, &pictures.answer_frame, ANSWER_FRAME_AT);
@@ -305,22 +306,34 @@ impl QuizScreen {
         }
         let style = text_style();
         // The text object cuts what goes past its 430 x 100 (one line of
-        // the game does, by 10 pixels).
+        // the game does, by 10 pixels); the overlay, whole characters.
         let (w, h) = QUESTION_SIZE;
-        let mut object = region(canvas, QUESTION_AT, QUESTION_SIZE);
+        let (ox, oy) = QUESTION_AT;
+        let mono = question_font.is_some();
         let font = question_font.unwrap_or(&mut *answer_font);
-        for (i, line) in self.question.iter().enumerate() {
-            let (x, y, step) = QUESTION_LINE;
-            let y = y + step * i as i32;
-            font.draw_line(&mut object, x as f32, y as f32, line, style);
+        if overlay {
+            pen.set_mincho(mono);
+            for (i, line) in self.question.iter().enumerate() {
+                let (x, y, step) = QUESTION_LINE;
+                let y = y + step * i as i32;
+                let line = clip(font, line, style.size, (w as i32 - x) as f32);
+                pen.line(canvas, font, (ox + x) as f32, (oy + y) as f32, &line, style);
+            }
+            pen.set_mincho(false);
+        } else {
+            let mut object = region(canvas, QUESTION_AT, QUESTION_SIZE);
+            for (i, line) in self.question.iter().enumerate() {
+                let (x, y, step) = QUESTION_LINE;
+                let y = y + step * i as i32;
+                font.draw_line(&mut object, x as f32, y as f32, line, style);
+            }
+            canvas.copy_rgba(ox, oy, w, h, object.rgba());
         }
-        let (x, y) = QUESTION_AT;
-        canvas.copy_rgba(x, y, w, h, object.rgba());
         for (i, answer) in self.answers.iter().enumerate() {
             let (x, y) = answer_at(i);
             let width = answer_font.measure_bold(answer, style.size) as i32;
             let x = x + (PLATE.0 - width) / 2;
-            answer_font.draw_line(canvas, x as f32, y as f32, answer, style);
+            pen.line(canvas, answer_font, x as f32, y as f32, answer, style);
         }
     }
 
@@ -341,6 +354,19 @@ fn region(canvas: &Canvas, (x, y): (i32, i32), (w, h): (u32, u32)) -> Canvas {
     }
     out.copy_rgba(0, 0, w, h, &pixels);
     out
+}
+
+/// The characters of `line` that end within `width`.
+fn clip(font: &mut Font, line: &str, size: f32, width: f32) -> String {
+    let mut shown = String::new();
+    for c in line.chars() {
+        shown.push(c);
+        if font.measure_bold(&shown, size) > width {
+            shown.pop();
+            break;
+        }
+    }
+    shown
 }
 
 /// Where plate `i`'s text object is.

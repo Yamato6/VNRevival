@@ -20,14 +20,16 @@ use overflow_mainsystem::unity_text::Translation;
 use overflow_mainsystem::{GameModule, Quiz};
 use serde::de::IgnoredAny;
 use vnr_core::mods::{self, ModEntry};
+use vnr_core::ui::Surface;
 use vnr_core::{
     BackendError, Canvas, Clip, Color, FPS, Font, FontChoice, FontFamily, Frame, GalleryEntry,
     GameOption, InputEvent, Key, Language, Mixer, MouseButton, ReplayScene, SaveData, Session,
-    SessionEvent, Settings as PlayerSettings, Sprite, Start, TextStyle, Track,
+    SessionEvent, Settings as PlayerSettings, Sprite, Start, Track,
 };
 use vnr_mainsystem::assets::{Assets, Picture};
 use vnr_mainsystem::game::{MOUTH_LEVEL, MOUTH_WINDOW};
 use vnr_mainsystem::manpu::Anim;
+use vnr_mainsystem::message::Pen;
 use vnr_mainsystem::movie::Movie;
 use vnr_mainsystem::stage::{HEIGHT, WIDTH};
 use vnr_mainsystem::wipe::{Kind as WipeKind, Wipe};
@@ -39,9 +41,13 @@ use crate::store::{self, Store};
 use crate::{MODULE, MOVIES, PACKS};
 
 mod hud;
+mod look;
 mod screens;
 
 use hud::{Hud, Pictures, QuizKey, QuizScreen};
+#[cfg(test)]
+use look::TEXT_LINES;
+use look::{BREAK, Layout, Look};
 use screens::{Answer, Kind as MenuKind, Menu, MenuKey, QuitDialog};
 
 /// `Sound_PlaySe` channel 0 (the right answer's SE 001).
@@ -79,18 +85,6 @@ const TRANSLATION_OPTION: &str = "translation";
 /// The scene's frame, `QUIZ/WAKU3.CHR` at (30, 400) (`FUN_10001f90`).
 const FRAME: &str = "GRAPHIC/QUIZ/WAKU3.CHR";
 const FRAME_AT: (i32, i32) = (0x1e, 400);
-/// The scene's text box (`Stage + 0x1c`, `Stage_Construct`): 658 × 120 at
-/// (71, 437). Line `i` starts `8 + 40 i` pixels down (`Scene_ShowLine`).
-const TEXT_AT: (i32, i32) = (0x47, 0x1b5);
-const TEXT_WIDTH: i32 = 0x292;
-const TEXT_TOP: i32 = 8;
-const TEXT_LINE: i32 = 0x28;
-const TEXT_LINES: usize = 3;
-/// Font 2 of `Game_Construct`: ＭＳ Ｐゴシック, 28 px, weight 700, colour 2
-/// registered as black; no shadow (`GObj_Font` messages 9 and 0x1f).
-const TEXT_SIZE: f32 = 28.0;
-/// `GObj_Font`'s line break.
-const BREAK: char = '\u{F400}';
 
 /// Each scene comes in through a mask (`FUN_100033c0`): `ALPMASK/0014`
 /// when the last transition was a scene's too, else `0030`, over 1 s.
@@ -151,8 +145,10 @@ fn samples_of(ms: u64) -> usize {
 
 /// A scene line on the screen.
 struct Shown {
-    /// The lines of the text box: speaker, then the text wrapped.
-    lines: Vec<String>,
+    /// Speaker and text, as `Scene_ShowLine` writes them.
+    parts: Vec<String>,
+    /// Laid out with the player's text settings.
+    layout: Layout,
     lip_sync: bool,
 }
 
@@ -267,6 +263,10 @@ pub struct Game {
     /// `DATA.INI`.
     quiz: Quiz,
     player: PlayerSettings,
+    look: Look,
+    /// The text is left for [`Session::draw_overlay`], kept by `pen`.
+    overlay: bool,
+    pen: Pen,
     fonts: Font,
     /// ＭＳ ゴシック for the question (font 0 of `Game_Construct`) when the
     /// original font is chosen; else `fonts`.
@@ -396,6 +396,9 @@ impl Game {
             original_quiz: quiz.clone(),
             quiz,
             player,
+            look: Look::default(),
+            overlay: false,
+            pen: Pen::default(),
             fonts,
             mono,
             mixer: None,
@@ -569,7 +572,9 @@ impl Game {
 
     /// The text box's lines on the screen, for tests.
     pub fn text_lines(&self) -> Vec<String> {
-        self.text.as_ref().map_or(Vec::new(), |t| t.lines.clone())
+        self.text
+            .as_ref()
+            .map_or(Vec::new(), |t| t.layout.lines.clone())
     }
 
     /// The question on the screen, for tests.
@@ -1272,18 +1277,12 @@ impl Game {
         let Some(l) = scene.lines.get(line) else {
             return;
         };
-        let style = self.text_style();
-        let mut lines = Vec::new();
         let text = format!("{}{BREAK}{}", l.speaker, l.text);
-        for part in text.split(BREAK) {
-            let wrapped = self.fonts.wrap_bold(part, style.size, TEXT_WIDTH as f32);
-            if wrapped.is_empty() {
-                lines.push(String::new());
-            }
-            lines.extend(wrapped);
-        }
+        let parts: Vec<String> = text.split(BREAK).map(str::to_string).collect();
+        let layout = look::layout(&mut self.fonts, &self.look, &parts);
         self.text = Some(Shown {
-            lines,
+            parts,
+            layout,
             lip_sync: l.lip_sync,
         });
     }
@@ -1314,13 +1313,6 @@ impl Game {
                 ms: 0,
                 click: false,
             }
-        }
-    }
-
-    fn text_style(&self) -> TextStyle {
-        TextStyle {
-            bold: true,
-            ..TextStyle::plain(TEXT_SIZE, Color::BLACK)
         }
     }
 
@@ -1630,7 +1622,8 @@ impl Game {
         if let Some(quiz) = &self.asking {
             let seconds = self.question_seconds();
             let fonts = (self.mono.as_mut(), &mut self.fonts);
-            quiz.draw(canvas, &self.pictures, seconds, fonts);
+            let pen = (&mut self.pen, self.overlay);
+            quiz.draw(canvas, &self.pictures, seconds, fonts, pen);
         }
         if let Some(right) = self.mark {
             hud::draw_mark(canvas, &self.pictures, right);
@@ -1676,21 +1669,25 @@ impl Game {
         }
         // Placed with `FUN_1000b5b0`, which moves the CHR from its own
         // position.
-        if let Some(frame) = &self.frame_picture {
+        // VNRevival's own box stands in for the frame when the text
+        // does not fit it.
+        let framed = self.text.as_ref().is_none_or(|t| t.layout.framed);
+        if let Some(frame) = &self.frame_picture
+            && framed
+        {
             let (x, y) = (FRAME_AT.0 + frame.x, FRAME_AT.1 + frame.y);
             canvas.draw(&frame.sprite, x, y, 255);
         }
-        let style = self.text_style();
         if let Some(text) = &self.text {
-            for (i, line) in text.lines.iter().take(TEXT_LINES).enumerate() {
-                let y = TEXT_AT.1 + TEXT_TOP + TEXT_LINE * i as i32;
-                self.fonts
-                    .draw_line(canvas, TEXT_AT.0 as f32, y as f32, line, style);
+            let rows = look::place(canvas, &self.look, &text.layout);
+            for ((x, y, style), line) in rows.into_iter().zip(&text.layout.lines) {
+                self.pen.line(canvas, &mut self.fonts, x, y, line, style);
             }
         }
     }
 
     fn draw(&mut self, canvas: &mut Canvas) {
+        self.pen = Pen::new(self.overlay);
         if let Some(movie) = &self.movie {
             movie.draw(canvas);
         } else if let Some(wipe) = &self.wipe {
@@ -1896,6 +1893,26 @@ impl Session for Game {
                 Err(e) => eprintln!("{}", no_font(e)),
             }
             self.mono = mono_font(settings.game_font);
+        }
+        self.look = Look::new(settings);
+        if let Some(text) = &mut self.text {
+            text.layout = look::layout(&mut self.fonts, &self.look, &text.parts);
+        }
+    }
+
+    fn set_overlay(&mut self, on: bool) {
+        self.overlay = on;
+    }
+
+    /// The question is written with ＭＳ ゴシック when it is the game's
+    /// (kept as the pen's second font).
+    fn draw_overlay(&mut self, surface: &mut Surface) {
+        for w in self.pen.kept() {
+            let font = match (w.mincho, self.mono.as_mut()) {
+                (true, Some(mono)) => mono,
+                _ => &mut self.fonts,
+            };
+            surface.text(font, w.x, w.y, &w.text, w.style);
         }
     }
 

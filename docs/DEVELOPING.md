@@ -95,6 +95,7 @@ Large PonPon, `TCD3_GAME_DIR` for 果てしなく青い, `ADV3_GAME_DIR` for Sno
 Radish Vacation, `PBOX_GAME_DIR` for ぷれじゃ〜ボックス,
 `SUMMER_RADISH_GAME_DIR` for サマー・ラディッシュ・バケーション！！,
 `SUMMER_RADISH2_GAME_DIR` for サマーラディッシュ２,
+`MAGICAL_UNITY_GAME_DIR` for マジカル★ユニティー,
 `MAINSYSTEM_GAME_DIR` for 妹でいこう！ (whose own tests
 save screenshots of the prologue, the title and the staff roll to
 `MAINSYSTEM_SHOTS`). With `VNR_SHOT_DIR` set,
@@ -111,7 +112,9 @@ map, every scene of the replay list, the opening, the staff roll and its
 history; サマー・ラディッシュ・バケーション！！ has one as well, and
 `summer_radish_interface_tour`, while its own tests save the prologue to
 `SUMMER_RADISH_SHOTS`; サマーラディッシュ２ has
-`routes_of_the_walkthrough2` and `summer_radish2_interface_tour`).
+`routes_of_the_walkthrough2` and `summer_radish2_interface_tour`;
+マジカル★ユニティー has `every_ending_is_reached` and
+`magical_unity_interface_tour`).
 `TCD3_ROUTE` and `ADV3_ROUTE` name the one route to play.
 `each_game_is_claimed_by_one_backend`
 checks that every installed game is recognised by its own backend only.
@@ -122,6 +125,7 @@ TCD3_GAME_DIR="/path/to/AO_VO" ADV3_GAME_DIR="/path/to/SNOWRADISH" \
 MAINSYSTEM_GAME_DIR="/path/to/PlentyOfPretty" PBOX_GAME_DIR="/path/to/PBOX" \
 SUMMER_RADISH_GAME_DIR="/path/to/SummerRadish1.1" \
 SUMMER_RADISH2_GAME_DIR="/path/to/SummerRadish2" \
+MAGICAL_UNITY_GAME_DIR="/path/to/MagicalUNITy" \
 cargo test
 ```
 
@@ -1005,6 +1009,69 @@ the maps, every scene, the extras, the wipes, the choice plates, the
 saves and a translation; `vm/tests.rs` plays whole games of both
 editions. `summer_radish2_interface_tour` (in `vnrevival`) shoots the
 interface.
+
+## マジカル★ユニティー: what is implemented
+
+マジカル★ユニティー runs on MainSystem's modules and packs, but has no
+scripts and no `MainSystem.exe`: the game is `M-UNITY.sdll`, a state
+machine (`Game_Run`) over stage tables. `vnr-magical-unity` (D42) reads
+the tables with `overflow_mainsystem::stages`, the questions from
+`QUIZ/DATA.INI`, and uses `vnr-mainsystem` for the packs, pictures,
+`MANP` animations, wipes and movies. A folder is this game's when it
+has `module/M-UNITY.sdll` of this build and a property file
+(`M-UNITY.CNF`).
+
+`Flow` (`flow.rs`) is `Game_Run` and `Stage_Run` as a machine that asks
+for one thing at a time (a scene's line, a question, a movie, a battle
+event, a screen) and is answered with the milliseconds it took, so the
+rules run headless: the stage clock (240 s) and the question clocks (15
+s, 10 against the last boss), lives, the enemies' hit points, time over
+(stage 3 is lost at it, the others are won without their clear bit),
+continue, game over and the eight endings from the three clear bits.
+`quiz.rs` draws and shuffles questions as `Quiz_Ask` does, with MSVC's
+`rand`, seeded from the clock as the original's. `Game` (`game.rs`)
+plays the requests: scenes (background, character with lip sync, the
+`WAKU3` box, ＭＳ Ｐゴシック 28 px bold), the 1-second mask wipes, music
+with its intro, voices and sounds on the original's channels; the HUD
+and quiz screen (`hud.rs`: plates, click map, keys, the two clocks,
+○ and ×); battles (the enemy's animation and shadow, each event's
+sequence, voice and sound), boss movies centred over the stage, the
+time-over sign; the logo, title with its quit dialog, continue, game
+over, movies and staff rolls (`screens.rs`). VNRevival's own: saves at
+a stage's start and the extras (D41, `store.rs`, `extras.rs`), and
+translations of `data.po` and `m-unity.po`.
+
+Deliberate differences:
+
+- The right-click menu is VNRevival's pause menu, and its full-screen
+  option VNRevival's own setting; the title's quit asks in a dialog of
+  its own before closing.
+- Ctrl skips scenes, movies and the staff roll, as everywhere in
+  VNRevival; a click does not skip a movie, as in the original.
+- The player's text settings apply to the scenes' lines (D5): at their
+  defaults the text is the original's; when a line no longer fits the
+  `WAKU3` box, or high contrast is on, it is shown in a box of
+  VNRevival's. The quiz keeps its original layout. As an overlay, a
+  question's line that runs past its text object (one does, by 10
+  pixels) loses its last character instead of being cut mid-glyph.
+- The lip sync has its own `rand`: the original's also ticks every
+  frame, so nothing in play depends on matching it.
+- Full-screen movies are stretched to the screen; where the text's
+  baseline falls in a row is taken from the font's ascent. Neither was
+  traced to the modules' code.
+- The arrow keys' order (up, down, left, right moves 0 to 3) is read
+  from the input module's defaults.
+
+Tests (`MAGICAL_UNITY_GAME_DIR`): `flow.rs` plays the rules on a
+synthetic module (CI) and `every_ending_is_reached_in_the_game` on the
+real one; `game/tests.rs` covers the prologue, skipping, the lines,
+every named file, the quiz by keys and clicks, battles, boss movies;
+`screens.rs` the logo, title, quit dialog, continue, game over and
+staff rolls; `extras.rs` saves, extras, replays and a translation;
+`text.rs` the text settings and the overlay; `endings.rs`
+(`every_ending_is_reached`) plays eight new games through the session,
+one with a continue. `magical_unity_interface_tour` (in `vnrevival`)
+shoots the interface.
 
 ## Working on VNTools-rs at the same time
 

@@ -126,7 +126,7 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
 - [x] Saves at a stage's start, extras (staff pictures, music, endings, movies), translations
 - [x] Every ending reached through the session (no walkthrough: each ending is a set of clear bits),
   one with a continue; interface tour
-- [ ] Manual, developer notes and the supported games table
+- [x] The player's text settings and sharp text; manual, developer notes and the supported games table
 
 ## Player
 

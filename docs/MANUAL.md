@@ -9,8 +9,9 @@ Supported today: **Pure Mail** (Overflow, 2001), the DVD edition,
 **果てしなく青い、この空の下で…。[完全版]** (TOPCAT),
 **Snow Radish Vacation** (Overflow, 2001), **妹でいこう！** (Overflow,
 2002), **ぷれじゃ〜ボックス** (Overflow, 2001), **サマー・ラディッシュ・
-バケーション！！** Ver1.1 (Summer Radish Vacation!!, Overflow, 2004) and
-**サマーラディッシュ２** (Summer Radish 2, Overflow, 2004).
+バケーション！！** Ver1.1 (Summer Radish Vacation!!, Overflow, 2004),
+**サマーラディッシュ２** (Summer Radish 2, Overflow, 2004) and
+**マジカル★ユニティー** (Overflow, 2003).
 
 * [Starting VNRevival](#starting-vnrevival)
 * [The library](#the-library)
@@ -21,6 +22,7 @@ Supported today: **Pure Mail** (Overflow, 2001), the DVD edition,
 * [Uniforms, map and job of Summer Radish Vacation!!](#uniforms-map-and-job-of-summer-radish-vacation)
 * [Uniforms and maps of Summer Radish 2](#uniforms-and-maps-of-summer-radish-2)
 * [The quiz and the typing game](#the-quiz-and-the-typing-game)
+* [The quiz of マジカル★ユニティー](#the-quiz-of-マジカルユニティー)
 * [The hero's name](#the-heros-name)
 * [Translations](#translations)
 * [Saving and loading](#saving-and-loading)
@@ -330,6 +332,30 @@ Both games' options start as the game's `OF_ADV21.INI` has them, and
 VNRevival keeps your changes for the next time, as the original keeps
 them in its INI.
 
+## The quiz of マジカル★ユニティー
+
+マジカル★ユニティー is a quiz game in five stages, played on the
+original's screens. Each stage has a clock (240 seconds) shown at the
+top with your lives (hearts). Its scenes play by themselves: each line
+stays until its voice ends, and at least a second. In a battle the
+enemy's stars are its hit points; each right answer takes one away.
+
+Each question has its own clock (15 seconds, 10 against the last boss).
+Point at an answer and click it, or light one with the arrow keys and
+press Enter or Space. A wrong answer, or none in time, costs a life; a
+battle won gives one back. When the stage clock runs out, a stage may
+still be won: that changes the ending. With no lives left, the continue
+screen offers to play the stage again.
+
+The original saves nothing. In VNRevival you can save anywhere in a
+stage: the save holds the stage as it began, so loading plays that
+stage again from its start, with the same questions. The right-click
+menu of the original is VNRevival's pause menu. As in the original, a
+scene's text has no history and no auto mode; the text settings
+(*Reading → Text size*, line spacing, outline, high contrast) apply to
+it, and when the text no longer fits the original's box, or high
+contrast is on, it is shown in a box of VNRevival's.
+
 
 When a new game of Pure Mail starts, VNRevival asks for the hero's name,
 as the original did:
@@ -538,6 +564,15 @@ same commands export its text: given `SCRIPT.cmp`, they also read the
 game's update packs (`SCRIPT000.cmp`), whose scripts are the ones it
 plays. The speakers' names are pictures, and there are no hero's names.
 
+For **マジカル★ユニティー** the mods folder is `mods/magical-unity/`. Given
+the game's folder, the same commands write `data.po` (the questions and
+answers) and `m-unity.po` (the lines of the stages' scenes):
+
+```
+vntools mainsystem text export "<game>" --output text --lang es
+vntools mainsystem text check "<game>" text
+```
+
 ## Saving and loading
 
 Each game has **10 slots**. You can save whenever the game is waiting
@@ -697,6 +732,11 @@ picture, played from its start until the game goes on to the next
 part. A scene opens once its picture is in the gallery, and replaying
 it changes nothing in your progress.
 Your wallpaper is never changed.
+
+マジカル★ユニティー has no gallery or music room of its own. VNRevival's
+gallery holds the pictures of the staff rolls (each ending's with its
+variants), the music room the tracks you have heard, and the scene list
+each ending's staff roll and each movie, as you reach them.
 
 Large PonPon also remembers how many times you have finished the game:
 some of キリシマ's scenes only happen once you have finished it at least

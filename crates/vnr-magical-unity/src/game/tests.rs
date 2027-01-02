@@ -588,3 +588,5 @@ mod screens;
 mod extras;
 
 mod endings;
+
+mod text;
