@@ -1,0 +1,233 @@
+# Routes through ＬＯＳＴ－Ｍ, read from its scripts: no walkthrough of the
+# game could be found. Together they make every answer of every question.
+# The choices are written as the game spells them. Each route is a new game,
+# with nothing kept from the others.
+#
+#   route <name>
+#   ending <n>               the number the ending leaves in ロゴ表示 (1 美沙子,
+#                            2 操子, 4 芽衣子's bad ones; 円's ending and
+#                            芽衣子's good one leave it unset, -1)
+#   last <script>            the script that jumps to `ending`
+#   scenes <script> …        every scene it opens in the replay mode
+#   <choice>                 every choice made, in order
+#
+# How the scripts branch:
+# - 0G, 1G and 2G each add one to flag000 on one answer (素っ気無く,
+#   なに考えてんだ, 絶対に謝らない); 10MISAKO takes 美沙子's bad way below 3.
+# - 5G 思わず押し倒す then 覗いて、みようか…… sets flag024, and 7G goes to 円
+#   with it (madoka_koukan, its other test, is at least 1 after 0G).
+# - Else 8G ついていく is 美沙子's; ついていかない is 芽衣子's after 7G 好き,
+#   操子's after 嫌い.
+
+route misako
+ending 1
+last 21MISAKO
+scenes rep000 rep002 rep005 rep006
+カリの部分だけを、彼女の入り口に擦りつけた
+素っ気無く「……おはよ」
+わざわざ、返してやることもないか……
+なに考えてんだ？　僕は？
+絶対に謝らない
+申し訳ないが、まったくしない
+なんとか振りきる
+好き
+ついていく
+適当にでっちあげる
+
+route misako-bad
+ending 1
+last ED_B_MISAKO
+scenes rep000 rep001 rep003 rep004 rep007
+根元までずっぽり挿入し、激しくグラインドさせた
+意気揚々と「おはよう！」
+どうせヒマだし、手渡してやるか
+ちょっとぐらいなら、いいかな
+しかたなく、謝る
+そう言われれば、そんな気もする
+思わず押し倒す
+いや、今日は帰ろう
+嫌い
+ついていく
+正直にこたえる
+寝てないよ
+そうだよ
+
+route misako-bad2
+ending 1
+last ED_B_MISAKO
+scenes rep000 rep001 rep003 rep004 rep007
+カリの部分だけを、彼女の入り口に擦りつけた
+素っ気無く「……おはよ」
+わざわざ、返してやることもないか……
+なに考えてんだ？　僕は？
+しかたなく、謝る
+申し訳ないが、まったくしない
+なんとか振りきる
+好き
+ついていく
+適当にでっちあげる
+寝たよ
+母さんからだよ
+
+route misako-bad3
+ending 1
+last ED_B_MISAKO
+scenes rep000 rep001 rep003 rep004 rep007
+カリの部分だけを、彼女の入り口に擦りつけた
+意気揚々と「おはよう！」
+わざわざ、返してやることもないか……
+なに考えてんだ？　僕は？
+絶対に謝らない
+申し訳ないが、まったくしない
+なんとか振りきる
+好き
+ついていく
+適当にでっちあげる
+寝てないよ
+どうして、そんなこと知りたいの？
+
+route ayako
+ending 2
+last 21AYAKO
+scenes rep010 rep011 rep015
+カリの部分だけを、彼女の入り口に擦りつけた
+意気揚々と「おはよう！」
+わざわざ、返してやることもないか……
+ちょっとぐらいなら、いいかな
+しかたなく、謝る
+申し訳ないが、まったくしない
+なんとか振りきる
+嫌い
+ついていかない
+適当にでっちあげる
+家を飛び出す
+
+route ayako-bad
+ending 2
+last ED_B_AYAKO
+scenes rep008 rep009 rep013 rep015
+カリの部分だけを、彼女の入り口に擦りつけた
+意気揚々と「おはよう！」
+わざわざ、返してやることもないか……
+ちょっとぐらいなら、いいかな
+しかたなく、謝る
+申し訳ないが、まったくしない
+なんとか振りきる
+嫌い
+ついていかない
+正直にこたえる
+操子を殴る
+
+route madoka
+ending -1
+last 20MADOKA
+scenes rep012 rep014 rep016 rep017
+カリの部分だけを、彼女の入り口に擦りつけた
+素っ気無く「……おはよ」
+わざわざ、返してやることもないか……
+なに考えてんだ？　僕は？
+絶対に謝らない
+そう言われれば、そんな気もする
+思わず押し倒す
+覗いて、みようか……
+昨夜見たものを、円に打ち明ける
+好き
+なんとしてでも、あきらめさせよう
+
+route madoka2
+ending -1
+last 20MADOKA
+scenes rep012 rep014 rep016 rep017
+根元までずっぽり挿入し、激しくグラインドさせた
+意気揚々と「おはよう！」
+どうせヒマだし、手渡してやるか
+ちょっとぐらいなら、いいかな
+しかたなく、謝る
+申し訳ないが、まったくしない
+思わず押し倒す
+覗いて、みようか……
+いや、これは隠しておくべきだ
+嫌い
+どこまでも、一緒に行こう
+
+route meiko
+ending -1
+last 11MEIKO
+カリの部分だけを、彼女の入り口に擦りつけた
+意気揚々と「おはよう！」
+わざわざ、返してやることもないか……
+ちょっとぐらいなら、いいかな
+しかたなく、謝る
+申し訳ないが、まったくしない
+なんとか振りきる
+好き
+ついていかない
+いい
+
+route meiko-love
+ending -1
+last 11MEIKO
+カリの部分だけを、彼女の入り口に擦りつけた
+意気揚々と「おはよう！」
+わざわざ、返してやることもないか……
+ちょっとぐらいなら、いいかな
+しかたなく、謝る
+申し訳ないが、まったくしない
+なんとか振りきる
+好き
+ついていかない
+よくない
+恋をしている
+
+route meiko-bad
+ending 4
+last ED_B_MEIKO1
+scenes rep018 rep019 rep020 rep021 rep022
+カリの部分だけを、彼女の入り口に擦りつけた
+意気揚々と「おはよう！」
+わざわざ、返してやることもないか……
+ちょっとぐらいなら、いいかな
+しかたなく、謝る
+申し訳ないが、まったくしない
+なんとか振りきる
+好き
+ついていかない
+よくない
+興奮している
+続ける
+
+route meiko-bad-back
+ending 4
+last ED_B_MEIKO1
+scenes rep018 rep019 rep020 rep021 rep022
+カリの部分だけを、彼女の入り口に擦りつけた
+意気揚々と「おはよう！」
+わざわざ、返してやることもないか……
+ちょっとぐらいなら、いいかな
+しかたなく、謝る
+申し訳ないが、まったくしない
+なんとか振りきる
+好き
+ついていかない
+よくない
+興奮している
+むしろ前の穴に！
+やっぱり諦める
+
+route meiko-bad2
+ending 4
+last ED_B_MEIKO2
+scenes rep018 rep019 rep020 rep021 rep023
+カリの部分だけを、彼女の入り口に擦りつけた
+意気揚々と「おはよう！」
+わざわざ、返してやることもないか……
+ちょっとぐらいなら、いいかな
+しかたなく、謝る
+申し訳ないが、まったくしない
+なんとか振りきる
+好き
+ついていかない
+よくない
+興奮している
+むしろ前の穴に！
+強引に押し込む！

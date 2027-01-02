@@ -955,3 +955,71 @@ fn plays_a_translation_lost_m() {
     let _ = std::fs::remove_dir_all(mods);
     let _ = std::fs::remove_dir_all(saves);
 }
+
+/// Every ending is reached, and together the routes open every scene and
+/// every picture the scripts can reach. Each is a game of its own, so they
+/// are played at once.
+#[test]
+fn routes_of_the_scripts_lost_m() {
+    if open_lost_m().is_none() {
+        return;
+    }
+    let routes = routes(include_str!("../../../tests/data/routes_lost_m.txt"));
+    let mut endings = BTreeSet::new();
+    let mut opened = BTreeSet::new();
+    let mut unseen: Option<BTreeSet<String>> = None;
+    let mut every = BTreeSet::new();
+    std::thread::scope(|s| {
+        let runs: Vec<_> = (routes.iter())
+            .map(|route| {
+                s.spawn(move || {
+                    let mut game = open_lost_m().unwrap();
+                    let end = play_route(&mut game, route);
+                    let extra = |id: &str| id == MOVIE_SCENE || id == EXTRA_MOVIE_SCENE;
+                    let scenes: BTreeSet<_> = (game.scenes().into_iter())
+                        .filter(|s| s.unlocked && !extra(&s.id))
+                        .map(|s| s.id)
+                        .collect();
+                    let shots = extras::graphics(&game.files.cg, &game.vm);
+                    let unseen: BTreeSet<String> = (shots.iter().flatten())
+                        .filter(|s| !s.seen)
+                        .map(|s| s.path.clone())
+                        .collect();
+                    let ids: BTreeSet<_> = (game.scenes().into_iter())
+                        .filter(|s| !extra(&s.id))
+                        .map(|s| s.id)
+                        .collect();
+                    (end, scenes, unseen, ids)
+                })
+            })
+            .collect();
+        for (route, run) in routes.iter().zip(runs) {
+            let name = &route.name;
+            let (end, scenes, left, ids) = run.join().unwrap();
+            assert_eq!(end, Ok(route.ending), "{name}");
+            assert_eq!(scenes, route.scenes.iter().cloned().collect(), "{name}");
+            endings.insert((route.ending, route.last.clone()));
+            opened.extend(scenes);
+            every = ids;
+            unseen = Some(match unseen.take() {
+                None => left,
+                Some(u) => u.intersection(&left).cloned().collect(),
+            });
+        }
+    });
+    // Eight endings: 美沙子's, 操子's and 芽衣子's with their bad ones (two
+    // for 芽衣子), and 円's.
+    assert_eq!(endings.len(), 8, "{endings:?}");
+    assert_eq!(opened, every);
+    let unseen: Vec<_> = unseen.unwrap().into_iter().collect();
+    let names: Vec<_> = (unseen.iter())
+        .map(|p| p.trim_start_matches("GRAPHIC/").trim_end_matches(".CGD"))
+        .collect();
+    // The eight pictures of `CGMODE.INI` that no script shows or flags.
+    assert_eq!(
+        names,
+        [
+            "c27a", "c32a", "c59c", "c59d", "c59f", "c60f", "c62", "c63b"
+        ]
+    );
+}

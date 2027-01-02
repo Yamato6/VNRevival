@@ -135,7 +135,7 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
 - [x] Message window, name plates and wipes, compared with the original; the whole screen shakes, window too
 - [x] Title, name entry, opening movie, CG, sound and replay modes, the extra movie; extras with track titles and scenes
 - [x] Saves with their comments, the original's saves and globals, hero names and hair switches, translations
-- [ ] Every ending reached headless from a walkthrough; interface tour
+- [x] Every ending reached headless (routes read from the scripts: no walkthrough exists); interface tour
 - [ ] Manual, developer notes and the supported games table
 
 ## Player

@@ -1868,12 +1868,16 @@ fn plays_a_translation() {
     let _ = std::fs::remove_dir_all(saves);
 }
 
-/// A route of `tests/data/routes.txt` (`routes2.txt` for サマーラディッシュ２).
+/// A route of `tests/data/routes.txt` (`routes2.txt` for サマーラディッシュ２,
+/// `routes_lost_m.txt` for ＬＯＳＴ－Ｍ).
 #[derive(Debug, Default)]
 struct Route {
     name: String,
     /// The number the ending leaves for the logo.
     ending: Option<i32>,
+    /// The script that jumps to the ending (upper case), where two endings
+    /// leave the same number.
+    last: Option<String>,
     /// The scenes it opens in the replay mode.
     scenes: Vec<String>,
     steps: Vec<Step>,
@@ -1903,6 +1907,7 @@ fn routes(text: &str) -> Vec<Route> {
         let route = routes.last_mut().expect("a line before the first route");
         match word {
             "ending" => route.ending = Some(rest.parse().unwrap()),
+            "last" => route.last = Some(rest.to_string()),
             "scenes" => route.scenes = rest.split(' ').map(str::to_string).collect(),
             "@" => {
                 let (place, who) = rest.split_once(' ').unwrap_or((rest, ""));
@@ -1955,9 +1960,14 @@ fn play_route(game: &mut Game, route: &Route) -> Result<Option<i32>, String> {
     game.start(Start::NewGame).unwrap();
     let mut steps = route.steps.iter();
     let mut made = 0;
+    let mut last = String::new();
     for _ in 0..2_000_000u64 {
         game.frame += 1;
         game.skipping = true;
+        let script = game.script().to_uppercase();
+        if !["", "ENDING", "DATE", "START"].contains(&script.as_str()) {
+            last = script;
+        }
         let place = |game: &Game| format!("step {made}, in {}", game.script());
         match &game.mode {
             Mode::Choice { items, .. } => {
@@ -2011,6 +2021,9 @@ fn play_route(game: &mut Game, route: &Route) -> Result<Option<i32>, String> {
                 }
                 if !game.vm.reported().is_empty() {
                     return Err(format!("the machine reported {:?}", game.vm.reported()));
+                }
+                if route.last.as_ref().is_some_and(|l| *l != last) {
+                    return Err(format!("ended from {last}"));
                 }
                 return Ok(Some(ending_logo(game)));
             }
