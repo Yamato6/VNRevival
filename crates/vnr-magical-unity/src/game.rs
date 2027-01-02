@@ -1979,7 +1979,7 @@ impl Session for Game {
         let mut scenes: Vec<ReplayScene> = (1..=ENDINGS)
             .map(|k| ReplayScene {
                 id: Replay::Ending(k).id(),
-                title: format!("エンディング{k}"),
+                title: k.to_string(),
                 group: "エンディング".into(),
                 unlocked: record.endings.contains(&k),
             })

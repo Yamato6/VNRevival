@@ -28,19 +28,6 @@ fn picked(game: &Game) -> Option<usize> {
     game.menu.as_ref().and_then(|m| m.picked())
 }
 
-/// The key that takes the light to a wrong plate and picks it.
-fn wrong_answer_key(game: &Game) -> Option<InputEvent> {
-    let quiz = game.asking()?;
-    let wrong = quiz.asked.right_plate() ^ 1;
-    let key = match quiz.hover {
-        None => Key::Down,
-        Some(p) if p == wrong => Key::Enter,
-        Some(p) if (p ^ wrong) & 1 != 0 => Key::Right,
-        Some(_) => Key::Down,
-    };
-    Some(InputEvent::KeyDown(key))
-}
-
 /// The logo comes in from black and stays 3 s, then the title comes with
 /// its music; nothing is picked with the pointer off the buttons.
 #[test]

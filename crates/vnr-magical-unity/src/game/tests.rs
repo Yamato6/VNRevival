@@ -91,18 +91,28 @@ impl Player {
 
 const SECOND: u64 = FPS as u64;
 
-/// The next key that takes the light to the right plate and picks it: down
+/// The next key that takes the light to plate `to` and picks it: down
 /// lights plate 0, right and down move across and down.
-fn right_answer_key(game: &Game) -> Option<InputEvent> {
+fn plate_key(game: &Game, to: impl Fn(usize) -> usize) -> Option<InputEvent> {
     let quiz = game.asking()?;
-    let right = quiz.asked.right_plate();
+    let plate = to(quiz.asked.right_plate());
     let key = match quiz.hover {
         None => Key::Down,
-        Some(p) if p == right => Key::Enter,
-        Some(p) if (p ^ right) & 1 != 0 => Key::Right,
+        Some(p) if p == plate => Key::Enter,
+        Some(p) if (p ^ plate) & 1 != 0 => Key::Right,
         Some(_) => Key::Down,
     };
     Some(InputEvent::KeyDown(key))
+}
+
+/// The next key towards the right answer.
+fn right_answer_key(game: &Game) -> Option<InputEvent> {
+    plate_key(game, |right| right)
+}
+
+/// The next key towards a wrong answer.
+fn wrong_answer_key(game: &Game) -> Option<InputEvent> {
+    plate_key(game, |right| right ^ 1)
 }
 
 fn asking(game: &Game) -> bool {
@@ -576,3 +586,5 @@ fn the_boss_movie_plays_centred() {
 mod screens;
 
 mod extras;
+
+mod endings;
