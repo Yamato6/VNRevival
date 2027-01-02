@@ -8,9 +8,11 @@
 //! are read through the `overflow-mainsystem` crate from VNTools-rs, whose
 //! `FORMATS.md` ("マジカル★ユニティー") documents what this backend follows.
 
+pub mod extras;
 pub mod flow;
 pub mod game;
 pub mod quiz;
+pub mod store;
 
 use std::path::Path;
 
@@ -95,9 +97,12 @@ impl Backend for MagicalUnity {
     fn open(
         &self,
         game: &GameInfo,
-        _options: &LaunchOptions,
+        options: &LaunchOptions,
     ) -> Result<Box<dyn Session>, BackendError> {
-        Ok(Box::new(game::Game::new(&game.root, game.title.clone())?))
+        let mut running = game::Game::new(&game.root, game.title.clone())?;
+        running.set_saves_dir(options.saves.clone().or_else(|| vnr_core::save_dir(game)));
+        running.set_mods_dir(options.mods.clone().or_else(|| vnr_core::mods_dir(game)));
+        Ok(Box::new(running))
     }
 }
 

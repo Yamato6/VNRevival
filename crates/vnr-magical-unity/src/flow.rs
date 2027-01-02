@@ -236,6 +236,21 @@ enum Pending {
     Ask(Asked),
 }
 
+/// What a stage begins with: the state VNRevival saves, from which the
+/// stage is played again (the original has no saves).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resume {
+    /// 1 … 5.
+    pub stage: usize,
+    pub lives: u32,
+    pub clear_flags: u32,
+    /// `rand`'s state.
+    pub rand: u32,
+    /// The drawn-question flags and the next question.
+    pub asked: Vec<bool>,
+    pub current: usize,
+}
+
 /// The game's flow and state.
 #[derive(Debug, Clone)]
 pub struct Flow {
@@ -261,6 +276,8 @@ pub struct Flow {
     /// (2), battle (4) or boss movie (6) since the stage began or the
     /// screen last faded, else 0.
     transition: u32,
+    /// The state the running stage began with.
+    begun: Option<Resume>,
     warned: bool,
 }
 
@@ -282,8 +299,41 @@ impl Flow {
             clock: None,
             battle: None,
             transition: 0,
+            begun: None,
             warned: false,
         }
+    }
+
+    /// The flow of `module` at the start of a saved stage: its
+    /// [`Request::StageBegin`] comes first. An error when the save is not
+    /// of this game.
+    pub fn resume(module: GameModule, questions: usize, resume: &Resume) -> Result<Self, String> {
+        if !(1..=module.stages.len()).contains(&resume.stage) {
+            return Err(format!("there is no stage {}", resume.stage));
+        }
+        let mut flow = Self::new(module, questions, resume.rand);
+        if !flow.draw.restore(resume.asked.clone(), resume.current) {
+            return Err(format!(
+                "the save is for a quiz of {} questions, this one has {questions}",
+                resume.asked.len()
+            ));
+        }
+        flow.lives = resume.lives.min(LIVES);
+        flow.clear_flags = resume.clear_flags;
+        let at = Pos::Game(state::STAGE_1 + resume.stage as u32 - 1);
+        flow.pos = at;
+        flow.pending = Pending::Elapsed(at);
+        Ok(flow)
+    }
+
+    /// Puts in the same stage tables with other texts (a translation).
+    pub fn set_module(&mut self, module: GameModule) {
+        self.module = module;
+    }
+
+    /// The state the running stage began with; `None` out of a stage.
+    pub fn begun(&self) -> Option<&Resume> {
+        self.begun.as_ref()
     }
 
     /// The stage tables.
@@ -635,6 +685,9 @@ impl Flow {
     /// One `Game_Run` state.
     fn game(&mut self, s: u32) -> Option<Request> {
         self.state = s;
+        if !(state::STAGE_1..=state::STAGE_5).contains(&s) {
+            self.begun = None;
+        }
         match s {
             state::LOGO => {
                 self.pending = Pending::Elapsed(Pos::Game(state::TITLE));
@@ -673,6 +726,14 @@ impl Flow {
                 self.clock = None;
                 self.battle = None;
                 self.transition = 0;
+                self.begun = Some(Resume {
+                    stage: self.stage,
+                    lives: self.lives,
+                    clear_flags: self.clear_flags,
+                    rand: self.rand.state(),
+                    asked: self.draw.asked().to_vec(),
+                    current: self.draw.current(),
+                });
                 self.pending = Pending::Elapsed(Pos::Command);
                 Some(Request::StageBegin { stage: self.stage })
             }
@@ -1337,5 +1398,96 @@ mod tests {
         assert_eq!(flow.clock_seconds(), Some(1));
         flow.clock = Some(0);
         assert_eq!(flow.clock_seconds(), Some(0));
+    }
+
+    /// A reply that wins every battle and quits at the title.
+    fn winning(request: &Request) -> Reply {
+        match request {
+            Request::Title => Reply::Quit,
+            Request::Ask { asked, .. } => Reply::Answer {
+                pick: Some(asked.right_plate()),
+                ms: 700,
+            },
+            Request::Line { .. } => Reply::Elapsed(1200),
+            Request::Rest { ms, .. } => Reply::Elapsed(*ms),
+            _ => Reply::Elapsed(300),
+        }
+    }
+
+    #[test]
+    fn a_stage_plays_again_from_what_it_began_with() {
+        let mut flow = Flow::new(synthetic(), 499, 5);
+        let mut reply = Reply::Start;
+        assert_eq!(flow.next(Reply::Elapsed(0)), Request::Logo);
+        assert_eq!(flow.next(Reply::Elapsed(0)), Request::Title);
+        assert_eq!(flow.begun(), None);
+        // Stage 1 lost once: its continue clears the draw again.
+        let mut lost = false;
+        loop {
+            let request = flow.next(reply);
+            match &request {
+                Request::StageBegin { stage: 3 } => break,
+                Request::Ask { asked, .. } if flow.stage() == 1 && !lost => {
+                    reply = Reply::Answer {
+                        pick: Some((asked.right_plate() + 1) % 4),
+                        ms: 0,
+                    };
+                    continue;
+                }
+                Request::Continue => {
+                    lost = true;
+                    reply = Reply::Continue(true);
+                    continue;
+                }
+                _ => {}
+            }
+            reply = winning(&request);
+        }
+        assert!(lost);
+        let saved = flow.begun().cloned().unwrap();
+        assert_eq!((saved.stage, saved.lives, saved.clear_flags), (3, 5, 3));
+        assert!(saved.asked.iter().any(|&a| a));
+
+        let mut again = Flow::resume(synthetic(), 499, &saved).unwrap();
+        assert_eq!(
+            again.next(Reply::Elapsed(0)),
+            Request::StageBegin { stage: 3 }
+        );
+        assert_eq!(again.begun(), Some(&saved));
+        let mut reply = Reply::Elapsed(0);
+        for _ in 0..5_000 {
+            let request = flow.next(reply);
+            assert_eq!(again.next(reply), request);
+            assert_eq!(
+                (again.lives(), again.clear_flags()),
+                (flow.lives(), flow.clear_flags())
+            );
+            if request == Request::Quit {
+                assert_eq!(again.begun(), None);
+                return;
+            }
+            reply = winning(&request);
+        }
+        panic!("the game did not end");
+    }
+
+    #[test]
+    fn a_save_of_another_quiz_or_stage_is_refused() {
+        let saved = Resume {
+            stage: 2,
+            lives: 5,
+            clear_flags: 1,
+            rand: 1,
+            asked: vec![false; 10],
+            current: 3,
+        };
+        assert!(Flow::resume(synthetic(), 10, &saved).is_ok());
+        assert!(Flow::resume(synthetic(), 11, &saved).is_err());
+        let stage = |stage| Resume {
+            stage,
+            ..saved.clone()
+        };
+        assert!(Flow::resume(synthetic(), 10, &stage(0)).is_err());
+        assert!(Flow::resume(synthetic(), 10, &stage(6)).is_err());
     }
 }

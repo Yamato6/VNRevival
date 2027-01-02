@@ -123,7 +123,7 @@ when a step is done. Settled choices are in [DECISIONS.md](DECISIONS.md).
 - [x] Scenes, sound, text and movies
 - [x] Quiz screen, battles and effects (the enemies' animations, boss movies, time over)
 - [x] Logo, title with its quit dialog, continue, game over, staff roll
-- [ ] Saves, globals, extras, translations
+- [x] Saves at a stage's start, extras (staff pictures, music, endings, movies), translations
 - [ ] Every ending reached headless; interface tour
 - [ ] Manual, developer notes and the supported games table
 

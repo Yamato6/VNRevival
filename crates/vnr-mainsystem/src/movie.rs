@@ -117,6 +117,11 @@ impl Movie {
         micros < self.frames as u64 * self.frame_micros
     }
 
+    /// The last frame decoded.
+    pub fn picture(&self) -> Option<&Sprite> {
+        self.picture.as_ref()
+    }
+
     /// Draws the picture at its own size, centred, over what is drawn.
     pub fn draw_centred(&self, canvas: &mut Canvas) {
         if let Some(p) = &self.picture {

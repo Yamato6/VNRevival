@@ -889,6 +889,8 @@ name = "vnr-magical-unity"
 version = "1.5.0"
 dependencies = [
  "overflow-mainsystem",
+ "serde",
+ "serde_json",
  "vnr-core",
  "vnr-mainsystem",
 ]

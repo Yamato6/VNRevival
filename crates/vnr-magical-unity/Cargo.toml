@@ -12,6 +12,8 @@ repository.workspace = true
 vnr-core.workspace = true
 vnr-mainsystem.workspace = true
 overflow-mainsystem.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

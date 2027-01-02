@@ -6,17 +6,24 @@
 //! screens (logo, title, continue, game over, staff roll) are `Game_Run`'s
 //! (`Screen_Open`, `Screen_RunMenu`, `Game_StaffRoll`); started on
 //! VNRevival's menu the game skips the logo and the title.
+//!
+//! VNRevival's own: saves (the state a stage began with, [`Resume`]),
+//! the extras ([`extras`]: staff pictures, music, endings and movies seen,
+//! kept in [`Store`]) and translations (`data.po`, `m-unity.po`).
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use overflow_mainsystem::stages::{Command, Scene};
+use overflow_mainsystem::unity_text::Translation;
 use overflow_mainsystem::{GameModule, Quiz};
+use serde::de::IgnoredAny;
+use vnr_core::mods::{self, ModEntry};
 use vnr_core::{
-    BackendError, Canvas, Clip, Color, FPS, Font, FontChoice, FontFamily, Frame, InputEvent, Key,
-    Mixer, MouseButton, SaveData, Session, SessionEvent, Settings as PlayerSettings, Sprite, Start,
-    TextStyle,
+    BackendError, Canvas, Clip, Color, FPS, Font, FontChoice, FontFamily, Frame, GalleryEntry,
+    GameOption, InputEvent, Key, Language, Mixer, MouseButton, ReplayScene, SaveData, Session,
+    SessionEvent, Settings as PlayerSettings, Sprite, Start, TextStyle, Track,
 };
 use vnr_mainsystem::assets::{Assets, Picture};
 use vnr_mainsystem::game::{MOUTH_LEVEL, MOUTH_WINDOW};
@@ -25,8 +32,10 @@ use vnr_mainsystem::movie::Movie;
 use vnr_mainsystem::stage::{HEIGHT, WIDTH};
 use vnr_mainsystem::wipe::{Kind as WipeKind, Wipe};
 
-use crate::flow::{Flow, HURRY_MS, Reply, Request, SceneRef};
+use crate::extras::{self, ENDINGS, Replay, STAFF_PICTURES, TRACKS};
+use crate::flow::{Flow, HURRY_MS, Reply, Request, Resume, SceneRef};
 use crate::quiz::MsvcRand;
+use crate::store::{self, Store};
 use crate::{MODULE, MOVIES, PACKS};
 
 mod hud;
@@ -62,8 +71,10 @@ const STAFF_DIR: &str = "GRAPHIC/EVT";
 const STAFF_FADE_MS: u32 = 1000;
 const STAFF_MS: u64 = 0x157c;
 const STAFF_SHORT_MS: u64 = 2000;
-const STAFF_PICTURES: u32 = 13;
 const STAFF_BLACK: &str = "KRO";
+/// A movie's thumbnail in the scene list: its picture this far in.
+const MOVIE_THUMBNAIL_MS: u64 = 2000;
+const TRANSLATION_OPTION: &str = "translation";
 
 /// The scene's frame, `QUIZ/WAKU3.CHR` at (30, 400) (`FUN_10001f90`).
 const FRAME: &str = "GRAPHIC/QUIZ/WAKU3.CHR";
@@ -187,6 +198,8 @@ enum Doing {
     Acts,
     /// The title or the continue screen (`Screen_RunMenu`).
     Menu,
+    /// A scene of the extras is to begin (once the mixer is there).
+    Replay(Replay),
     /// The flow has quit.
     Over,
 }
@@ -321,6 +334,16 @@ pub struct Game {
     pointer: (i32, i32),
     click_at: Option<(i32, i32)>,
     keys: Vec<QuizKey>,
+
+    /// What is kept across games, and the options.
+    store: Store,
+    mods_dir: Option<PathBuf>,
+    mods: Vec<ModEntry<IgnoredAny>>,
+    /// The texts without a translation.
+    original_module: GameModule,
+    original_quiz: Quiz,
+    /// The scene of the extras being replayed.
+    replay: Option<Replay>,
 }
 
 fn no_font(e: String) -> String {
@@ -365,11 +388,12 @@ impl Game {
             title,
             root: root.to_path_buf(),
             assets,
-            flow: Flow::new(module, questions, seed),
+            flow: Flow::new(module.clone(), questions, seed),
             request: Request::Logo,
             since: 0,
             doing: Doing::Over,
             start: Start::NewGame,
+            original_quiz: quiz.clone(),
             quiz,
             player,
             fonts,
@@ -412,7 +436,125 @@ impl Game {
             pointer: (0, 0),
             click_at: None,
             keys: Vec::new(),
+            store: Store::default(),
+            mods_dir: None,
+            mods: Vec::new(),
+            original_module: module,
+            replay: None,
         })
+    }
+
+    /// Where VNRevival keeps this game's saves, record and options.
+    pub fn set_saves_dir(&mut self, dir: Option<PathBuf>) {
+        let Some(dir) = dir else { return };
+        self.store = Store::open(dir);
+        self.load_translation();
+    }
+
+    pub fn set_mods_dir(&mut self, dir: Option<PathBuf>) {
+        self.mods = dir.as_deref().map(mods::list).unwrap_or_default();
+        self.mods_dir = dir;
+        self.load_translation();
+    }
+
+    fn load_translation(&mut self) {
+        // Without a mod the texts are the original ones already.
+        let Some(wanted) =
+            (self.store.options.translation.clone()).filter(|_| self.mods_dir.is_some())
+        else {
+            return;
+        };
+        if let Err(e) = self.use_translation(Some(&wanted)) {
+            eprintln!("could not use the translation: {e}");
+        }
+    }
+
+    /// Uses the texts of a mod, or the original ones. What is on screen
+    /// stays; an error changes nothing.
+    fn use_translation(&mut self, id: Option<&str>) -> Result<(), String> {
+        let mut module = self.original_module.clone();
+        let mut quiz = self.original_quiz.clone();
+        if let Some(id) = id {
+            let dir = self.mods_dir.as_deref().ok_or("there is no mods folder")?;
+            if !self.mods.iter().any(|m| m.id == id) {
+                return Err(format!("there is no mod {id} in {}", dir.display()));
+            }
+            let (translation, mut issues) =
+                Translation::load_dir(&mods::text_dir(&dir.join(id))).map_err(|e| e.to_string())?;
+            let mut problems: Vec<String> = issues.drain(..).map(|i| i.to_string()).collect();
+            let (_, quiz_issues) = translation.apply_quiz(&mut quiz);
+            let (_, module_issues) = translation.apply_module(&mut module);
+            problems.extend(
+                (quiz_issues.iter().chain(&module_issues))
+                    .chain(&translation.unknown_files())
+                    .map(|i| i.to_string()),
+            );
+            mods::report(id, &problems);
+        }
+        self.quiz = quiz;
+        self.flow.set_module(module);
+        Ok(())
+    }
+
+    fn translation_option(&self, language: Language) -> GameOption {
+        let (label, original) = match language {
+            Language::English => ("Translation", "Original (Japanese)"),
+            Language::Spanish => ("Traducción", "Original (japonés)"),
+            Language::Japanese => ("翻訳", "オリジナル（日本語）"),
+        };
+        let mut choices = vec![(String::new(), original.to_string())];
+        choices.extend(self.mods.iter().map(|m| (m.id.clone(), m.label())));
+        let value = (self.store.options.translation.as_ref())
+            .filter(|id| choices.iter().any(|(c, _)| c == *id))
+            .cloned()
+            .unwrap_or_default();
+        let hint = self.mods_dir.as_ref().map(|d| {
+            let folder = d.display();
+            match language {
+                Language::English => format!("Translations are installed in {folder}"),
+                Language::Spanish => format!("Las traducciones se instalan en {folder}"),
+                Language::Japanese => format!("翻訳は {folder} に入れます"),
+            }
+        });
+        GameOption {
+            id: TRANSLATION_OPTION.into(),
+            label: label.into(),
+            value,
+            default: String::new(),
+            max_chars: 0,
+            hint,
+            choices,
+        }
+    }
+
+    /// The record of what was seen, for tests.
+    pub fn record(&self) -> &store::Record {
+        &self.store.record
+    }
+
+    /// A picture of `GRAPHIC/EVT` was shown.
+    fn see_picture(&mut self, path: &str) {
+        let Some(name) = (path.strip_prefix(STAFF_DIR))
+            .and_then(|p| p.strip_prefix('/'))
+            .and_then(|p| p.rsplit_once('.'))
+            .map(|(name, _)| name.to_lowercase())
+        else {
+            return;
+        };
+        if extras::gallery().iter().flatten().any(|n| *n == name) {
+            self.store.record(|r| r.pictures.insert(name));
+        }
+    }
+
+    fn see_movie(&mut self, name: &str) {
+        let name = name.to_lowercase();
+        self.store.record(|r| r.movies.insert(name));
+    }
+
+    /// A staff picture, by its name in the gallery.
+    fn staff_picture(&mut self, name: &str) -> Option<Arc<Sprite>> {
+        self.picture(&format!("{STAFF_DIR}/{name}.CGD"))
+            .map(|p| p.sprite)
     }
 
     /// The flow, for tests.
@@ -489,19 +631,30 @@ impl Game {
     /// `SOUND/BGM/INTORO/<name>.ogg` once, if there is one, then
     /// `SOUND/BGM/<name>.ogg` again and again (or once).
     fn play_music(&mut self, name: &str, looping: bool) {
-        let Some(track) = self.assets.sound(&format!("SOUND/BGM/{name}.ogg"), looping) else {
+        let Some(clip) = self.music_clip(name, looping) else {
             return;
-        };
-        let intro = format!("SOUND/BGM/INTORO/{name}.ogg");
-        let clip = if self.assets.has(&intro)
-            && let Some(intro) = self.assets.sound(&intro, false)
-        {
-            Arc::new((*track).clone().after(&intro))
-        } else {
-            track
         };
         self.play(CHANNEL_MUSIC, Some(clip));
         self.music = Some(name.to_string());
+        if TRACKS.iter().any(|(track, _)| *track == name) {
+            self.store.record(|r| r.tracks.insert(name.to_string()));
+        }
+    }
+
+    fn music_clip(&mut self, name: &str, looping: bool) -> Option<Arc<Clip>> {
+        let track = self
+            .assets
+            .sound(&format!("SOUND/BGM/{name}.ogg"), looping)?;
+        let intro = format!("SOUND/BGM/INTORO/{name}.ogg");
+        Some(
+            if self.assets.has(&intro)
+                && let Some(intro) = self.assets.sound(&intro, false)
+            {
+                Arc::new((*track).clone().after(&intro))
+            } else {
+                track
+            },
+        )
     }
 
     /// `Sound_PlayVoice`: `SOUND/VOICE/<name>.ogg`; whether it plays.
@@ -521,6 +674,11 @@ impl Game {
     // --- the flow
 
     fn reply(&mut self, reply: Reply) {
+        if self.replay.is_some() {
+            // The replayed scene is over: back to the interface's list.
+            self.end_replay();
+            return;
+        }
         self.request = self.flow.next(reply);
         self.since = self.frame;
         self.serve();
@@ -583,7 +741,7 @@ impl Game {
             Request::StageBegin { stage } => {
                 self.played = true;
                 self.full = None;
-                self.leave_scene();
+                self.clear_scene();
                 self.hud_shown = stage < 5;
                 self.clear_battle();
                 self.time_over = None;
@@ -684,7 +842,7 @@ impl Game {
     fn open_menu(&mut self, kind: MenuKind) -> Doing {
         let old = self.shown_canvas.clone();
         self.full = None;
-        self.leave_scene();
+        self.clear_scene();
         self.clear_battle();
         self.hud_shown = false;
         self.background = None;
@@ -717,6 +875,7 @@ impl Game {
     /// `Game_StaffRoll`: `ED01` … `ED13`, `Fin<k>`, `Fin<k>a`, `Fin<k>b`,
     /// `ED14`, then black; back to the logo.
     fn staff_roll(&mut self, ending: u32) -> Doing {
+        self.store.record(|r| r.endings.insert(ending));
         self.play_music(STAFF_MUSIC, false);
         let fade = Fade::Cross(STAFF_FADE_MS);
         let show = |name: String| Act::Show(format!("{STAFF_DIR}/{name}.CGD"), fade);
@@ -805,7 +964,7 @@ impl Game {
             return self.script(Vec::new());
         };
         let old = self.shown_canvas.clone();
-        self.leave_scene();
+        self.clear_scene();
         let file = format!("GRAPHIC/MANPU/{}.MANP", battle.enemy);
         self.enemy = Anim::load_file(&mut self.assets, &file, &battle.enemy);
         let now = self.now();
@@ -842,6 +1001,17 @@ impl Game {
         let Some(Command::BossMovie { name, sound }) = command else {
             return self.script(Vec::new());
         };
+        if self.open_boss_movie(&name, sound) {
+            Doing::BossMovie {
+                cut: u64::from(cut_ms),
+            }
+        } else {
+            self.script(Vec::new())
+        }
+    }
+
+    /// The boss movie `name` starts, with its sound; whether it could.
+    fn open_boss_movie(&mut self, name: &str, sound: Option<u32>) -> bool {
         if let Some(n) = sound {
             self.play_se(CHANNEL_SE1, n);
         }
@@ -850,15 +1020,101 @@ impl Game {
                 let volume = self.channel_volume(CHANNEL_MOVIE);
                 movie.start(self.mixer.as_ref(), CHANNEL_MOVIE, volume, self.frame);
                 self.boss_movie = Some(movie);
-                Doing::BossMovie {
-                    cut: u64::from(cut_ms),
-                }
+                self.see_movie(name);
+                true
             }
             Err(e) => {
-                self.assets.report(&name, &e);
-                self.script(Vec::new())
+                self.assets.report(name, &e);
+                false
             }
         }
+    }
+
+    /// The full-screen movie `name` starts; whether it could.
+    fn open_movie(&mut self, name: &str) -> bool {
+        match Movie::open(&self.root, &format!("{MOVIES}/{name}.avi")) {
+            Ok(mut movie) => {
+                let volume = self.channel_volume(CHANNEL_MUSIC);
+                movie.start(self.mixer.as_ref(), CHANNEL_MOVIE, volume, self.frame);
+                self.movie = Some(movie);
+                self.see_movie(name);
+                true
+            }
+            Err(e) => {
+                self.assets.report(name, &e);
+                false
+            }
+        }
+    }
+
+    /// Begins a scene of the extras, alone: an ending's staff roll or a
+    /// movie, over black.
+    fn begin_replay(&mut self, replay: Replay) {
+        self.since = self.frame;
+        self.doing = match replay {
+            Replay::Ending(k) => {
+                self.request = Request::StaffRoll { ending: k };
+                self.staff_roll(k)
+            }
+            Replay::Movie(name) => {
+                let found = extras::movies(self.flow.module())
+                    .into_iter()
+                    .find(|m| m.name == name);
+                let started = match found.and_then(|m| m.boss) {
+                    Some(sound) => {
+                        self.request = Request::BossMovie {
+                            command: 0,
+                            cut_ms: u32::MAX,
+                        };
+                        self.open_boss_movie(&name, sound)
+                            .then_some(Doing::BossMovie { cut: u64::MAX })
+                    }
+                    None => {
+                        self.request = Request::Movie {
+                            name: name.clone(),
+                            fade_screen: false,
+                        };
+                        self.open_movie(&name).then_some(Doing::Movie)
+                    }
+                };
+                match started {
+                    Some(doing) => doing,
+                    None => return self.end_replay(),
+                }
+            }
+        };
+    }
+
+    /// The replayed scene ends: back to the interface's list.
+    fn end_replay(&mut self) {
+        self.silence();
+        self.replay = None;
+        self.movie = None;
+        self.boss_movie = None;
+        self.acts.clear();
+        self.after = None;
+        self.doing = Doing::Over;
+        self.event = Some(SessionEvent::ToMenu);
+    }
+
+    /// Everything on the screen goes; the sound stays.
+    fn reset_view(&mut self) {
+        self.full = None;
+        self.background = None;
+        self.clear_scene();
+        self.wipe = None;
+        self.movie = None;
+        self.hud_shown = false;
+        self.asking = None;
+        self.mark = None;
+        self.clear_battle();
+        self.boss_movie = None;
+        self.time_over = None;
+        self.acts.clear();
+        self.after = None;
+        self.menu = None;
+        self.dialog = None;
+        self.shown_canvas.clear(Color::BLACK);
     }
 
     /// `Quiz_Ask`: the question's text and plates, the enemy's "question"
@@ -871,7 +1127,7 @@ impl Game {
         stage_ms: u32,
     ) -> Doing {
         // The scene's layers go (`Stage_DrawHud` out of scene mode).
-        self.leave_scene();
+        self.clear_scene();
         let voices = (self.flow.battle_of(command)).map(|b| b.voices.clone());
         let voice = |i: usize| voices.as_ref().and_then(|v| v[i].clone());
         let question = (self.quiz.questions.get(asked.question))
@@ -947,7 +1203,7 @@ impl Game {
     /// everything on it goes. How long to wait.
     fn fade_screen(&mut self) -> u64 {
         let old = self.shown_canvas.clone();
-        self.leave_scene();
+        self.clear_scene();
         self.clear_battle();
         self.background = None;
         self.full = None;
@@ -1004,7 +1260,7 @@ impl Game {
     }
 
     /// The scene's layers go (the quiz screen or a new stage comes).
-    fn leave_scene(&mut self) {
+    fn clear_scene(&mut self) {
         self.scene_shown = false;
         self.sprite = None;
         self.text = None;
@@ -1080,6 +1336,10 @@ impl Game {
         let click = std::mem::take(&mut self.clicked);
         match &mut self.doing {
             Doing::Over => {}
+            Doing::Replay(replay) => {
+                let replay = replay.clone();
+                self.begin_replay(replay);
+            }
             Doing::Wait {
                 ms,
                 click: on_click,
@@ -1134,17 +1394,10 @@ impl Game {
                 if elapsed >= *ms || self.skipping {
                     let name = name.clone();
                     self.stop(CHANNEL_MUSIC);
-                    match Movie::open(&self.root, &format!("{MOVIES}/{name}.avi")) {
-                        Ok(mut movie) => {
-                            let volume = self.channel_volume(CHANNEL_MUSIC);
-                            movie.start(self.mixer.as_ref(), CHANNEL_MOVIE, volume, self.frame);
-                            self.movie = Some(movie);
-                            self.doing = Doing::Movie;
-                        }
-                        Err(e) => {
-                            self.assets.report(&name, &e);
-                            self.elapsed_reply();
-                        }
+                    if self.open_movie(&name) {
+                        self.doing = Doing::Movie;
+                    } else {
+                        self.elapsed_reply();
                     }
                 }
             }
@@ -1264,6 +1517,9 @@ impl Game {
                 Act::Show(path, fade) => {
                     let old = self.shown_canvas.clone();
                     self.full = self.picture(&path);
+                    if self.full.is_some() {
+                        self.see_picture(&path);
+                    }
                     self.fade_in(old, fade);
                     self.acts[0] = Act::Wipe;
                     continue;
@@ -1276,7 +1532,7 @@ impl Game {
                     self.stop(CHANNEL_MUSIC);
                     self.music = None;
                     self.background = None;
-                    self.leave_scene();
+                    self.clear_scene();
                     self.clear_battle();
                     self.time_over = None;
                     true
@@ -1531,29 +1787,22 @@ impl Session for Game {
     }
 
     fn start(&mut self, start: Start) -> Result<(), String> {
-        if let Start::Scene(id) = start {
-            return Err(format!("no scene {id}"));
-        }
         self.silence();
+        self.reset_view();
+        self.replay = None;
+        self.event = None;
+        if let Start::Scene(id) = &start {
+            let replay =
+                Replay::from_id(id, self.flow.module()).ok_or_else(|| format!("no scene {id}"))?;
+            // Begun at the next frame, once the mixer is there.
+            self.replay = Some(replay.clone());
+            self.doing = Doing::Replay(replay);
+            return Ok(());
+        }
         let module = self.flow.module().clone();
         self.flow = Flow::new(module, self.quiz.questions.len(), seed());
         self.start = start;
         self.played = false;
-        self.full = None;
-        self.background = None;
-        self.leave_scene();
-        self.wipe = None;
-        self.movie = None;
-        self.hud_shown = false;
-        self.asking = None;
-        self.mark = None;
-        self.clear_battle();
-        self.boss_movie = None;
-        self.time_over = None;
-        self.acts.clear();
-        self.after = None;
-        self.menu = None;
-        self.dialog = None;
         self.request = self.flow.next(Reply::Elapsed(0));
         self.since = self.frame;
         self.serve();
@@ -1574,16 +1823,46 @@ impl Session for Game {
         self.event.take().unwrap_or(SessionEvent::Continue)
     }
 
+    /// Anywhere in a stage; the save is the state the stage began with.
     fn can_save(&self) -> bool {
-        false
+        self.replay.is_none()
+            && self.flow.begun().is_some()
+            && !matches!(self.doing, Doing::Menu | Doing::Over)
     }
 
     fn save(&self) -> Result<SaveData, String> {
-        Err("マジカル★ユニティー cannot be saved yet".into())
+        let begun = (self.flow.begun()).ok_or("the game is saved only in a stage")?;
+        Ok(SaveData {
+            payload: store::save(begun)?,
+            chapter: format!("ステージ{}", begun.stage),
+            excerpt: format!("ライフ {}", begun.lives),
+        })
     }
 
-    fn load(&mut self, _data: &SaveData) -> Result<(), String> {
-        Err("マジカル★ユニティー cannot be loaded yet".into())
+    /// The stage of the save begins again.
+    fn load(&mut self, data: &SaveData) -> Result<(), String> {
+        let resume: Resume = store::load(&data.payload)?;
+        let module = self.flow.module().clone();
+        let flow = Flow::resume(module, self.quiz.questions.len(), &resume)?;
+        self.silence();
+        self.reset_view();
+        self.replay = None;
+        self.flow = flow;
+        self.played = false;
+        self.request = self.flow.next(Reply::Elapsed(0));
+        self.since = self.frame;
+        self.serve();
+        Ok(())
+    }
+
+    fn in_scene(&self) -> bool {
+        self.replay.is_some()
+    }
+
+    fn leave_scene(&mut self) {
+        if self.replay.is_some() {
+            self.end_replay();
+        }
     }
 
     fn hides_pointer(&self) -> bool {
@@ -1630,9 +1909,106 @@ impl Session for Game {
 
     fn freeze(&mut self, frozen: bool) {
         if let Some(mixer) = &self.mixer
-            && self.movie.is_some()
+            && (self.movie.is_some() || self.boss_movie.is_some())
         {
             mixer.set_paused(CHANNEL_MOVIE, frozen);
+        }
+    }
+
+    fn options(&mut self, language: Language) -> Vec<GameOption> {
+        if let Some(dir) = &self.mods_dir {
+            self.mods = mods::list(dir);
+        }
+        vec![self.translation_option(language)]
+    }
+
+    fn set_option(&mut self, id: &str, value: &str) -> Result<(), String> {
+        if id != TRANSLATION_OPTION {
+            return Err(format!("no option {id}"));
+        }
+        let wanted = (!value.is_empty()).then_some(value);
+        self.use_translation(wanted)?;
+        self.store.options.translation = wanted.map(str::to_string);
+        self.store.store_options();
+        Ok(())
+    }
+
+    fn gallery(&mut self) -> Vec<GalleryEntry> {
+        let seen = &self.store.record.pictures;
+        (extras::gallery().iter())
+            .map(|names| GalleryEntry {
+                variants: names.iter().map(|n| seen.contains(n)).collect(),
+            })
+            .collect()
+    }
+
+    /// The first picture of the entry seen, or its first.
+    fn gallery_thumbnail(&mut self, index: usize) -> Option<Arc<Sprite>> {
+        let entries = extras::gallery();
+        let names = entries.get(index)?;
+        let seen = &self.store.record.pictures;
+        let name = names
+            .iter()
+            .find(|n| seen.contains(*n))
+            .unwrap_or(&names[0]);
+        self.staff_picture(name)
+    }
+
+    fn gallery_picture(&mut self, index: usize, variant: usize) -> Option<Arc<Sprite>> {
+        let entries = extras::gallery();
+        self.staff_picture(entries.get(index)?.get(variant)?)
+    }
+
+    fn tracks(&mut self) -> Vec<Track> {
+        (TRACKS.iter())
+            .map(|(name, _)| Track {
+                title: name.to_string(),
+                heard: self.store.record.tracks.contains(*name),
+            })
+            .collect()
+    }
+
+    fn track(&mut self, index: usize) -> Option<Arc<Clip>> {
+        let (name, looping) = TRACKS.get(index)?;
+        self.music_clip(name, *looping)
+    }
+
+    /// Each ending's staff roll, then each movie, once seen.
+    fn scenes(&mut self) -> Vec<ReplayScene> {
+        let record = &self.store.record;
+        let mut scenes: Vec<ReplayScene> = (1..=ENDINGS)
+            .map(|k| ReplayScene {
+                id: Replay::Ending(k).id(),
+                title: format!("エンディング{k}"),
+                group: "エンディング".into(),
+                unlocked: record.endings.contains(&k),
+            })
+            .collect();
+        scenes.extend(
+            extras::movies(self.flow.module())
+                .into_iter()
+                .map(|m| ReplayScene {
+                    id: Replay::Movie(m.name.clone()).id(),
+                    unlocked: record.movies.contains(&m.name.to_lowercase()),
+                    title: m.name,
+                    group: "ムービー".into(),
+                }),
+        );
+        scenes
+    }
+
+    /// An ending's `Fin<k>`; a movie's picture two seconds in.
+    fn scene_thumbnail(&mut self, index: usize) -> Option<Arc<Sprite>> {
+        let id = self.scenes().get(index)?.id.clone();
+        match Replay::from_id(&id, self.flow.module())? {
+            Replay::Ending(k) => self.staff_picture(&format!("fin{k}")),
+            Replay::Movie(name) => {
+                let mut movie = Movie::open(&self.root, &format!("{MOVIES}/{name}.avi")).ok()?;
+                let frames = MOVIE_THUMBNAIL_MS * FPS as u64 / 1000;
+                movie.start(None, CHANNEL_MOVIE, 0, 0);
+                movie.advance(None, CHANNEL_MOVIE, frames);
+                movie.picture().cloned().map(Arc::new)
+            }
         }
     }
 }

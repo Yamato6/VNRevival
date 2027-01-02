@@ -297,3 +297,13 @@ read by each backend where its original stops the voice on leaving a
 message; a new voice and skipping still stop it. Pure Mail and Pleasure
 Box never cut it on a click, so it changes nothing there. In 果てしなく青い
 it is the original's setting 18, shown on both screens.
+
+**D41. マジカル★ユニティー's saves and extras are VNRevival's.** The
+original saves nothing and has no extras. VNRevival saves anywhere in a
+stage, and the save holds what the stage began with (stage, lives, clear
+bits, the drawn-question flags and `rand`'s state), so loading plays that
+stage again from its start, with the same questions. The extras list
+what was seen in any game: the staff roll's pictures (`GRAPHIC/EVT`, one
+entry per ending with its two variants), the music, each ending's staff
+roll and each movie, replayed alone over black (a boss movie centred, as
+in its stage). The record is `extras.json` in the game's save folder.
