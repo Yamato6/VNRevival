@@ -834,7 +834,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vnr-adv2"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "chrono",
  "encoding_rs",
@@ -847,7 +847,7 @@ dependencies = [
 
 [[package]]
 name = "vnr-adv3"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "encoding_rs",
  "overflow-adv2",
@@ -860,7 +860,7 @@ dependencies = [
 
 [[package]]
 name = "vnr-core"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "ab_glyph",
  "chrono",
@@ -876,7 +876,7 @@ dependencies = [
 
 [[package]]
 name = "vnr-lpp"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "overflow-lpp",
  "serde",
@@ -886,7 +886,7 @@ dependencies = [
 
 [[package]]
 name = "vnr-magical-unity"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "overflow-mainsystem",
  "serde",
@@ -897,7 +897,7 @@ dependencies = [
 
 [[package]]
 name = "vnr-mainsystem"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "encoding_rs",
  "indeo",
@@ -909,7 +909,7 @@ dependencies = [
 
 [[package]]
 name = "vnr-pbox"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "chrono",
  "overflow-adv2",
@@ -922,7 +922,7 @@ dependencies = [
 
 [[package]]
 name = "vnr-summer-radish"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "overflow-mainsystem",
  "serde",
@@ -933,7 +933,7 @@ dependencies = [
 
 [[package]]
 name = "vnr-tcd3"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "encoding_rs",
  "overflow-adv2",
@@ -945,7 +945,7 @@ dependencies = [
 
 [[package]]
 name = "vnrevival"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "clap",
  "png",
